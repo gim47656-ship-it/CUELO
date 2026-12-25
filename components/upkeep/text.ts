@@ -93,6 +93,29 @@ export const UPKEEP_TEXT = {
     evidence: (branch: string, days: number, changed: number, commits: number, files: string) =>
       `${branch}: ${days}일 전 활동, 변경 파일 ${changed}개(${files}), 미병합 커밋 ${commits}개`,
   },
+  /** 남은 worktree를 받아 둔 게시본과 견준 결과 */
+  leftovers: {
+    title: "워크트리별 상태",
+    columns: ["워크트리", "상태", "게시됨", "미반영", "보관 자료", "미병합 커밋"],
+    kinds: { published: "게시 완료", unpublished: "미반영 변경", archive: "보관 필요", unknown: "확인 못 함" },
+  },
+  anthropicRewrites: {
+    label: "Anthropic 캐시 다시 쓰기 (호출 100건당)",
+    criterion: "참고용(판정 안 함). 요청 하나가 길어졌거나 모델 비중이 바뀐 것인지, 캐시 효율이 나빠진 것인지 가를 때 봅니다",
+    note: (now: string, before: string, calls: number, callsBefore: number) =>
+      `세션 첫 요청을 뺀 원 금액 ${now} / ${before}, Anthropic 호출 ${calls} / ${callsBefore}건(Maker 포함).`,
+    table: "모델별 캐시 적중률",
+    columns: ["모델", "호출", "최근 7일", "직전 7일"],
+  },
+  compactionTable: { title: "모델별 압축 (최근 7일 / 직전 7일)", columns: ["모델", "모델 요청", "압축", "1,000건당"] },
+  toolOutput: {
+    label: "큰 도구 출력 묶음 (2만 자 이상 비율)",
+    criterion: "참고용(판정 안 함). 응답 한 번이 부른 도구들의 결과를 더해 2만 자 이상인 묶음의 비율입니다",
+    note: (now: string, before: string, large: number, largeBefore: number, batches: number, batchesBefore: number) =>
+      `도구 결과 평균 ${now} / ${before}자, 2만 자 이상 ${large} / ${largeBefore}묶음, 전체 ${batches} / ${batchesBefore}묶음.`,
+    table: "모델별 도구 출력 (최근 7일 / 직전 7일)",
+    columns: ["모델", "도구 결과", "평균 글자 수", "2만 자 이상"],
+  },
   /** 「안정 기준 대비」 섹션: 열 이름, 비교 조건, 기준 교체 */
   baseline: {
     current: "현재",

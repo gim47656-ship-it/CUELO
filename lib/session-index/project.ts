@@ -80,6 +80,11 @@ function projectMessage(m: Obj, line: string): Obj {
   const content = m.content;
   const failed = has(m, "isError") && m.isError !== false && m.isError !== null;
   const resultText = m.role === "toolResult" && (failed || RESULT_TEXT_TOOLS.has(m.toolName as string));
+  // Every tool result keeps its text length only, so the scan can sum tool output without storing it.
+  if (m.role === "toolResult") {
+    out.contentChars = typeof content === "string" ? content.length
+      : Array.isArray(content) ? content.reduce<number>((n, b) => n + (isObject(b) && typeof b.text === "string" ? b.text.length : 0), 0) : 0;
+  }
   if (m.role === "toolResult" && !failed && m.toolName === "read") {
     // Size and fingerprint of the stored JSON value text, not of a re-serialised value (escapes and spacing count).
     const text = rawMember(line, ["message", "content"]);

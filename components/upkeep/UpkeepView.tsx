@@ -247,6 +247,26 @@ function MetricDetail({ report, section, metric, onStart, onMark, busy }: {
         </p>
       ) : null}
       {metric.note ? <p className="upkeep-line upkeep-note">{keepParens(metric.note)}</p> : null}
+      {metric.breakdown ? (
+        <div className="upkeep-block">
+          <h4>{metric.breakdown.title}</h4>
+          <div className="upkeep-breakdown" role="region" aria-label={metric.breakdown.title} tabIndex={0}>
+            <table>
+              <thead>
+                <tr>{metric.breakdown.columns.map((column) => <th key={column} scope="col">{column}</th>)}</tr>
+              </thead>
+              <tbody>
+                {metric.breakdown.rows.map((row, index) => (
+                  <tr key={`${row.label}-${index}`}>
+                    <th scope="row">{row.label}</th>
+                    {row.cells.map((cell, column) => <td key={column}>{cell}</td>)}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : null}
       {metric.evidence.length ? (
         <details className="upkeep-details">
           <summary>{T.evidence(metric.evidence.length)}</summary>

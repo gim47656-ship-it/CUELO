@@ -1,0 +1,107 @@
+import { FAILURE_SIGNAL, HASHLINE_HEADER, sensitiveSpans } from "./compact-tool-output";
+
+// 2026-12-25: 병렬 호출은 결과마다 상한(50KB) 아래라도 한꺼번에 돌아오면 컨텍스트를 크게 쓴다. 최근 7일의 2만 자 이상 묶음
+// 978개에서 글자의 약 60%가 `bash`로 쏟아 낸 파일 본문이었다. 한 응답이 부른 도구 결과의 합이 TURN_BUDGET을 넘으면 그 뒤의
+// `bash` 파일 본문·검색 출력만 줄이고 원문은 세션 spill에 둔다. `read`는 범위를 고른 읽기이자 편집의 근거라 줄이지 않는다.
+export const TURN_BUDGET = 20_000;
+/** 이보다 짧은 결과는 줄여도 다시 읽는 왕복이 더 비싸다. */
+export const MIN_SHORTEN = 4_000;
+/** 예산이 다 찼어도 보이는 앞부분 */
+const MIN_HEAD = 2_000;
+const MAX_KEPT = 3_000;
+const MAX_OUTLINE = 2_000;
+const NOT_STORED = "[line kept in the tool result, not stored here]";
+
+const READERS = new Set(["cat", "bat", "batcat", "nl", "tac", "head", "tail", "sed", "awk", "rg", "grep", "egrep", "fgrep", "find", "fd", "ls", "tree",
+  "wc", "sort", "uniq", "cut", "tr", "column", "jq", "echo", "printf", "diff", "stat", "file", "basename", "dirname", "cd", "set", "true", "false", ":", "xargs",
+  "for", "while", "done", "fi", "read"]);
+const GIT_READERS = new Set(["show", "diff", "log", "status", "grep", "ls-files", "ls-tree", "blame", "branch", "worktree", "rev-parse", "cat-file", "rev-list"]);
+/** 지침과 복구 읽기. 줄이면 따라야 할 규칙이나 이미 줄인 원문을 다시 잃는다. */
+const NEVER = /\b(?:skill|rule|local|agent|history|session|memory|help|proc|issue|pr):\/\/|\b(?:SKILL|AGENTS|RULES|CLAUDE)\.md\b|(?:^|[\s/'"])(?:rules|skills|sop)\/|review[^\s/]*\.jsonl?\b/;
+const LOG_SOURCE = /\.(?:log|out|err|txt|xml|tap)\b|\/tmp\/|\b(?:reports?|results?|logs?)\b/i;
+/** 테스트나 컴파일러가 남긴 실패 줄. 파일 이름이 무엇이든 이런 줄이 있으면 기록을 읽는 것이므로 통째로 둔다. */
+const RUN_OUTPUT = /^\s*(?:\(fail\)|FAIL(?:ED|URES?)?\b|[✗✕✖] |not ok \d|--- FAIL|E {3}\S|error(?:\[\w+\])?: |error TS\d+|Traceback \(|\w*(?:Error|Exception): |thread '.*panicked|npm ERR!|[1-9]\d* (?:fail(?:ed|ures?|ing)?|errors?)\b)|: error(?: [A-Z]+\d+)?: /m;
+/** 성공한 명령 안에서 일부만 실패했을 때 나오는 줄 */
+const ERROR_LINE = /^(?:fatal|error|warning): |^(?:[\w./-]+: ){1,3}.*(?:No such file or directory|Permission denied|Is a directory|cannot |[Ii]nvalid |[Uu]nknown |not found)/;
+const OUTLINE = /^\s{0,2}(?:export\b|import type\b|(?:async )?function\b|class\b|interface\b|type \w+|(?:const|let) \w+ = (?:async )?(?:\(|new\b|function\b)|(?:async )?def\b|(?:pub )?(?:fn|struct|impl|enum)\b|#{1,4} |(?:test|describe|it)\(|={3,}|-{3} |diff --git |commit [0-9a-f]{7})/;
+const EXIT_NOTICE = /\n*Command exited with code 0\n*$/;
+
+/** 파일 본문이나 검색 결과만 내는 명령인지. 빌드·테스트가 하나라도 섞이거나 확신할 수 없으면 false. */
+export function readsSourceOnly(command: string): boolean {
+  if (NEVER.test(command) || command.includes("<<")) return false;
+  const bare = command.replace(/'[^']*'/g, "Q");
+  if (/[`]|\$\(|<\(|>\(/.test(bare)) return false;
+  const plain = bare.replace(/"(?:\\.|[^"\\])*"/g, "Q").replace(/\\\n/g, " ").replace(/\d?>&\d|&>\s*\S+|\d?>>?\s*\S+/g, " ");
+  if (/["']/.test(plain) || /(?<!&)&(?!&)/.test(plain)) return false;
+  let reads = false;
+  for (const stage of plain.split(/&&|\|\||[;|\n]/)) {
+    const words = stage.trim().split(/\s+/).filter((word) => word && !/^[A-Za-z_]\w*=/.test(word));
+    while (words[0] === "do" || words[0] === "then" || words[0] === "else") words.shift();
+    if (!words.length || words[0]!.startsWith("#")) continue;
+    const name = words[0]!.slice(words[0]!.lastIndexOf("/") + 1);
+    if (name === "git") {
+      const at = words.findIndex((word, i) => i > 0 && !word.startsWith("-") && words[i - 1] !== "-C" && words[i - 1] !== "-c");
+      if (!GIT_READERS.has(words[at] ?? "")) return false;
+    } else if (!READERS.has(name)) return false;
+    else if (name === "xargs" && !words.slice(1).some((word) => READERS.has(word))) return false;
+    if (name === "find" && words.some((word) => /^-(?:exec|execdir|ok|okdir|delete)$/.test(word))) return false;
+    reads = true;
+  }
+  return reads;
+}
+
+export type Shortened = { render(url: string): string; stored: string };
+
+/**
+ * 앞부분 `room`자, 버린 구간의 오류 줄·자격 증명처럼 보이는 줄, 선언 개요를 남기는 축약안. 줄이지 않을 것이면 undefined.
+ * 자격 증명처럼 보이는 줄은 저장본에서 빼고 결과에 그대로 두므로, 저장본과 결과를 합치면 원문이 된다.
+ */
+export function shortenSource(text: string, command: string, room: number): Shortened | undefined {
+  if (text.length < MIN_SHORTEN || HASHLINE_HEADER.test(text) || !readsSourceOnly(command)) return;
+  if (RUN_OUTPUT.test(text) || (LOG_SOURCE.test(command) && FAILURE_SIGNAL.test(text))) return;
+  const notice = EXIT_NOTICE.exec(text)?.[0] ?? "";
+  const lines = text.slice(0, text.length - notice.length).split("\n");
+  const headRoom = Math.max(MIN_HEAD, room);
+  let cut = 0;
+  for (let size = 0; cut < lines.length; cut++) {
+    size += lines[cut]!.length + 1;
+    if (size > headRoom) break;
+  }
+  if (cut === 0 || cut >= lines.length) return;
+
+  const sensitive = new Set<number>();
+  const starts: number[] = [];
+  for (let i = 0, offset = 0; i < lines.length; i++) { starts.push(offset); offset += lines[i]!.length + 1; }
+  let line = 0;
+  for (const [from, to] of sensitiveSpans(text)) {
+    while (line + 1 < starts.length && starts[line + 1]! <= from) line++;
+    for (let i = line; i < lines.length && starts[i]! <= to; i++) sensitive.add(i);
+  }
+
+  const kept: string[] = [], outline: string[] = [];
+  let keptSize = 0, outlineSize = 0;
+  const files = new Map<string, number>();
+  for (let i = cut; i < lines.length; i++) {
+    const row = lines[i]!;
+    const file = /^((?:[^\s:]*[/.])[^\s:]*):\d+[:-]/.exec(row)?.[1];
+    if (file) files.set(file, (files.get(file) ?? 0) + 1);
+    if (sensitive.has(i) || ERROR_LINE.test(row)) {
+      kept.push(`${i + 1}: ${row}`);
+      keptSize += row.length;
+    } else if (outlineSize < MAX_OUTLINE && OUTLINE.test(row)) {
+      const short = `${i + 1}: ${row.slice(0, 120)}`;
+      outline.push(short);
+      outlineSize += short.length + 1;
+    }
+  }
+  if (keptSize > MAX_KEPT) return;
+  const hits = [...files].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([file, n]) => `${String(n).padStart(6)}  ${file}`);
+  const render = (url: string) => [
+    ...lines.slice(0, cut),
+    `[compact-tool-output: tool output in this turn passed ${TURN_BUDGET.toLocaleString("en-US")} characters; lines ${cut + 1}-${lines.length} are not shown. Read only the range you need, e.g. ${url}:${cut + 1}-${Math.min(lines.length, cut + 200)}]`,
+    ...(kept.length ? ["Lines kept from the hidden part:", ...kept] : []),
+    ...(hits.length ? ["Hidden matches per file:", ...hits] : []),
+    ...(outline.length ? ["Outline of the hidden part:", ...outline] : []),
+  ].join("\n") + notice;
+  return { render, stored: lines.map((row, i) => sensitive.has(i) ? NOT_STORED : row).join("\n") + notice };
+}

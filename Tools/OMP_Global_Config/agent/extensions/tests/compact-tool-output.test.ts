@@ -52,7 +52,7 @@ async function payloads(text: string) {
 
 test("SDK: one complete spill, independent head/tail runs and smaller Codex and V2 inputs", async () => {
   expect(loaded.errors).toEqual([]);
-  expect([...loaded.extensions[0]!.handlers.keys()]).toEqual(["tool_result"]);
+  expect([...loaded.extensions[0]!.handlers.keys()].sort()).toEqual(["tool_result", "turn_start"]);
   const dir = await mkdtemp(join(tmpdir(), "compact-output-"));
   const path = join(dir, "7.log");
   try {
@@ -136,8 +136,14 @@ async function persistentRunner(patch?: (manager: SessionManager) => void) {
 }
 const { manager, persisted } = await persistentRunner();
 const spills = async () => (await readdir(manager.getArtifactManager().dir).catch(() => [] as string[])).filter(name => name.endsWith(".log")).length;
-const run = (command: string, text: string, extra: Record<string, unknown> = {}, target = persisted) =>
+const emit = (command: string, text: string, extra: Record<string, unknown> = {}, target = persisted) =>
   target.emitToolResult({ ...event, input: { command }, details: { exitCode: 0 }, content: content(text), ...extra } as never);
+const startTurn = (target = persisted) => target.emit({ type: "turn_start", turnIndex: 0, timestamp: 0 });
+/** One result in a turn of its own. */
+const run = async (command: string, text: string, extra: Record<string, unknown> = {}, target = persisted) => {
+  await startTurn(target);
+  return emit(command, text, extra, target);
+};
 
 /** Assert a rewrite whose recovery URL holds the exact original, and return the shortened text. */
 async function recovered(command: string, text: string) {
@@ -325,6 +331,88 @@ test("unsafe, file-body or unbacked output passes byte-exact and stores nothing"
   // The SDK spill path keeps its own contract, but file bodies are never folded there either.
   for (const command of ["cat app.log", "command cat app.log", "find . -exec cat {} +", "while IFS= read -r line; do echo \"$line\"; done < app.log"]) {
     expect(await runner.emitToolResult({ ...sample, input: { command } })).toBeUndefined();
+  }
+  expect(await spills()).toBe(before);
+});
+
+// ---- One turn's results together ----------------------------------------------------------------
+
+const source = (name: string, lines = 300) => Array.from({ length: lines }, (_, i) =>
+  i % 50 === 0 ? `export function ${name}${i}() {` : `  const ${name}Value${i} = compute(${i}, "${name}");`).join("\n");
+const textOf = (result: Awaited<ReturnType<typeof emit>>, original: string) => {
+  const first = result?.content?.[0];
+  return first?.type === "text" ? first.text : original;
+};
+
+test("parallel file dumps past the turn budget keep a head, an outline and an exact stored original", async () => {
+  await startTurn();
+  const texts = ["alpha", "beta", "gamma"].map(name => source(name) + exit0);
+  const shown = await Promise.all(texts.map(async (text, i) => textOf(await emit(`sed -n '1,300p' src/${i}.ts | cat`, text), text)));
+  // The first result fits and stays whole; the later ones share what is left.
+  expect(shown[0]).toBe(texts[0]!);
+  expect(shown.join("").length).toBeLessThan(28_000);
+  const id = /local:\/\/(\d+)\.log:(\d+)-\d+\]/.exec(shown[2]!)!;
+  expect(await readFile((await manager.getArtifactPath(id[1]!))!, "utf8")).toBe(texts[2]!);
+  // The first hidden line is the one the notice names, and the outline points into the hidden part.
+  const lines = texts[2]!.split("\n");
+  expect(shown[2]).toContain(`${lines[Number(id[2]) - 2]}\n[compact-tool-output: `);
+  expect(shown[2]).toContain("251: export function gamma250() {");
+  expect(shown[2]).toEndWith(exit0);
+  // The next turn starts over.
+  expect(await run("cat src/a.ts", texts[0]!)).toBeUndefined();
+});
+
+test("a hidden search reports its matches per file, and a partial failure inside it stays visible", async () => {
+  await startTurn();
+  await emit("ignored", "x".repeat(20_000), { toolName: "read", input: { path: "a.ts" }, details: {} });
+  const hits = Array.from({ length: 200 }, (_, i) => `src/file-${i % 4}.ts:${i + 1}:  const value${i} = compute(${i});`);
+  hits.splice(150, 0, "rg: missing/dir: No such file or directory (os error 2)");
+  const text = hits.join("\n") + exit0;
+  const shown = textOf(await emit("rg -n compute src missing/dir; git log --oneline -3", text), text);
+  expect(shown.length).toBeLessThan(5_000);
+  expect(shown).toMatch(/\n +\d+ {2}src\/file-0\.ts\n/);
+  expect(shown).toContain("151: rg: missing/dir: No such file or directory (os error 2)");
+});
+
+test("lines that look like credentials stay in the result and never reach the stored copy", async () => {
+  await startTurn();
+  await emit("cat src/a.ts", source("first", 400));
+  const lines = source("second").split("\n");
+  lines[200] = "  dbToken: hunter2,";
+  lines[210] = "  authSecret:";
+  lines[211] = "    plainvalue,";
+  const text = lines.join("\n");
+  const shown = textOf(await emit("cat src/b.ts", text), text);
+  const stored = await readFile((await manager.getArtifactPath(/local:\/\/(\d+)\.log/.exec(shown)![1]!))!, "utf8");
+  for (const line of [201, 211, 212]) expect(shown).toContain(`${line}: ${lines[line - 1]}`);
+  expect(stored).not.toMatch(/hunter2|plainvalue/);
+  // The stored copy and the kept lines rebuild the original.
+  const kept = new Map([...shown.matchAll(/^(\d+): (.*)$/gm)].map(match => [Number(match[1]), match[2]!]));
+  expect(stored.split("\n").map((line, i) => line.startsWith("[line kept") ? kept.get(i + 1) : line).join("\n")).toBe(text);
+  // A value the shared secret rule recognizes keeps the whole result as it is, stored nowhere.
+  const before = await spills();
+  await startTurn();
+  await emit("cat src/a.ts", source("first", 400));
+  expect(await emit("cat src/b.ts", `${text}\n  password: hunter2`)).toBeUndefined();
+  expect(await spills()).toBe(before);
+});
+
+test("errors, test and build output, logs with failures, instructions and other tools stay whole over the budget", async () => {
+  const plain = source("body"), failed = `${plain}\n(fail) keeps the total\nExpected: 1\nReceived: 2`;
+  const before = await spills();
+  for (const [command, text, extra] of [
+    ["cat src/a.ts", plain, { isError: true }], ["cat src/a.ts", plain, { details: { exitCode: 1 } }], ["cat src/a.ts", plain, { parentToolCallId: "eval" }],
+    ["cat src/a.ts; bun test", plain, {}], ["bun run build | tail -300", plain, {}], ["set +e; bun run typecheck", plain, {}], ["cat a.ts && $(which bun) test", plain, {}],
+    ["cat a.ts & bun test", plain, {}], ["bash -c 'bun test'", plain, {}], ["cat <<E | bun -\nx\nE", plain, {}], ["git apply x.patch; cat src/a.ts", plain, {}],
+    ["cat /tmp/run.log", failed, {}], ["cat out/test-results", failed, {}], ["cat captured", failed, {}],
+    ["tail -300 build.out", `${plain}\n2 checks failed`, {}], ["cat captured", `${plain}\nsrc/a.ts(3,1): error TS2304: Cannot find name 'x'.`, {}],
+    ["cat rule://task-guard", plain, {}], ["cat ~/.omp/agent/rules/verdict.md", plain, {}], ["cat rules/verdict.md", plain, {}], ["cat AGENTS.md", plain, {}], ["cat local://4.log", plain, {}],
+    ["cat doc/review-1.json", plain, {}], ["cat src/a.ts :raw", plain, {}],
+    ["", plain, { toolName: "cross_review", input: { action: "review" }, details: {} }], ["", plain, { toolName: "read", input: { path: "a.ts:1-300" }, details: {} }],
+  ] as const) {
+    await startTurn();
+    await emit("cat src/first.ts", "y".repeat(20_000));
+    expect({ command, changed: (await emit(command, text, extra)) !== undefined }).toEqual({ command, changed: false });
   }
   expect(await spills()).toBe(before);
 });

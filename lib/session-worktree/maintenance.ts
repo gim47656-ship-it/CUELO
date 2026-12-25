@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { checkoutIsBusy, retiredAutoBranch, sweepSessionWorktrees, type LiveUse, type WorktreeHost } from "./index";
+import { reviewLeftovers, type LeftoverReview } from "./leftovers";
 import { lastReflogAt, listWorktrees } from "../worktree";
 
 const exec = promisify(execFile);
@@ -12,7 +13,8 @@ export const STALE_AUTO_WORKTREE_MS = 3 * 86_400_000;
 // Covers the deploy drain and delayed tab reopening without retaining abandoned trees for days.
 const STARTUP_RECENT_MS = 60 * 60_000;
 export type RecordedWorktreeSession = { id: string; cwd: string; path: string; modified: string };
-export type StaleAutoWorktree = { path: string; branch: string; lastActive: number; changedFiles: string[]; changedCount: number; unmergedCommits: number };
+/** `review` compares the leftovers with the fetched target; null means the comparison failed. It never permits deletion. */
+export type StaleAutoWorktree = { path: string; branch: string; lastActive: number; changedFiles: string[]; changedCount: number; unmergedCommits: number; review?: LeftoverReview | null };
 const autoName = /^wt-(?:s-\d{8}-[a-f0-9]{8}|issue-[1-9]\d*(?:-[a-f0-9]{8})?)$/;
 
 // Bounded by recorded/live session cwds, not a recursive scan of the user's disk.
@@ -197,7 +199,8 @@ export async function findStaleAutoWorktrees(roots: readonly string[], host: Pic
             catch { unmergedCommits = own; }
           }
           if ((changed.length || unmergedCommits) && now - lastActive > STALE_AUTO_WORKTREE_MS) {
-            worktrees.push({ path: tree.path, branch, lastActive, changedFiles: changed.slice(0, 5), changedCount: changed.length, unmergedCommits });
+            const review = await reviewLeftovers(tree.path, `refs/remotes/origin/${target}`).catch(() => null);
+            worktrees.push({ path: tree.path, branch, lastActive, changedFiles: changed.slice(0, 5), changedCount: changed.length, unmergedCommits, review });
           }
         } catch (error) { warnings.push(`worktree ${tree.path}: ${String(error)}`); }
       }

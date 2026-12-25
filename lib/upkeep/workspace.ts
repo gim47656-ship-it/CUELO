@@ -6,14 +6,18 @@ import { execFile } from "node:child_process";
 import { readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { reviewLeftovers, type LeftoverReview } from "../session-worktree/leftovers";
 import { lastReflogAt, listWorktrees } from "../worktree";
 import { nightlyBranchRetained, STALE_WORKTREE_MS } from "./criteria";
 
 const exec = promisify(execFile);
 
 export type WorkspaceLeftovers = {
-  /** 마지막 사용이 STALE_WORKTREE_MS보다 오래된 worktree. `lastActive`는 마지막 세션 기록 시각(ms), 14일 안에 없으면 null */
-  worktrees: { path: string; branch: string | null; lastActive: number | null; activeAt?: number | null }[] | null;
+  /**
+   * 마지막 사용이 STALE_WORKTREE_MS보다 오래된 worktree. `lastActive`는 마지막 세션 기록 시각(ms), 14일 안에 없으면 null.
+   * `review`는 남은 변경을 받아 둔 origin/main과 견준 결과이고, 견주지 못했으면 null이다.
+   */
+  worktrees: { path: string; branch: string | null; lastActive: number | null; activeAt?: number | null; review?: LeftoverReview | null }[] | null;
   /** origin/main에 병합된 원격 `wt/*` 브랜치 */
   branches: string[] | null;
   /** `wt-`로 시작하는 기억 bank 이름 */
@@ -48,7 +52,9 @@ export async function inspectWorkspace(repo: string | null, agentDir: string, cw
           const at = await gitActivity(w.path);
           // activeAt: 탐지기가 쓰는 두 기준(세션 기록, HEAD·reflog) 중 더 늦은 시각. 야간 묶음의 「3일보다 젊은 오검출」 집계가 쓴다.
           const activeAt = Math.max(w.lastActive ?? -Infinity, at ?? -Infinity);
-          if (at === null || now - at > STALE_WORKTREE_MS) worktrees.push({ ...w, activeAt: Number.isFinite(activeAt) ? activeAt : null });
+          if (at !== null && now - at <= STALE_WORKTREE_MS) continue;
+          const review = await reviewLeftovers(w.path, "refs/remotes/origin/main").catch(() => null);
+          worktrees.push({ ...w, activeAt: Number.isFinite(activeAt) ? activeAt : null, review });
         }
       } catch {
         warnings.push("worktree 목록을 읽지 못했습니다.");

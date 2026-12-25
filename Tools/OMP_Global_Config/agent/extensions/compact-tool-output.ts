@@ -1,10 +1,12 @@
-import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
 import type { BashToolDetails } from "@oh-my-pi/pi-coding-agent/tools/details/bash";
 import { dumpsEnvironment, foldRepeatedLines, HASHLINE_HEADER, hasSensitiveAssignment, maskEnvironment, parseCommand, planCompaction,
   readsFileBody } from "./lib/compact-tool-output";
+import { shortenSource, TURN_BUDGET } from "./lib/output-budget";
 import { SECRET_CONTENT } from "./skim";
 
 const MIN_BYTES = 2048;
+const MIN_SAVED_CHARS = 2000;
 const MAX_UNSPILLED_BYTES = 50 * 1024;
 // Measure savings with a recovery URL at least as long as any real one.
 const PLACEHOLDER_URL = `local://${"9".repeat(12)}.log`;
@@ -14,20 +16,21 @@ const RECOVERY_REFERENCE = /original: local:\/\/\d+\.log|Read local:\/\/\d+\.log
 // rewrite happens here once, deterministically, before the result enters the transcript or a prompt cache.
 // Two lossless paths: shorten a fresh SDK preview that has its own complete spill, or store an unspilled
 // 2-50KB output as a session spill first and only then shorten it. Environment dumps are masked, never stored.
+// A third path budgets one turn: parallel results that each fit still add up, so once a turn passes TURN_BUDGET its
+// later `bash` file dumps and searches keep a head, an outline and a recovery URL (lib/output-budget.ts).
 export default function compactToolOutput(pi: ExtensionAPI): void {
-  pi.on("tool_result", async (event, ctx) => {
-    if (event.toolName !== "bash" || event.isError || event.parentToolCallId !== undefined || ctx.agent?.id === "advisor") return;
+  const spent = new WeakMap<object, number>();
+  const fold = async (event: ToolResultEvent, ctx: ExtensionContext) => {
     const details = event.details as BashToolDetails | undefined;
-    if (details?.exitCode !== 0 || details.timedOut || details.outputIncomplete || details.async || details.service ||
-        details.backgroundJobs || details.toolCommands || details.meta?.artifactError || details.meta?.limits?.columnTruncated) return;
+    if (!settled(event, details)) return;
     const block = event.content[0];
     if (event.content.length !== 1 || block?.type !== "text") return;
     const command = event.input.command;
     if (typeof command !== "string" || command.includes(":raw")) return;
     const shape = parseCommand(command);
-    // `read`/`cat` file bodies are never touched, on either path.
-    if (readsFileBody(shape)) return;
     const spill = details.meta?.truncation;
+    // File bodies are never folded: only the turn budget may shorten them, with the original stored first.
+    if (readsFileBody(shape)) return;
     if (spill) {
       if (!spill.artifactId || !/^\d+$/.test(spill.artifactId) || spill.artifactElidedBytes || spill.partialLine || block.text.length < MIN_BYTES) return;
       const url = `local://${spill.artifactId}.log`;
@@ -52,13 +55,52 @@ export default function compactToolOutput(pi: ExtensionAPI): void {
     if (!render) return;
     const saved = bytes - Buffer.byteLength(render(PLACEHOLDER_URL));
     if (saved < 1024 && saved * 4 < bytes) return;
-    let id: string | undefined;
-    try {
-      id = await ctx.sessionManager.saveArtifact(block.text);
-    } catch {
-      return;
+    const url = await store(ctx, block.text);
+    return url ? { content: [{ ...block, text: render(url) }] } : undefined;
+  };
+
+  // Parallel calls settle in any order. Each result claims its characters before the first await, so the order in
+  // which results arrive decides what is shown once, and the recorded text never changes afterwards.
+  pi.on("turn_start", (_event, ctx) => { spent.set(ctx.sessionManager, 0); });
+  pi.on("tool_result", async (event, ctx) => {
+    if (event.parentToolCallId !== undefined || ctx.agent?.id === "advisor") return;
+    const session = ctx.sessionManager;
+    const size = event.content.reduce((sum, block) => sum + (block.type === "text" ? block.text.length : 0), 0);
+    const before = spent.get(session) ?? 0;
+    spent.set(session, before + size);
+    const folded = await fold(event, ctx);
+    if (folded) {
+      spent.set(session, (spent.get(session) ?? 0) + folded.content[0]!.text.length - size);
+      return folded;
     }
-    if (!id || !/^\d+$/.test(id)) return;
-    return { content: [{ ...block, text: render(`local://${id}.log`) }] };
+    if (before + size <= TURN_BUDGET) return;
+    const shortened = await shorten(event, ctx, TURN_BUDGET - before);
+    if (shortened) spent.set(session, (spent.get(session) ?? 0) + shortened.content[0]!.text.length - size);
+    return shortened;
   });
+}
+
+async function store(ctx: ExtensionContext, text: string): Promise<string | undefined> {
+  const id = await ctx.sessionManager.saveArtifact(text).catch(() => undefined);
+  return id && /^\d+$/.test(id) ? `local://${id}.log` : undefined;
+}
+
+/** Shorten a successful `bash` file dump or search that no longer fits the turn budget; the full text stays in the session spill. */
+async function shorten(event: ToolResultEvent, ctx: ExtensionContext, room: number) {
+  const details = event.details as BashToolDetails | undefined;
+  const block = event.content[0];
+  const command = event.input.command;
+  if (!settled(event, details) || block?.type !== "text" || event.content.length !== 1 || typeof command !== "string" || command.includes(":raw") ||
+      details.meta?.truncation || dumpsEnvironment(parseCommand(command)) || SECRET_CONTENT.test(block.text) || SECRET_CONTENT.test(command) ||
+      RECOVERY_REFERENCE.test(block.text) || !ctx.sessionManager.getArtifactsDir()) return;
+  const plan = shortenSource(block.text, command, room);
+  if (!plan || block.text.length - plan.render(PLACEHOLDER_URL).length < MIN_SAVED_CHARS) return;
+  const url = await store(ctx, plan.stored);
+  return url ? { content: [{ ...block, text: plan.render(url) }] } : undefined;
+}
+
+/** A `bash` call that finished on its own with exit code 0 and whose whole output is in the result. */
+function settled(event: ToolResultEvent, details: BashToolDetails | undefined): details is BashToolDetails {
+  return event.toolName === "bash" && !event.isError && details?.exitCode === 0 && !details.timedOut && !details.outputIncomplete && !details.async &&
+    !details.service && !details.backgroundJobs && !details.toolCommands && !details.meta?.artifactError && !details.meta?.limits?.columnTruncated;
 }

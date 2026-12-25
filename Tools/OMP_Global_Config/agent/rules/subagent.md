@@ -539,7 +539,7 @@ evidence locator·이유를 남긴다. `held`는 같은 identity와 보류 이�
 - worktree는 CUELO 사이드바의 worktree 만들기로 `wt/<주제>` branch와 `<repoRoot>-worktrees/wt-<주제>`
   폴더를 만들고, 그 폴더를 cwd로 세션을 연다. 검사에 의존성이 필요하면 그 폴더에서 `bun install`을 한 번
   한다. 작업 중 마감은 그 worktree에서 `git_finalize`로 하며 push 대상은 `origin/wt/<주제>`다. CI는
-  `main` push와 PR에서만 돈다.
+  `main` push와 PR에서만 돈다. 시안과 검증 결과물의 보관 위치, 임시 worktree 정리는 `rule://execution-detail`을 따른다.
 - CUELO 세션에서 검증을 마치고 `main`에 게시할 때는 `git_finalize`에 `publishTarget:"main"`을 준다. 세션 push 뒤 같은 호출에서 아래 `git_integrate`를 실행한다. 중간 저장, 야간 작업, 게시 보류, 별도 검사 명령이 필요할 때는 생략한다. 통합 실패 시 세션 push를 main 성공으로 보고하지 않는다. CI와 배포는 통합된 SHA를 따른다.
 - 대상 branch(기본 `main`) 게시는 `git_integrate`로 한다. `start`는 그 worktree에서 돌릴 `checks`
   (typecheck·test 명령)를 받는다. 저장소가 정한 검사로 충분하면 생략한다. `git_finalize`와 같은 mutex 안에서 대상을 fetch하고, 잠금 밖에서 자기

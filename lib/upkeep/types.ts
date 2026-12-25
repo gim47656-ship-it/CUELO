@@ -32,6 +32,15 @@ export interface UpkeepEvidence {
   detail?: string;
 }
 
+/** 지표 값을 모델별·종류별로 나눠 보이는 표. 판정에는 쓰지 않는다. */
+export interface UpkeepBreakdown {
+  title: string;
+  /** 첫 칸(행 이름)부터 모든 열의 이름 */
+  columns: readonly string[];
+  /** `cells`는 첫 칸을 뺀 나머지 값이며 화면에 그대로 보인다. */
+  rows: { label: string; cells: string[] }[];
+}
+
 /** 판정 기준이 HANDOFF 항목에서 왔을 때 그 항목. 프롬프트에 원문 그대로 실린다. */
 export interface UpkeepHandoffRef {
   /** 저장소 기준 상대 경로, 예: `HANDOFF.md` */
@@ -94,6 +103,8 @@ export interface UpkeepMetric {
   note?: string;
   /** 상위 사례. 최대 10개 */
   evidence: UpkeepEvidence[];
+  /** 값을 나눠 보이는 표 */
+  breakdown?: UpkeepBreakdown;
   /** 사건 시각으로 나눠 다시 셀 수 있어 「고침 표시」를 받을 수 있는 지표 */
   fixable?: boolean;
   /** 고침 표시가 최근 7일 안에 있으면 그 정보. 이때 `current`는 표시 뒤 값이다. */

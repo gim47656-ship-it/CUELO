@@ -77,6 +77,8 @@ type Entry = {
     /** 색인이 성공한 read 결과에만 싣는 저장 JSON 값의 UTF-8 바이트 수와 지문(본문 대신) */
     contentBytes?: number;
     contentHash?: string;
+    /** 색인이 모든 도구 결과에 싣는 본문 글자 수 */
+    contentChars?: number;
   };
 };
 
@@ -85,6 +87,8 @@ type Entry = {
  * `unknownAuth`는 인증 종류가 기록되지 않아 구독인지 모르는 Anthropic 사용분 금액이다. `providers`는 합친 제공자들이다.
  */
 export type UsageTotal = {
+  /** 캐시에서 읽은 입력 토큰. `input`(캐시 읽기·쓰기 포함)과 함께 적중률을 낸다. */
+  read?: number;
   cost: number; input: number; write: number; calls: number; subscription: number; unknownAuth: number;
   missingCost: boolean; missingCache: boolean; providers: string[];
 };
@@ -108,6 +112,10 @@ const EXPORT_FAILURE = "기억 export 실패";
  * `hive`는 2026-12-06 사용자 결정(「hive분은 빼는게맞을듯한데」)으로 뺀다(doc/history/2026/12/06-upkeep-hive-billing).
  */
 const SUBSCRIPTION_PROVIDERS: Record<string, true> = { "openai-codex": true, "google-antigravity": true, aistudio: true, hive: true };
+
+/** 한 응답이 부른 도구들의 결과를 더한 글자 수가 이 값 이상이면 큰 묶음으로 센다. */
+export const LARGE_OUTPUT_CHARS = 20_000;
+export type ModelLoad = { requests: number; compactions: number; results: number; chars: number; batches: number; largeBatches: number };
 
 /** 한 기간(7일)의 집계. */
 export type WindowCounts = {
@@ -155,6 +163,10 @@ export type WindowCounts = {
   /** Terra 1차 검토 호출과 발주 계획 보류의 Simplify 반영(세션 파일을 호출 순서대로 본 추정치) */
   firstPass: FirstPassCounts;
   planHolds: PlanHoldCounts;
+  /** 모델별 요청·압축·도구 출력량. 참고 표에만 쓴다. */
+  load?: Record<string, ModelLoad>;
+  /** Anthropic 제공자 본 요청 수와, 세션 첫 요청을 뺀 캐시 다시 쓰기 건수·금액. 다른 제공자는 캐시 쓰기 비용이 없어 섞으면 값이 묽어진다. */
+  anthropic?: { calls: number; rewrites: number; rewriteCost: number };
 };
 
 export type TokenScope = "main" | "child" | "aux";
@@ -836,6 +848,11 @@ function addUsage(target: Record<string, UsageTotal>, key: string, usage: Usage,
   else if (provider === "anthropic" && usage.credentialKind === undefined) row.unknownAuth += cost;
   row.input += (Number(usage.input) || 0) + (Number(usage.cacheRead) || 0) + (Number(usage.cacheWrite) || 0);
   row.write += Number(usage.cacheWrite) || 0;
+  row.read = (row.read ?? 0) + (Number(usage.cacheRead) || 0);
+}
+
+function modelLoad(w: WindowCounts, model: string): ModelLoad {
+  return (w.load ??= {})[model] ??= { requests: 0, compactions: 0, results: 0, chars: 0, batches: 0, largeBatches: 0 };
 }
 
 /** 본 요청 하나. 다음 요청이 캐시를 다시 썼는지 견줄 때 쓴다. */
@@ -1003,6 +1020,10 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     const openedThisTurn = new Map<string, 0 | 1>();
     observer?.resetSequence();
     let previousTurnSkills: [string, 0 | 1][] = [];
+    // 압축과 도구 결과는 그 직전에 응답한 모델 몫으로 센다. 한 응답 뒤 다음 응답 전까지 온 결과가 한 묶음이다.
+    let activeModel = "unknown";
+    let batchChars = 0;
+    let batchTargets: WindowCounts[] | null = null;
     const awaiting = new Set<{ tool: string; signature: string; excerpt: FailureExcerpt; order: number }>();
     let firstRecallOrder = Infinity;
     const followups = new Map<string, { order: number; row: Recovery }[]>();
@@ -1141,6 +1162,11 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         }
         // read 결과는 결과 쪽 `toolName`으로 알아보고 결과 시각으로 기간을 정한다. 경로는 반복 판정에만 쓴다.
         const lm = entry.type === "message" ? entry.message : undefined;
+        if (lm?.role === "assistant") {
+          if (lm.model) activeModel = lm.model;
+          batchChars = 0;
+          batchTargets = null;
+        }
         if (lm?.role === "toolResult") {
           if (lm.toolName === "git_finalize" && !toolNonSuccess(lm)) rememberPendingFinalize(lm.details);
           if (lm.toolName === "bash" && Array.isArray(lm.details?.toolCommands)) {
@@ -1217,7 +1243,10 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         };
 
         if (entry.type === "compaction") {
-          each((w) => w.compactions++);
+          each((w) => {
+            w.compactions++;
+            modelLoad(w, activeModel).compactions++;
+          });
           note("compactions", "압축");
         }
 
@@ -1321,7 +1350,18 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             const prompt = (Number(usage.input) || 0) + (Number(usage.cacheRead) || 0) + (Number(usage.cacheWrite) || 0);
             each((w) => {
               addTokens(w.tokens[childSession ? "child" : "main"], usage);
-              if (prompt > 0) w.requests++;
+              if (prompt > 0) {
+                w.requests++;
+                modelLoad(w, key).requests++;
+              }
+              if (m.provider === "anthropic" && prompt > 0) {
+                const calls = (w.anthropic ??= { calls: 0, rewrites: 0, rewriteCost: 0 });
+                calls.calls++;
+                if (rewrite && rewrite.cause !== "first") {
+                  calls.rewrites++;
+                  calls.rewriteCost += rewrite.cost;
+                }
+              }
               addUsage(w.models, key, usage, m.provider, subscription);
               w.missingCost ||= typeof usage.cost?.total !== "number";
               w.cost += cost;
@@ -1375,6 +1415,20 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
 
         if (m.role === "toolResult") {
           lastResultAt = time;
+          const chars = typeof m.contentChars === "number" ? m.contentChars : 0;
+          for (const w of targets) {
+            const load = modelLoad(w, activeModel);
+            load.results++;
+            load.chars += chars;
+          }
+          // 기간 경계에 걸친 묶음도 첫 결과가 속한 기간에서만 센다. 그래야 비율의 분자와 분모가 갈라지지 않는다.
+          if (!batchTargets) {
+            batchTargets = targets;
+            for (const w of targets) modelLoad(w, activeModel).batches++;
+          }
+          const before = batchChars;
+          batchChars += chars;
+          if (before < LARGE_OUTPUT_CHARS && batchChars >= LARGE_OUTPUT_CHARS) for (const w of batchTargets) modelLoad(w, activeModel).largeBatches++;
           const nonSuccess = toolNonSuccess(m);
           // 보낸 지시는 전달이 성공한 뒤에만 효력이 있다. 실패한 전송은 Maker가 지시를 받지 못한 것이다.
           const sent = typeof m.toolCallId === "string" ? pendingDirectives.get(`${sessionId}#${m.toolCallId}`) : undefined;

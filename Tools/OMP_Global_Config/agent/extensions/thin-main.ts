@@ -22,8 +22,9 @@ type Level = "off" | "small" | "strict";
 const FINISH = "Reuse passing checks on unchanged inputs. Fill evidence gaps for each user requirement and required gate, then stop. Report blockers; skip speculative upgrades.";
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${FINISH} ${SWARM_BODY}`;
 const SMALL_GUIDANCE = `Thin Main: understand the whole problem, then solve it in the most effective way. Choose the implementation and any work split yourself; do ordinary single tasks yourself.
+Locate code with \`rg -n\`, then \`read\` only the ranges you need; don't dump several files with \`cat\`. Read a file whole when the change needs all of it.
 Verify with the provided tests and real execution results. Preserve existing behavior and compatibility.
-Use another agent only when independent parallel work or separate verification clearly helps. Read rule://subagent first and give the goal, constraints, ownership and acceptance, not a worked solution. Keep explicit user assignments and required reviews. Approvals, review resolution, publication and final acceptance stay with Main.
+Use another agent only when independent parallel work or separate verification clearly helps, or when a large task has an independent investigation or implementation whose raw output would crowd out your own context. Read rule://subagent first and give the goal, constraints, ownership and acceptance, not a worked solution. Keep explicit user assignments and required reviews. Approvals, review resolution, publication and final acceptance stay with Main.
 Don't repeat a passing check on unchanged inputs. Stop once the request and every required gate are met, and state what you could not verify.`;
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string | null; files: [string, string][]; includesTests?: true; readOnly?: true; typedLinks?: true };

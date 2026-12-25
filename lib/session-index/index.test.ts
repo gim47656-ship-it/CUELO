@@ -344,6 +344,8 @@ describe("session index projection", () => {
     assert.equal(m.contentBytes, Buffer.byteLength(raw));
     assert.notEqual(m.contentBytes, Buffer.byteLength(JSON.stringify(JSON.parse(raw))));
     assert.equal(typeof m.contentHash, "string");
+    // Every tool result carries its text length, whatever the tool; the text itself is not kept.
+    assert.equal(m.contentChars, 3);
     assert.equal(m.content, undefined);
     assert.deepEqual(s, { type: "message", id: "s", timestamp: "2026-12-01T00:00:00.000Z", message: { role: "assistant", usage: { input: 1 }, model: "m", provider: "p", content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "/x" } }] } });
   });

@@ -184,6 +184,16 @@ export function dumpsEnvironment(shape: CommandShape): boolean {
   return shape.tokens.filter(token => token === "env").length !== prefixes;
 }
 
+/** Character spans holding a credential-like assignment, from its key to the end of its value's first word. */
+export function* sensitiveSpans(text: string): Generator<[number, number]> {
+  for (const match of text.matchAll(ASSIGNMENT)) {
+    if (!sensitiveKey(match[1]!)) continue;
+    const end = match.index + match[0].length;
+    // The value may start on a later line.
+    yield [match.index, end + /^\s*/.exec(text.slice(end, end + 200))![0].length];
+  }
+}
+
 const MASK_NOTICE = /^\[compact-tool-output: masked \d+ sensitive line\(s\) of an environment dump; the original output was not stored\]$/;
 
 /**

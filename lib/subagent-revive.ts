@@ -15,12 +15,15 @@
  */
 import path from "node:path";
 import { AgentRegistry, type AgentRegistryApi, type AgentRef } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
+import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
 import { isLocalAgentSession } from "@oh-my-pi/pi-coding-agent/session/agent-session-handle";
 import { registerPersistedSubagents } from "@oh-my-pi/pi-coding-agent/registry/persisted-agents";
 import {
   AgentLifecycleManager,
   type PersistedSubagentReviverFactory,
 } from "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle";
+import { MCPManager, type MCPManagerApi } from "@oh-my-pi/pi-coding-agent/mcp/manager";
+import { scopeMCPManager } from "@oh-my-pi/pi-coding-agent/mcp/server-scope";
 
 type Revivers = Map<string, PersistedSubagentReviverFactory>;
 /** root transcript → 그 root가 registry에서 쓰는 top-level agent id(`Main`, `Main#3`…). */
@@ -71,12 +74,47 @@ export function adoptRestoredChild(ref: AgentRef, agentIds: ReadonlyMap<string, 
   return true;
 }
 
+/** The tool-session fields core's MCP guidance and `o2ctl mcp` read (`o2ctl/index.ts` `o2ctlNamespaces`). */
+type McpToolSession = { enableMCP?: boolean; mcpManager?: MCPManagerApi; mcpToolScope?: unknown; mcpServers?: readonly string[] };
+
+/**
+ * Core revives an unrestricted child with the process MCP manager but `enableMCP: false`, and `createAgentSession`
+ * then drops that manager. The child's `bash` and `eval` descriptions lose their MCP lines, so the first request
+ * after a restart rewrites the whole cached prefix, and `o2ctl mcp` stops working in it. Give the tool session back
+ * what the original spawn had. Only a child core opened a tool scope for had a manager; a restricted child, or one
+ * limited to no server, has none and stays without.
+ */
+async function restoreRevivedMcp(session: AgentSession, manager: MCPManagerApi | undefined): Promise<void> {
+  if (!manager) return;
+  let restored = false;
+  for (const name of ["bash", "eval"]) {
+    // Both tools hold the same tool session, which neither declares publicly.
+    const target = (session.getToolByName(name) as { session?: McpToolSession } | undefined)?.session;
+    if (!target || target.enableMCP !== false || target.mcpManager || target.mcpToolScope === undefined) continue;
+    target.mcpManager = scopeMCPManager(manager, target.mcpServers);
+    target.enableMCP = true;
+    restored = true;
+  }
+  // `eval` lists the helpers snapshotted at creation. Reselecting the same tools takes a new snapshot, and core keeps
+  // a head some request already sent while its cache is warm.
+  if (restored) await session.setActiveToolsByName(session.getEnabledToolNames());
+}
+
 /** Revive through the factory of the root that owns the child's transcript. */
 export function createRootDispatchFactory(roots: Revivers): PersistedSubagentReviverFactory {
   return async (ref: AgentRef) => {
     if (!ref.sessionFile) return undefined;
     const root = owningRoot(ref.sessionFile, roots.keys());
-    return root ? roots.get(root)!(ref) : undefined;
+    const revive = root ? await roots.get(root)!(ref) : undefined;
+    if (typeof revive !== "function") return revive;
+    return async (expected, wait) => {
+      // Core reads the process manager while it revives. If another session replaced it meanwhile, the child's
+      // tool scope may belong to the old one, so leave the child as core built it.
+      const manager = MCPManager.instance();
+      const session = await revive(expected, wait);
+      if (MCPManager.instance() === manager && isLocalAgentSession(session)) await restoreRevivedMcp(session, manager);
+      return session;
+    };
   };
 }
 

@@ -240,6 +240,10 @@ function metricBlock(metric: UpkeepMetric): string[] {
     `- 판정 기준: ${metric.criterion}`,
   );
   if (metric.note) lines.push(`- 해석 주의: ${metric.note}`);
+  if (metric.breakdown) {
+    const { title, columns, rows } = metric.breakdown;
+    lines.push(`- ${title} (${columns.join(" / ")}):`, ...rows.map((row) => `  - ${[row.label, ...row.cells].join(" / ")}`));
+  }
   if (metric.check) {
     lines.push(`- 점검 완료: ${kstDateTime(metric.check.checkedAt)}${metric.check.note ? ` · ${metric.check.note}` : ""}. 원인을 확인했지만 고친 게 아니라 행 판정은 그대로이고, 섹션 판정과 전체·섹션 프롬프트에서는 빠집니다.`);
   }

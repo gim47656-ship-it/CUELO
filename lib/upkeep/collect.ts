@@ -24,15 +24,16 @@ import { collectLedgerRanges } from "./ledger-aggregate";
 import { readHandoffs } from "./handoff";
 import {
   REWRITE_CAUSES, REWRITE_CAUSE_LABELS, maskSecrets, scanSessions,
-  type MakerResult, type ScanResult, type SessionCost, type UsageTotal, type WindowCounts,
+  type MakerResult, type ModelLoad, type ScanResult, type SessionCost, type UsageTotal, type WindowCounts,
 } from "./sessions";
 import { kstDateTime } from "./prompt";
 import { collectTaskCost, type TaskCostResult } from "./task-cost";
 import { buildSkillUsage, installedSkills, type InstalledSkill, type SkillUsageRow } from "./skill-usage";
 import { inspectWorkspace, type WorkspaceLeftovers } from "./workspace";
-import { OBSERVE_ONLY_SECTIONS, type UpkeepDueItem, type UpkeepEvidence, type UpkeepMetric, type UpkeepReport, type UpkeepSection, type UpkeepStatus } from "./types";
-import { inspectRecordedStaleWorktrees } from "../session-worktree/runtime";
+import { OBSERVE_ONLY_SECTIONS, type UpkeepBreakdown, type UpkeepDueItem, type UpkeepEvidence, type UpkeepMetric, type UpkeepReport, type UpkeepSection, type UpkeepStatus } from "./types";
+import type { LeftoverReview } from "../session-worktree/leftovers";
 import type { StaleAutoWorktree } from "../session-worktree/maintenance";
+import { inspectRecordedStaleWorktrees } from "../session-worktree/runtime";
 import { UPKEEP_TEXT } from "../../components/upkeep/text";
 
 const DAY_MS = 86_400_000;
@@ -162,6 +163,41 @@ function compactionMetric(scan: ScanResult): UpkeepMetric {
   m.note = `원 건수 ${a.compactions} / ${b.compactions}, 모델 요청 ${a.requests} / ${b.requests}건(Maker 포함), 사용자 요청 ${a.turns} / ${b.turns}건`;
   m.evidence = scan.evidence.compactions ?? [];
   resetQuietEvent(m, scan, (w) => w.compactions, (w) => w.requests);
+  const rows = modelRows(scan, (load) => load.requests + load.compactions, (now, before) => [
+    `${count(now.requests)} / ${count(before.requests)}`, `${now.compactions} / ${before.compactions}`,
+    `${rate(now.compactions, now.requests, 1000)} / ${rate(before.compactions, before.requests, 1000)}`,
+  ]);
+  if (rows.length) m.breakdown = { title: UPKEEP_TEXT.compactionTable.title, columns: UPKEEP_TEXT.compactionTable.columns, rows };
+  return m;
+}
+
+/** 모델별 표에 보일 행 수. 나머지는 표본이 작아 뺀다. */
+const MODEL_ROWS = 8;
+const NO_LOAD: ModelLoad = { requests: 0, compactions: 0, results: 0, chars: 0, batches: 0, largeBatches: 0 };
+const count = (value: number) => value.toLocaleString("ko-KR");
+const rate = (part: number, whole: number, per: number) => (whole ? ((part / whole) * per).toFixed(1) : "—");
+
+function modelRows(scan: ScanResult, size: (load: ModelLoad) => number, cells: (now: ModelLoad, before: ModelLoad) => string[]) {
+  const [a, b] = scan.windows;
+  return Object.entries(a.load ?? {}).filter(([, load]) => size(load) > 0).sort(([, x], [, y]) => size(y) - size(x)).slice(0, MODEL_ROWS)
+    .map(([label, load]) => ({ label, cells: cells(load, b.load?.[label] ?? NO_LOAD) }));
+}
+
+/** 압축을 앞당기는 도구 출력량. 압축 행의 원인을 가를 때 보는 값이라 판정하지 않는다. */
+function toolOutputMetric(scan: ScanResult): UpkeepMetric {
+  const text = UPKEEP_TEXT.toolOutput;
+  const total = (w: WindowCounts) => Object.values(w.load ?? {}).reduce((sum, load) => ({
+    ...sum, results: sum.results + load.results, chars: sum.chars + load.chars, batches: sum.batches + load.batches, largeBatches: sum.largeBatches + load.largeBatches,
+  }), NO_LOAD);
+  const a = total(scan.windows[0]), b = total(scan.windows[1]);
+  const share = (load: ModelLoad) => (load.batches ? load.largeBatches / load.batches : null);
+  const average = (load: ModelLoad) => (load.results ? count(Math.round(load.chars / load.results)) : "—");
+  const m = metric("tool-output-volume", text.label, "ratio", share(a), share(b), "ok", text.criterion);
+  m.note = text.note(average(a), average(b), a.largeBatches, b.largeBatches, a.batches, b.batches);
+  const rows = modelRows(scan, (load) => load.results, (now, before) => [
+    `${count(now.results)} / ${count(before.results)}`, `${average(now)} / ${average(before)}`, `${percent(share(now))} / ${percent(share(before))}`,
+  ]);
+  if (rows.length) m.breakdown = { title: text.table, columns: text.columns, rows };
   return m;
 }
 
@@ -365,6 +401,7 @@ export function bottleneckSection(scan: ScanResult, maker: { exits: UpkeepMetric
     perTurnMetric("dispatch-rejects", "작업 발주 거절", scan, (w) => w.rejects),
     slowGaps,
     compactionMetric(scan),
+    toolOutputMetric(scan),
     nudgeMetric(scan),
     maker.exits,
     maker.verdicts,
@@ -487,6 +524,26 @@ function cacheRewriteMetric(scan: ScanResult): UpkeepMetric {
     uncovered,
   ].filter(Boolean).join(" ");
   m.evidence = scan.evidence["session-cache-rewrite"] ?? [];
+  return m;
+}
+
+/**
+ * 사용자 요청 100건당 값은 요청 하나의 길이와 어느 제공자를 썼는지에 따라 흔들린다(2026-12-25 진단: 요청당으로는 늘었지만
+ * Anthropic 호출 100건당으로는 $0.91로 같았다). 원인을 가를 때 견줄 값이라 판정하지 않는다.
+ */
+function anthropicRewriteMetric(scan: ScanResult): UpkeepMetric {
+  const text = UPKEEP_TEXT.anthropicRewrites;
+  const [a, b] = scan.windows;
+  const per = (w: WindowCounts) => (w.anthropic?.calls && !w.missingRewriteCost ? (w.anthropic.rewriteCost / w.anthropic.calls) * 100 : null);
+  const m = metric("anthropic-cache-rewrite", text.label, "usd", per(a), per(b), "ok", text.criterion);
+  m.note = text.note(usd(a.anthropic?.rewriteCost ?? 0), usd(b.anthropic?.rewriteCost ?? 0), a.anthropic?.calls ?? 0, b.anthropic?.calls ?? 0);
+  const hit = (w: WindowCounts, model: string) => {
+    const row = w.models[model];
+    return percent(row?.input && row.read !== undefined && !row.missingCache ? row.read / row.input : null);
+  };
+  const rows = Object.entries(a.models).sort(([, x], [, y]) => y.input - x.input).slice(0, MODEL_ROWS)
+    .map(([model, row]) => ({ label: model, cells: [count(row.calls), hit(a, model), hit(b, model)] }));
+  if (rows.length) m.breakdown = { title: text.table, columns: text.columns, rows };
   return m;
 }
 
@@ -614,7 +671,7 @@ export function costSection(scan: ScanResult, handoffs: UpkeepDueItem[], taskCos
   const shown = rows.filter((r) => !r.folded);
   const top = shown.slice(0, COST_TOP);
   const rest = [...shown.slice(COST_TOP), ...rows.filter((r) => r.folded)];
-  const metrics = [...fixed, ...top.map((r) => r.metric), ...taskCost];
+  const metrics = [...fixed, anthropicRewriteMetric(scan), ...top.map((r) => r.metric), ...taskCost];
   if (rest.length) {
     const sum = (pick: (m: UpkeepMetric) => number | null) => (rest.some((r) => pick(r.metric) === null) ? null : rest.reduce((n, r) => n + (pick(r.metric) ?? 0), 0));
     const other = metric("cost-other", `그 밖의 ${rest.length}개 합계 (요청 100건당)`, "usd", sum((m) => m.current), sum((m) => m.previous), "ok");
@@ -723,9 +780,10 @@ export function workspaceMetric(w: WorkspaceLeftovers): UpkeepMetric {
     `세션 기록이 ${STALE_WORKTREE_MS / DAY_MS}일 넘게 없는 worktree, origin/main에 병합된 원격 wt/* 브랜치, wt- 기억 bank가 하나라도 있으면 주의`);
   const count = (p: unknown[] | null) => (p === null ? "미확인" : `${p.length}개`);
   m.note = `오래된 worktree ${count(w.worktrees)}, 병합된 원격 브랜치 ${count(w.branches)}, worktree 기억 bank ${count(w.banks)}. 원격 브랜치는 마지막으로 받아 둔 origin 기준입니다.`;
+  if (w.worktrees?.length) m.breakdown = leftoverTable(w.worktrees.map((x) => ({ name: x.branch ?? x.path, review: x.review })));
   m.evidence = [
     ...(w.worktrees ?? []).map((x) => ({
-      label: `worktree ${x.branch ?? x.path}${x.lastActive === null ? " · 14일 안 세션 기록 없음" : ""}`,
+      label: `worktree ${x.branch ?? x.path} · ${leftoverLabel(x.review)}${x.lastActive === null ? " · 14일 안 세션 기록 없음" : ""}`,
       detail: x.path,
       ...(x.lastActive === null ? {} : { timestamp: new Date(x.lastActive).toISOString() }),
     })),
@@ -735,13 +793,29 @@ export function workspaceMetric(w: WorkspaceLeftovers): UpkeepMetric {
   return m;
 }
 
+const leftoverLabel = (review: LeftoverReview | null | undefined) => UPKEEP_TEXT.leftovers.kinds[review?.kind ?? "unknown"];
+
+/** 남은 worktree마다 종류와 파일 수. 정리할 수 있는 「게시 완료」를 먼저 보인다. */
+function leftoverTable(trees: readonly { name: string; review?: LeftoverReview | null }[]): UpkeepBreakdown {
+  const text = UPKEEP_TEXT.leftovers;
+  const order = ["published", "archive", "unpublished", "unknown"];
+  return {
+    title: text.title, columns: text.columns,
+    rows: trees.map((tree) => ({ tree, rank: order.indexOf(tree.review?.kind ?? "unknown") })).sort((a, b) => a.rank - b.rank).map(({ tree: { name, review } }) => ({
+      label: name,
+      cells: [leftoverLabel(review), ...(review ? [review.published, review.unpublished, review.archive, review.unmergedCommits] : ["—", "—", "—", "—"]).map(String)],
+    })),
+  };
+}
+
 export function staleWorktreeMetric(trees: readonly StaleAutoWorktree[], warnings: readonly string[], now: number): UpkeepMetric {
   const text = UPKEEP_TEXT.staleWorktrees;
   const row = metric("stale-auto-worktrees", text.label, "count", warnings.length && !trees.length ? null : trees.length, null,
     trees.length ? "watch" : warnings.length ? "unknown" : "ok", text.criterion);
   row.note = text.note;
+  if (trees.length) row.breakdown = leftoverTable(trees.map((tree) => ({ name: tree.branch, review: tree.review })));
   row.evidence = trees.map((tree) => ({
-    label: text.evidence(tree.branch, Math.floor((now - tree.lastActive) / DAY_MS), tree.changedCount, tree.unmergedCommits, tree.changedFiles.join(", ")),
+    label: `${leftoverLabel(tree.review)} · ${text.evidence(tree.branch, Math.floor((now - tree.lastActive) / DAY_MS), tree.changedCount, tree.unmergedCommits, tree.changedFiles.join(", "))}`,
     detail: tree.path,
     timestamp: new Date(tree.lastActive).toISOString(),
   }));
@@ -925,6 +999,9 @@ export function maskReport(report: UpkeepReport) {
       m.id = maskSecrets(m.id);
       m.label = maskSecrets(m.label);
       if (m.note) m.note = maskSecrets(m.note);
+      if (m.breakdown) {
+        m.breakdown = { ...m.breakdown, rows: m.breakdown.rows.map((row) => ({ label: maskSecrets(row.label), cells: row.cells.map(maskSecrets) })) };
+      }
       if (m.check?.note) m.check = { ...m.check, note: maskSecrets(m.check.note) };
       if (m.handoff) m.handoff = { ...m.handoff, title: maskSecrets(m.handoff.title), text: maskSecrets(m.handoff.text) };
       for (const e of m.evidence) {

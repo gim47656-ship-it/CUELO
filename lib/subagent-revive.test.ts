@@ -11,7 +11,7 @@ import * as os from "node:os";
 
 type SessionHandle = NonNullable<Parameters<AgentRegistry["register"]>[0]["session"]>;
 /** The tests drive reviving and IRC delivery with the few methods those paths call, so the handle is deliberately partial. */
-const fakeHandle = (handle: Partial<SessionHandle>) => handle as unknown as SessionHandle;
+const fakeHandle = (handle: Partial<SessionHandle>) => ({ getToolByName: () => undefined, ...handle }) as unknown as SessionHandle;
 /** Dispatch reads only `id` and `sessionFile` from a ref. */
 const refOf = (id: string, sessionFile: AgentRef["sessionFile"]) => ({ id, sessionFile }) satisfies Pick<AgentRef, "id" | "sessionFile"> as unknown as AgentRef;
 /** `rootOf` comes from CUELO's core patch and is absent from the published type declarations. */

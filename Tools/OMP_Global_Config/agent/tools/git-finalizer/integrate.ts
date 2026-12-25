@@ -25,6 +25,7 @@ import { CrossReviewRefusal, DELETED_BLOB, ledgerPath, runGate, spawnExec, type 
 import { FinalizeChecksRefusal, finalizeChecksNote, runFinalizeChecks, type FinalizeChecksResult } from "../../extensions/lib/finalize-checks";
 import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "../../extensions/lib/slop-gate";
 import type { ToolApi } from "./index";
+import { leftoverNote } from "./leftover-note";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { isWindowsDrivePath } from "./wsl-git";
 import { acceptWaiver, type AuthorizeWaiver } from "./waiver-origin";
@@ -976,8 +977,11 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
     await clearState(repo);
     const syncHint = process.platform === "win32" ? "" : `\nWindows 대응 사본이 있으면: bun ${shellArg(syncCheckoutPath)} --source ${shellArg(repo.root)}`
       + ` --target ${shellArg("<대응 Windows 사본의 /mnt 경로>")} --revision ${outcome.pushed} --branch ${shellArg(state.target)}`;
-    const vmHint = await vmAfterPublishJob(repo.commonDir.endsWith(".git") ? [repo.root, dirname(repo.commonDir)] : [repo.root], outcome.pushed, { branch: state.target },
-      configured.startJob, { signal: repo.signal });
+    const [vmHint, leftovers] = await Promise.all([
+      vmAfterPublishJob(repo.commonDir.endsWith(".git") ? [repo.root, dirname(repo.commonDir)] : [repo.root], outcome.pushed, { branch: state.target },
+        configured.startJob, { signal: repo.signal }),
+      leftoverNote(repo.root, outcome.pushed, files, { signal: repo.signal }),
+    ]);
     return {
       content: [{
         type: "text" as const,
@@ -989,7 +993,7 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
           + (finalizeChecks ? `\n${finalizeChecksNote(finalizeChecks)}` : "")
           + (vmBuild ? `\nIntegration check: vm_build passed for the identical tree ${vmBuild.tree} (${vmBuild.action} ${vmBuild.project}, commit ${vmBuild.commit}, ${vmBuild.at}).` : "")
           + (integrationWaiver ? `\nIntegration check waived after user confirmation: ${integrationWaiver}` : "")
-          + syncHint + (vmHint ? `\n${vmHint}` : ""),
+          + syncHint + (vmHint ? `\n${vmHint}` : "") + (leftovers ? `\n${leftovers}` : ""),
       }],
       details: {
         ok: true, stage: "complete", commitSha: outcome.pushed, remote: state.remote, upstreamRef, branch: state.branch,

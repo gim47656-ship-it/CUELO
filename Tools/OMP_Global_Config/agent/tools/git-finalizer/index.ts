@@ -10,6 +10,7 @@ import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "..
 import { vmAfterPublishJob, type StartVmJob } from "../vm-build/hint";
 import { vmHandoffNote } from "./vm-handoff-note";
 import { integrateTool, reattachRetiredBranch } from "./integrate";
+import { leftoverNote } from "./leftover-note";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { syncBehindUpstream } from "./sync-upstream";
 import { hasPosixGitdirWorktree, isWindowsDrivePath, selectGitExecutor, usesWindowsDriveRepo, windowsPathToPosix } from "./wsl-git";
@@ -503,6 +504,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       let publication: string | undefined;
       let vmHint: string | undefined;
       let vmWorkNote: string | undefined;
+      let leftovers: string | undefined;
       if (parsed.commitSha) {
         const postExec: Exec = (command, args, options) => pi.exec(command, args, { ...options, signal: tailSignal });
         const repo = await resolveRepoTargets(pi.cwd, requested, postExec).catch(() => undefined);
@@ -515,13 +517,15 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
           }
           // 이 PC의 vm-build.json에 매핑된 저장소면 게시한 브랜치·커밋을 VM 사본에 fast-forward한다. 게시 결과는 그 동기화를 기다리지 않고
           // 별도 job id를 적는다(job을 못 쓰면 기다려 결과 줄을 적는다). 못 읽으면 줄만 빠진다.
-          if (!windows) [vmHint, vmWorkNote] = await Promise.all([
+          if (!windows) [vmHint, vmWorkNote, leftovers] = await Promise.all([
             vmAfterPublishJob([repo.root], parsed.commitSha, {
               // wt/<topic> 세션 브랜치만 올린 게시(검사는 git_integrate로 미룸)는 대상 브랜치에 닿지 않았으므로 동기화하지 않고 안내만 한다.
               branch: target?.upstreamRef.startsWith("refs/heads/") ? target.upstreamRef.slice("refs/heads/".length) : undefined, deferred,
             }, (pi as ToolApi & { startBackgroundJob?: StartVmJob }).startBackgroundJob, { signal: tailSignal }),
             vmHandoffNote(repo.root, parsed.commitSha, repo.targets.map((target) => target.path),
               (args, signal) => pi.exec("git", ["-C", repo.root, ...args], { signal }), { signal: tailSignal }).catch(() => undefined),
+            // 세션 브랜치만 올린 중간 저장은 아직 게시가 아니다. main 통합 때 git_integrate가 같은 안내를 붙인다.
+            deferred ? undefined : leftoverNote(repo.root, parsed.commitSha, repo.targets.map((target) => target.path), { signal: tailSignal }),
           ]);
         }
       }
@@ -545,6 +549,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
               + syncHint
               + (vmHint ? `\n${vmHint}` : "")
               + (vmWorkNote ? `\n${vmWorkNote}` : "")
+              + (leftovers ? `\n${leftovers}` : "")
           },
         ],
         details: checksNote ? { ...parsed, finalizeChecks } : parsed,
