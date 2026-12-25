@@ -202,19 +202,14 @@ export async function handleFileRead(
       // Avoid per-entry stat calls for normal files and directories. Symlinks and
       // filesystems without directory type information use the stat fallback.
       const dirents = fs.readdirSync(listPath, { withFileTypes: true });
-      const entries = dirents
-        .filter((d) => !IGNORED_NAMES.has(d.name) && !IGNORED_SUFFIXES.some((s) => d.name.endsWith(s)))
-        .flatMap((d) => {
-          const isDir = resolveDirentIsDirectory(d, path.join(listPath, d.name));
-          return isDir === null
-            ? []
-            : [{ name: d.name, isDir, size: 0, modified: "" }];
-        })
-        .sort((a, b) => {
-          // Dirs first, then files, both alphabetically
-          if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
-          return a.name.localeCompare(b.name);
-        });
+      const entries = [];
+      for (const dirent of dirents) {
+        const { name } = dirent;
+        if (IGNORED_NAMES.has(name) || IGNORED_SUFFIXES.some((suffix) => name.endsWith(suffix))) continue;
+        const isDir = resolveDirentIsDirectory(dirent, listPath);
+        if (isDir !== null) entries.push({ name, isDir, size: 0, modified: "" });
+      }
+      entries.sort((a, b) => a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1);
 
       return NextResponse.json({ entries, path: filePath });
     } finally {

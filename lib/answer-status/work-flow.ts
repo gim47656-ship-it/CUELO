@@ -705,7 +705,7 @@ function readEchoedStatuses(
 ): Map<ShellCommand, EchoedStatus> {
   const echoed = new Map<ShellCommand, EchoedStatus>();
   const echoes = parsed.lists.map((list) => readStatusEcho(list));
-  const lines = output.split("\n").map((line) => line.trimEnd());
+  let lines: string[] | undefined;
   parsed.lists.forEach((list, index) => {
     const echo = echoes[index + 1];
     if (!echo || list.background || list.operators.includes("||")) return;
@@ -716,6 +716,7 @@ function readEchoedStatuses(
     if (!command || !decides(command) || detaches(command.words) || command.uncertain) return;
     const same = echoes.filter((other) => other?.prefix === echo.prefix && other.suffix === echo.suffix);
     const pattern = new RegExp(`^${escapeRegExp(echo.prefix)}(-?\\d+)${escapeRegExp(echo.suffix.trimEnd())}$`);
+    lines ??= output.split("\n").map((line) => line.trimEnd());
     const found = lines.flatMap((line) => {
       const match = pattern.exec(line);
       return match ? [{ code: Number(match[1]), line }] : [];

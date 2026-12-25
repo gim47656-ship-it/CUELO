@@ -141,23 +141,32 @@ export function buildEtaHistories(rows: readonly unknown[], sessionId: string): 
     samples.push({ attemptId: dispatch.attemptId, model: dispatch.model, workClass: dispatch.workClass, sec });
   }
 
+  // Aliases and siblings share the sorted sample pool, but never their own timings.
+  const pools = new Map<string, typeof samples>();
   const histories: Record<string, EtaHistory> = {};
   for (const [id, dispatch] of sessionLatest) {
     const rework = dispatch.attempt !== 1;
+    const durationsSec: number[] = [];
+    if (!rework) {
+      const key = `${dispatch.workClass ?? ""}:${dispatch.model}`;
+      let pool = pools.get(key);
+      if (!pool) {
+        pool = samples.filter((sample) => sample.model === dispatch.model
+          && (dispatch.workClass === null || sample.workClass === dispatch.workClass))
+          .sort((left, right) => left.sec - right.sec);
+        pools.set(key, pool);
+      }
+      for (const sample of pool) {
+        if (sample.attemptId !== dispatch.attemptId) durationsSec.push(sample.sec);
+      }
+    }
     histories[id] = {
       model: dispatch.model,
       workClass: dispatch.workClass,
       rework,
       attempt: dispatch.attempt,
       firstDispatchedAtMs: firstDispatchAt.get(dispatch.assignmentId) ?? null,
-      durationsSec: rework
-        ? []
-        : samples
-          .filter((sample) => sample.attemptId !== dispatch.attemptId
-            && sample.model === dispatch.model
-            && (dispatch.workClass === null || sample.workClass === dispatch.workClass))
-          .map((sample) => sample.sec)
-          .sort((left, right) => left - right),
+      durationsSec,
     };
   }
   return histories;

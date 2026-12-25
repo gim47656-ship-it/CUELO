@@ -155,11 +155,11 @@ test("POST /api/auth/pair, redeem, and the device list", async () => {
 test("GET /api/inbox", async () => {
   const saved = join(root, "agent", "sessions", "-work");
   mkdirSync(saved, { recursive: true });
-  const ids = Array.from({ length: 52 }, (_, n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`);
+  const ids = Array.from({ length: 53 }, (_, n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`);
   for (const [n, id] of ids.entries()) {
     const timestamp = new Date(Date.UTC(2026, 11, 1, 0, n)).toISOString();
     writeFileSync(join(saved, `${id}.jsonl`), [
-      { type: "session", version: 3, id, timestamp, cwd: "/work" },
+      { type: "session", version: 3, id, timestamp, cwd: n === 52 ? join(root, "agent", "test-sessions", "trial") : "/work" },
       { type: "message", id: "a", parentId: null, timestamp, message: { role: "user", content: "가".repeat(300), timestamp: Date.parse(timestamp) } },
       { type: "message", id: "b", parentId: "a", timestamp, message: { role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: Date.parse(timestamp) } },
     ].map((line) => JSON.stringify(line)).join("\n") + "\n");
@@ -187,7 +187,7 @@ test("GET /api/inbox", async () => {
   expect(inbox.recent[0]).toMatchObject({ id: ids[49], firstMessage: `${"가".repeat(200)}…` });
 
   const recentCount = async (limit: string) => (await (await getInbox(req(`/api/inbox?limit=${limit}`))).json()).recent.length;
-  expect([await recentCount("3"), await recentCount("999"), await recentCount("-1")]).toEqual([3, 50, 20]);
+  expect([await recentCount("0"), await recentCount("3"), await recentCount("999"), await recentCount("-1")]).toEqual([0, 3, 50, 20]);
 });
 
 test("GET /api/events/global", async () => {

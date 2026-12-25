@@ -156,10 +156,17 @@ export async function buildInbox(limit: string | null = null): Promise<Inbox> {
   }
 
   const archived = readArchivedIds();
-  const recent = [...byId.values()]
-    .filter((info) => !live.has(info.id) && !archived.has(info.id) && !isTrialSessionCwd(info.cwd))
-    .sort((a, b) => b.modified.localeCompare(a.modified))
-    .slice(0, recentLimit(limit))
-    .map((info) => ({ id: info.id, name: info.name ?? null, cwd: info.cwd, modified: info.modified, firstMessage: firstMessageText(info.firstMessage) }));
+  const recent: InboxRecentSession[] = [];
+  const count = recentLimit(limit);
+  if (count > 0) {
+    const candidates = [...byId.values()]
+      .filter((info) => !live.has(info.id) && !archived.has(info.id))
+      .sort((a, b) => b.modified.localeCompare(a.modified));
+    for (const info of candidates) {
+      if (isTrialSessionCwd(info.cwd)) continue;
+      recent.push({ id: info.id, name: info.name ?? null, cwd: info.cwd, modified: info.modified, firstMessage: firstMessageText(info.firstMessage) });
+      if (recent.length === count) break;
+    }
+  }
   return { host: { ...hostInfo(), ...clientContract() }, running, waiting, recent };
 }

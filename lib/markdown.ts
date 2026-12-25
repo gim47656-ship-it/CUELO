@@ -31,6 +31,7 @@ export const markdownFileLinkUrlTransform: UrlTransform = (url, key) =>
 
 export function normalizeDisplayMath(markdown: string): string {
   const lineBreak = markdown.includes("\r\n") ? "\r\n" : "\n";
+  if (lineBreak === "\n" && !markdown.includes("$$") && !markdown.includes("\\[") && !markdown.includes("\\(")) return markdown;
   const lines = markdown.split(/\r?\n/);
   const normalized: string[] = [];
   let fence: { marker: string; size: number } | null = null;

@@ -44,11 +44,10 @@ export const SLASH_SOURCE_ORDER: Record<SlashCommandSource, number> = {
 
 export function slashMatchRank(command: SlashCommandPaletteItem, query: string, t: (key: string) => string): number {
   const name = command.name.toLowerCase();
-  const description = getSlashDescription(command, t).toLowerCase();
   if (name === query) return 0;
   if (name.startsWith(query)) return 1;
   if (name.includes(query)) return 2;
-  if (description.includes(query)) return 3;
+  if (getSlashDescription(command, t).toLowerCase().includes(query)) return 3;
   return 4;
 }
 
@@ -102,24 +101,20 @@ export function filterSlashCommands(
   if (slashQuery === null) return [];
   const commands = [...(isStreaming ? [] : BUILTIN_SLASH_COMMANDS), ...(slashCommands ?? [])];
   const seenNames = new Set<string>();
-  return [...commands]
-    .filter((command) => {
-      const name = command.name.toLowerCase();
-      const description = getSlashDescription(command, t).toLowerCase();
-      return name.includes(slashQuery) || description.includes(slashQuery);
-    })
-    .sort((a, b) => {
-      const rankDelta = slashMatchRank(a, slashQuery, t) - slashMatchRank(b, slashQuery, t);
-      if (rankDelta !== 0) return rankDelta;
-      return SLASH_SOURCE_ORDER[a.source] - SLASH_SOURCE_ORDER[b.source]
-        || COMMAND_NAME_COLLATOR.compare(a.name, b.name);
-    })
-    .filter((command) => {
-      const normalizedName = command.name.toLowerCase();
-      if (seenNames.has(normalizedName)) return false;
-      seenNames.add(normalizedName);
-      return true;
-    });
+  const matches = commands
+    .map((command) => ({ command, rank: slashMatchRank(command, slashQuery, t) }))
+    .filter(({ rank }) => rank < 4)
+    .sort((a, b) => a.rank - b.rank
+      || SLASH_SOURCE_ORDER[a.command.source] - SLASH_SOURCE_ORDER[b.command.source]
+      || COMMAND_NAME_COLLATOR.compare(a.command.name, b.command.name));
+  const result: SlashCommandPaletteItem[] = [];
+  for (const { command } of matches) {
+    const name = command.name.toLowerCase();
+    if (seenNames.has(name)) continue;
+    seenNames.add(name);
+    result.push(command);
+  }
+  return result;
 }
 
 export async function dispatchSlashSubmission(

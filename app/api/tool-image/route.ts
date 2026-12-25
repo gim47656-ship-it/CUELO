@@ -35,7 +35,7 @@ export async function GET(req: Request) {
     const outcome = toolNonSuccess(result);
     if (!result || outcome === "failed" || outcome === "refused") return NextResponse.json({ error: "Tool result not found" }, { status: 404 });
 
-    const sources = toolImageSources(result);
+    const sources = toolImageSources(result, index);
     if (index === null) {
       return NextResponse.json({ count: sources.length }, { headers: { "Cache-Control": "no-store" } });
     }

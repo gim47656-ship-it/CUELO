@@ -58,17 +58,14 @@ function imagePathsOf(details: unknown): string[] {
   return details.imagePaths.filter((value): value is string => typeof value === "string");
 }
 
-/** 이 도구 결과가 대화창에 내놓는 이미지. 순서가 곧 `index` 다. */
-export function toolImageSources(result: ToolResultMessage): ToolImageSource[] {
-  return readColdTransiently(() => extractImageSources(result));
+/** The count needs all sources. An indexed read only needs the list through that slot. */
+export function toolImageSources(result: ToolResultMessage, index: number | null): ToolImageSource[] {
+  return readColdTransiently(() => extractImageSources(result, index));
 }
 
-function extractImageSources(result: ToolResultMessage): ToolImageSource[] {
+function extractImageSources(result: ToolResultMessage, index: number | null): ToolImageSource[] {
   const details = result.details;
   const xdev = typeof details === "object" && details !== null && "xdev" in details ? details.xdev : undefined;
-  const commands = result.toolName === "bash" ? toolCommandDispatches("bash", result) : [];
-  const commandPaths = commands.flatMap(({ tool, mode, exitCode, inner }) =>
-    tool === "generate_image" && mode === "execute" && exitCode === 0 ? imagePathsOf(inner) : []);
   const generated = result.toolName === "generate_image"
     ? imagePathsOf(details)
     : typeof xdev === "object" && xdev !== null && "tool" in xdev && xdev.tool === "generate_image" && "inner" in xdev
@@ -76,9 +73,6 @@ function extractImageSources(result: ToolResultMessage): ToolImageSource[] {
       : [];
   const sources: ToolImageSource[] = [];
   let imageIndex = 0;
-  // Bash merges unrelated images. Match the resolved content to the core's
-  // content-addressed filename rather than guessing which command emitted it.
-  const attached = commandPaths.length > 0 ? new Map<string, number>() : undefined;
   for (const block of result.content ?? []) {
     if (block.type !== "image") continue;
     const imagePath = generated[imageIndex++];
@@ -88,17 +82,25 @@ function extractImageSources(result: ToolResultMessage): ToolImageSource[] {
       : block.source?.type === "base64" ? block.source.data : undefined;
     if (data && !data.startsWith("blob:")) {
       sources.push({ kind: "data", data });
-      if (attached && Math.floor(data.length * 3 / 4) <= IMAGE_PREVIEW_MAX_BYTES + 3) {
-        const key = Bun.hash(Buffer.from(data, "base64")).toString(16);
-        attached.set(key, (attached.get(key) ?? 0) + 1);
-      }
     } else if (imagePath) sources.push({ kind: "file", path: imagePath });
   }
   for (const imagePath of generated.slice(imageIndex)) sources.push({ kind: "file", path: imagePath });
+  if (index !== null && index < sources.length) return sources;
+  const commands = result.toolName === "bash" ? toolCommandDispatches("bash", result) : [];
+  const commandPaths = commands.flatMap(({ tool, mode, exitCode, inner }) =>
+    tool === "generate_image" && mode === "execute" && exitCode === 0 ? imagePathsOf(inner) : []);
+  if (!commandPaths.length) return sources;
+  // Bash merges unrelated images. Only the trailing paths need matching to attached content.
+  const attached = new Map<string, number>();
+  for (const source of sources) {
+    if (source.kind !== "data" || Math.floor(source.data.length * 3 / 4) > IMAGE_PREVIEW_MAX_BYTES + 3) continue;
+    const key = Bun.hash(Buffer.from(source.data, "base64")).toString(16);
+    attached.set(key, (attached.get(key) ?? 0) + 1);
+  }
   for (const imagePath of commandPaths) {
     const key = /^omp-image-([0-9a-f]+)\./.exec(path.basename(imagePath))?.[1];
-    const matching = key === undefined ? 0 : attached?.get(key) ?? 0;
-    if (attached && key !== undefined && matching > 0) attached.set(key, matching - 1);
+    const matching = key === undefined ? 0 : attached.get(key) ?? 0;
+    if (key !== undefined && matching > 0) attached.set(key, matching - 1);
     else sources.push({ kind: "file", path: imagePath });
   }
   return sources;

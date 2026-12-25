@@ -5,7 +5,7 @@ import type { GoalStatusInfo } from "@/lib/omp-types";
 import type { TodoPhase } from "@/lib/todo-state";
 import { clearToolProgress, setToolProgress, toolProgressKey } from "@/hooks/useToolProgress";
 import { userMessageDeliveryKind, userMessageImageCount, userMessageText } from "@/lib/answer-status/delivery";
-import { mergeSubagentSnapshots } from "@/lib/subagent-snapshots";
+import { mergeSubagentSnapshot, mergeSubagentSnapshots } from "@/lib/subagent-snapshots";
 import { withLocalCommandOutputs } from "@/lib/transcript-plan";
 import type { AgentEvent, AgentStateResponse, ThinkingLevelOption } from "./types";
 import { normalizeQueuedMessages, completionOutcomeFor, readCompactResult, registerRestoredToolProgress, releaseToolProgress } from "./helpers";
@@ -379,7 +379,20 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
           lastUpdate: Date.now(),
           progress,
         };
-        setSubagents((previous) => mergeSubagentSnapshots(previous, [snapshot]));
+        setSubagents((previous) => {
+          // The active list is already sorted by index and id. A progress tick normally changes neither.
+          const at = previous.findIndex((item) => item.id === snapshot.id);
+          const current = previous[at];
+          if (current?.status === "running" && snapshot.status === "running") {
+            const updated = mergeSubagentSnapshot(current, snapshot);
+            if (updated.index === current.index) {
+              const next = previous.slice();
+              next[at] = updated;
+              return next;
+            }
+          }
+          return mergeSubagentSnapshots(previous, [snapshot]);
+        });
         break;
       }
       case "queue_update":

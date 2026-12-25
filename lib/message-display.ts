@@ -247,20 +247,24 @@ export function mayCarryToolImages(call: ToolCallContent, result: ToolResultMess
  * 끝 턴이 같은 규칙을 쓴다.
  */
 export function createToolImageCollector(messages: readonly { role: string }[]) {
-  const results = new Map<string, ToolResultMessage>();
-  for (const message of messages) {
-    if (message.role === "toolResult") {
-      const result = message as ToolResultMessage;
-      results.set(result.toolCallId, result);
-    }
-  }
+  let results: Map<string, ToolResultMessage> | undefined;
   let pending: ToolImageBlock[] = [];
   let pendingIdx = -1;
   return {
     /** process 블록에서 이미지를 낼 호출을 찾는다. `idx` 는 그 호출이 든 메시지다. */
     collect(idx: number, blocks: readonly AssistantContentBlock[]): void {
       for (const block of blocks) {
-        if (block.type !== "toolCall" || !mayCarryToolImages(block, results.get(block.toolCallId))) continue;
+        if (block.type !== "toolCall") continue;
+        // A fully partitioned history has no flat calls to look up.
+        if (!results) {
+          results = new Map();
+          for (const message of messages) {
+            if (message.role !== "toolResult") continue;
+            const result = message as ToolResultMessage;
+            results.set(result.toolCallId, result);
+          }
+        }
+        if (!mayCarryToolImages(block, results.get(block.toolCallId))) continue;
         pending.push(toolImageBlock(block.toolCallId));
         pendingIdx = idx;
       }

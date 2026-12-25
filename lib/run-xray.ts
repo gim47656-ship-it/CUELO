@@ -1078,11 +1078,11 @@ function buildToolTotals(rows: ToolCallRow[], data: SessionData): RunToolTotal[]
 }
 
 /**
- * 세션 전체 run을 만든다. run i의 창은 `[u[i].timestamp, u[i+1].timestamp)`이며
+ * 세션 전체 또는 지정한 run 하나를 만든다. run i의 창은 `[u[i].timestamp, u[i+1].timestamp)`이며
  * 마지막 run의 끝은 관측된 요청 종료 시각과 도구 기록 시각의 최댓값이다.
  * 다음 사용자 요청까지의 창은 사용자 유휴를 포함하며 작업 완료 시간과 다르다.
  */
-function buildSessionRuns(data: SessionData, harness: readonly HarnessSegment[] = []): RunDetail[] {
+function buildSessionRuns(data: SessionData, harness: readonly HarnessSegment[] = [], onlyIndex?: number): RunDetail[] {
   if (data.users.length === 0) return [];
   const messageBuckets: MessageRow[][] = data.users.map(() => []);
   for (const row of data.messages) {
@@ -1107,7 +1107,8 @@ function buildSessionRuns(data: SessionData, harness: readonly HarnessSegment[] 
   }
 
   const details: RunDetail[] = [];
-  for (let index = 0; index < data.users.length; index += 1) {
+  const end = onlyIndex === undefined ? data.users.length : onlyIndex + 1;
+  for (let index = onlyIndex ?? 0; index < end; index += 1) {
     const user = data.users[index];
     const windowStart = user.timestamp;
     const windowEnd = Math.max(
@@ -1374,10 +1375,9 @@ export async function locateRunTranscripts(sessionId: string, entryId: string): 
     const parentFile = resolveParentSessionFile(db, sessionId);
     if (!parentFile) throw new RunXrayError("기록을 찾을 수 없습니다.", 404);
     const data = await loadSessionDataByParent(db, sessionId, parentFile);
-    const details = buildSessionRuns(data, await loadHarnessTimeline());
-    const index = details.findIndex((detail) => detail.entryId === entryId);
+    const index = data.users.findIndex((user) => user.entry_id === entryId);
     if (index < 0) throw new RunXrayError("기록을 찾을 수 없습니다.", 404);
-    const detail = details[index];
+    const [detail] = buildSessionRuns(data, await loadHarnessTimeline(), index);
     const roleIds = new Set(detail.roles.map((role) => role.id));
     const childFiles = new Map<string, string>();
     for (const file of data.childFiles) {
@@ -1390,7 +1390,7 @@ export async function locateRunTranscripts(sessionId: string, entryId: string): 
       childFiles,
       runEntryIds: new Set(data.users.map((user) => user.entry_id)),
       windowStart: detail.startedAt,
-      windowEnd: index + 1 < details.length ? details[index + 1].startedAt : null,
+      windowEnd: data.users[index + 1]?.timestamp ?? null,
     };
   } finally {
     db.close();

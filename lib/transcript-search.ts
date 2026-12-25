@@ -97,11 +97,15 @@ export function searchableText({ role, text }: { role: "user" | "assistant"; tex
 
 /** A single-line excerpt around the first case-insensitive match. */
 export function buildSnippet(text: string, needle: string): { snippet: string; matchStart: number } | null {
+  return snippetFor(text, needle.toLowerCase(), needle.length);
+}
+
+function snippetFor(text: string, folded: string, length: number): { snippet: string; matchStart: number } | null {
   const flat = text.replace(/\s+/g, " ").trim();
-  const at = flat.toLowerCase().indexOf(needle.toLowerCase());
+  const at = flat.toLowerCase().indexOf(folded);
   if (at < 0) return null;
   const start = Math.max(0, at - SNIPPET_BEFORE);
-  const end = Math.min(flat.length, at + needle.length + SNIPPET_AFTER);
+  const end = Math.min(flat.length, at + length + SNIPPET_AFTER);
   const prefix = start > 0 ? "…" : "";
   const suffix = end < flat.length ? "…" : "";
   return { snippet: `${prefix}${flat.slice(start, end)}${suffix}`, matchStart: prefix.length + at - start };
@@ -196,6 +200,7 @@ function branchScopes(links: Link[]) {
 async function scanFile(
   session: TranscriptSearchSession,
   needle: string,
+  folded: string,
   limits: TranscriptSearchLimits,
   deadline: number,
   result: TranscriptSearchResult,
@@ -205,8 +210,10 @@ async function scanFile(
   const unchecked: FileScan = { hits: [], stoppedBy: "time", compactedHits: 0 };
   const matches: (TranscriptSearchHit & { scope: Scope })[] = [];
   const match = ({ entryId, role, text, timestamp, scope }: SearchLine) => {
-    const excerpt = buildSnippet(text, needle);
-    if (excerpt) matches.push({ sessionId: session.id, entryId, role, scope, ...excerpt, ...(timestamp !== undefined ? { timestamp } : {}) });
+    const excerpt = snippetFor(text, folded, needle.length);
+    if (!excerpt) return false;
+    matches.push({ sessionId: session.id, entryId, role, scope, ...excerpt, ...(timestamp !== undefined ? { timestamp } : {}) });
+    return true;
   };
   let stoppedBy: FileScan["stoppedBy"] = null;
   const finish = (): FileScan => {
@@ -235,9 +242,13 @@ async function scanFile(
       // still get the same complete-line prefix as a first visit.
       result.scannedBytes += before.size;
       remember(session.path, cached, admission);
+      // Only cached rows already know their branch. Compacted hits still count after the visible quota.
+      let visible = 0;
       for (let i = 0; i < cached.rows.length; i++) {
         if (i % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline) return unchecked;
-        match(cached.rows[i]);
+        const row = cached.rows[i];
+        if (visible >= limits.maxHitsPerSession && row.scope !== "hidden") continue;
+        if (match(row) && row.scope === "current") visible++;
       }
       return finish();
     }
@@ -321,6 +332,7 @@ export async function searchTranscripts(
     truncated: null,
   };
   if (needle.length < TRANSCRIPT_SEARCH_MIN_QUERY) return result;
+  const folded = needle.toLowerCase();
   const deadline = now() + limits.maxMs;
   const admission = { files: CACHE_FILES, chars: CACHE_CHARS };
   const ordered = [...sessions].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
@@ -341,7 +353,7 @@ export async function searchTranscripts(
     result.scannedSessions += 1;
     let scan: FileScan;
     try {
-      scan = await scanFile(session, needle, limits, deadline, result, admission, now);
+      scan = await scanFile(session, needle, folded, limits, deadline, result, admission, now);
     } catch {
       result.failedSessions += 1;
       continue;

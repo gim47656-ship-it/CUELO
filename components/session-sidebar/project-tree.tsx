@@ -21,6 +21,7 @@ const PROJECT_SESSION_LIMIT = 5;
 type ProjectActivity = { running: number; unread: number };
 
 export interface ProjectGroupEntry {
+  projectIndex: number;
   project: string;
   key: string;
   name: string;
@@ -71,29 +72,29 @@ export function groupProjectSessions({
 }) {
   const normalizedProjectFilter = projectFilter.trim().toLowerCase();
   const projectFilterActive = projectFilter.length > 0;
-  const projectGroups = projectPaths.flatMap((project): ProjectGroupEntry[] => {
+  const projectGroups = projectPaths.flatMap((project, projectIndex): ProjectGroupEntry[] => {
     const segments = project.replace(/[\\/]+$/, "").split(/[\\/]/);
     const pathName = segments.at(-1) || project;
     const key = normalizeProjectKey(project);
     const registryEntry = projectRegistryByKey.get(key);
     const name = registryEntry?.alias ?? pathName;
     const sessions = sortedSessionsByProject.get(key) ?? [];
-    if (!normalizedProjectFilter) {
-      return [{ project, key, name, sessions, hidden: registryEntry?.hidden === true }];
+    if (!normalizedProjectFilter || name.toLowerCase().includes(normalizedProjectFilter)
+      || pathName.toLowerCase().includes(normalizedProjectFilter)) {
+      return [{ project, projectIndex, key, name, sessions, hidden: registryEntry?.hidden === true }];
     }
 
-    const projectMatches = name.toLowerCase().includes(normalizedProjectFilter)
-      || pathName.toLowerCase().includes(normalizedProjectFilter);
     const matchingSessions = sessions.filter((session) => {
       const title = session.name || session.firstMessage.slice(0, 50) || session.id.slice(0, 12);
       return title.toLowerCase().includes(normalizedProjectFilter);
     });
-    if (!projectMatches && matchingSessions.length === 0) return [];
+    if (matchingSessions.length === 0) return [];
     return [{
       project,
+      projectIndex,
       key,
       name,
-      sessions: projectMatches ? sessions : matchingSessions,
+      sessions: matchingSessions,
       hidden: registryEntry?.hidden === true,
     }];
   });
@@ -231,15 +232,14 @@ export function ProjectGroup({ group, tree }: { group: ProjectGroupEntry; tree: 
   const isCollapsed = !openProjects.has(project) && !normalizedProjectFilter;
   const isExpanded = expandedProjects.has(project);
   const isEditingAlias = editingProjectAlias === project;
-  const projectIndex = projectPaths.indexOf(project);
+  const { projectIndex } = group;
   const moveUpDisabled = projectMutationBusy || projectFilterActive || projectIndex <= 0;
   const moveDownDisabled = (
     projectMutationBusy
     || projectFilterActive
     || projectIndex >= projectPaths.length - 1
   );
-  const visibleSessionsForProject = isExpanded ? sessions : sessions.slice(0, PROJECT_SESSION_LIMIT);
-  const sessionTree = buildSessionTree(visibleSessionsForProject);
+  const sessionTree = isCollapsed ? [] : buildSessionTree(isExpanded ? sessions : sessions.slice(0, PROJECT_SESSION_LIMIT));
   const showMore = sessions.length > PROJECT_SESSION_LIMIT;
 
   return (

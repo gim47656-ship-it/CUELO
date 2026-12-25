@@ -1,16 +1,17 @@
 import fs from "fs";
+import { join } from "path";
 
-type DirentType = Pick<fs.Dirent, "isDirectory" | "isFile">;
+type DirentType = Pick<fs.Dirent, "name" | "isDirectory" | "isFile">;
 
 export function resolveDirentIsDirectory(
   dirent: DirentType,
-  fullPath: string,
+  directory: string,
 ): boolean | null {
   if (dirent.isDirectory()) return true;
   if (dirent.isFile()) return false;
 
   try {
-    return fs.statSync(fullPath).isDirectory();
+    return fs.statSync(join(directory, dirent.name)).isDirectory();
   } catch {
     return null;
   }

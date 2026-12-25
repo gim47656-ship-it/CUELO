@@ -1,5 +1,6 @@
 "use client";
 
+import { useMemo } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { parseUnifiedPatch } from "@/lib/patch";
 import { FILE_CODE_STYLE, FILE_LINE_NUMBER_STYLE } from "./SourceView";
@@ -48,47 +49,35 @@ function diffLines(patch: string): DiffLine[] {
   }));
 }
 
+/** Merge the three-line context windows without materializing an index for every visible line. */
+function diffSegments(patch: string) {
+  const diff = diffLines(patch);
+  const segments: Array<{ hidden: true; count: number } | { hidden: false; lines: DiffLine[] }> = [];
+  let start = 0, end = 0;
+  for (let i = 0; i < diff.length; i++) {
+    if (diff[i].type === "unchanged") continue;
+    const from = Math.max(0, i - 3);
+    if (from > end) {
+      if (end > start) segments.push({ hidden: false, lines: diff.slice(start, end) });
+      segments.push({ hidden: true, count: from - end });
+      start = from;
+    }
+    end = Math.min(diff.length, i + 4);
+  }
+  if (end > start) segments.push({ hidden: false, lines: diff.slice(start, end) });
+  if (end && end < diff.length) segments.push({ hidden: true, count: diff.length - end });
+  return segments;
+}
+
 export function DiffView({ patch }: { patch: string }) {
   const { t } = useI18n();
-  const diff = diffLines(patch);
-
-  const hasChanges = diff.some((l) => l.type !== "unchanged");
-  if (!hasChanges) {
+  const segments = useMemo(() => diffSegments(patch), [patch]);
+  if (!segments.length) {
     return (
       <div style={{ padding: "12px 16px", fontSize: 12, color: "var(--text-dim)", fontFamily: "var(--font-mono)" }}>
         {t("i18n.noChanges")}
       </div>
     );
-  }
-
-  // Render with context: show 3 lines around each change, collapse the rest
-  const CONTEXT = 3;
-  const changed = new Set(diff.flatMap((l, i) => (l.type !== "unchanged" ? [i] : [])));
-  const visible = new Set<number>();
-  for (const ci of changed) {
-    for (let j = Math.max(0, ci - CONTEXT); j <= Math.min(diff.length - 1, ci + CONTEXT); j++) {
-      visible.add(j);
-    }
-  }
-
-  const segments: Array<{ hidden: true; count: number } | { hidden: false; lines: DiffLine[] }> = [];
-  let i = 0;
-  while (i < diff.length) {
-    if (visible.has(i)) {
-      const block: DiffLine[] = [];
-      while (i < diff.length && visible.has(i)) {
-        block.push(diff[i]);
-        i++;
-      }
-      segments.push({ hidden: false, lines: block });
-    } else {
-      let count = 0;
-      while (i < diff.length && !visible.has(i)) {
-        count++;
-        i++;
-      }
-      segments.push({ hidden: true, count });
-    }
   }
 
   return (

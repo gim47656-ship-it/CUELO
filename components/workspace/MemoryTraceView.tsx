@@ -719,14 +719,29 @@ function layoutGraph(nodes: readonly GraphNode[], edges: readonly MemoryTraceEdg
     (neighbours.get(edge.to) ?? neighbours.set(edge.to, []).get(edge.to)!).push(edge.from);
   }
   // 이웃 요청 순위의 평균으로 정렬해 선이 덜 엇갈리게 한다. 파일에 묶인 기억은 그 파일의 요청을 본다.
+  const via = new Map<string, { sum: number; count: number }>();
   const weight = (id: string): number => {
-    const ranks: number[] = [];
+    let sum = 0, count = 0;
     for (const other of neighbours.get(id) ?? []) {
       const direct = rank.get(other);
-      if (direct !== undefined) ranks.push(direct);
-      else for (const hop of neighbours.get(other) ?? []) { const r = rank.get(hop); if (r !== undefined) ranks.push(r); }
+      if (direct !== undefined) {
+        sum += direct;
+        count++;
+        continue;
+      }
+      let hops = via.get(other);
+      if (!hops) {
+        hops = { sum: 0, count: 0 };
+        for (const hop of neighbours.get(other) ?? []) {
+          const r = rank.get(hop);
+          if (r !== undefined) { hops.sum += r; hops.count++; }
+        }
+        via.set(other, hops);
+      }
+      sum += hops.sum;
+      count += hops.count;
     }
-    return ranks.length > 0 ? ranks.reduce((sum, value) => sum + value, 0) / ranks.length : Number.MAX_SAFE_INTEGER;
+    return count ? sum / count : Number.MAX_SAFE_INTEGER;
   };
   const order = new Map(nodes.map((node, index) => [node.id, index]));
   const sortByWeight = (list: GraphNode[]) => list

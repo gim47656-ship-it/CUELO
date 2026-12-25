@@ -118,8 +118,10 @@ function countUntrackedTextLines(filePath: string): number {
     if (!stat.isFile() || stat.size > TEXT_PREVIEW_MAX_BYTES) return 0;
     const content = fs.readFileSync(filePath);
     if (hasNullByte(content) || content.length === 0) return 0;
-    const text = content.toString("utf8");
-    return text.endsWith("\n") ? text.split("\n").length - 1 : text.split("\n").length;
+    // LF is a single byte in UTF-8. Count the final unterminated line as well.
+    let lines = content[content.length - 1] === 10 ? 0 : 1;
+    for (let i = 0; i < content.length; i++) if (content[i] === 10) lines++;
+    return lines;
   } catch {
     return 0;
   }
