@@ -1,6 +1,6 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
-import { splitPathAndSel } from "@oh-my-pi/pi-coding-agent/tools/details/read";
 import { isReadTruncationNotice } from "@oh-my-pi/pi-coding-agent/tools/hashline-format";
+import { splitPathAndSel } from "@oh-my-pi/pi-utils";
 
 // 2026-11-29 사용자 선택(믹스독 비교 ③): 같은 경로를 다시 읽어 결과가 바이트 그대로이면 본문 대신 짧은 참조를 돌려준다.
 // read 자체는 끝까지 실행하므로(hashline 태그, 읽기 기록) 부작용은 같고, 모델에 다시 싣는 본문만 줄인다.

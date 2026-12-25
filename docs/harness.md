@@ -20,9 +20,11 @@ WSL 프로젝트에 기존 Windows 소스 사본이 명시적으로 연결되어
 
 `.publicignore`와 공개 미러 게시 워크플로가 있는 저장소에서 `push`가 끝나면, 워크플로와 동일한 `.publicignore` 기준으로 커밋의 공개 미러 반영 여부를 판정해 기다릴 대상을 결과 문구로 안내합니다. 비공개 파일만 수정한 경우 게시와 공개 CI가 실행되지 않는다고 안내하며, 공개 파일이 포함된 경우 공개 미러 CI 하나만 기다리고 게시 실행과 웹 릴리스는 기다리지 않도록 안내합니다. 커밋을 막지는 않습니다.
 
-내장 코어는 OMP **19.8.12**를 사용합니다. CUELO 프로필에서는 `xd://` 도구 장치 대신 도구 명령을 켭니다. `bash`가 활성화되어 있으면 `<도구> --help`로 사용법을 확인한 뒤 `<도구> <인자>`로 실행하고, `bash`가 없으면 일반 도구로 호출합니다. 도구 주제별 문서는 `help://`로 옮겼습니다. 이전 대화 기록은 그대로 표시됩니다.
+내장 코어는 OMP **19.8.14**를 사용합니다. CUELO 프로필에서는 `xd://` 도구 장치 대신 도구 명령을 켭니다. `bash`가 활성화되어 있으면 `<도구> --help`로 사용법을 확인한 뒤 `<도구> <인자>`로 실행하고, `bash`가 없으면 일반 도구로 호출합니다. 도구 주제별 문서는 `help://`로 옮겼습니다. 이전 대화 기록은 그대로 표시됩니다.
 
-19.8.12부터 모델이 글로 적은 도구 호출은 실행하지 않습니다. 처음 그런 호출이 나오면 그 모델에 허용할지 묻고, 답은 `tools.textToolCallModels`에 저장합니다. 이미 정식으로 도구를 부른 적이 있는 모델과 도구 호출 지원이 확인된 서비스(OpenAI, Anthropic, Google, DeepSeek, Moonshot, Kimi Code, xAI의 자체 API)에서는 묻지 않고 거절합니다. 저장한 답은 세션에서 `/text-tools`로 바꿀 수 있습니다. upstream은 작업 중 보낸 메시지의 처리 방식(`steeringTarget`) 기본값을 곁가지 대화로 먼저 답하는 `aside`로 바꿨지만, CUELO는 하던 작업에 바로 전달하는 `steer`를 유지합니다.
+19.8.13부터 eval에서 부른 도구가 실패하면 결과의 `isError`가 참입니다. 이전 이름 `hasError`는 없어졌으므로 eval 코드나 직접 만든 도구에서 확인하던 곳을 바꿔야 합니다. 자동 압축에서 제공자의 서버 압축을 쓸 수 없을 때 upstream은 인계 문서 작성(`handoff`)을 먼저 시도하지만, CUELO 프로필은 `compaction.methodOrder`로 이전 순서(`snapcompact` 먼저)를 유지합니다.
+
+19.8.12부터 모델이 글로 적은 도구 호출은 실행하지 않습니다. 처음 그런 호출이 나오면 그 모델에 허용할지 묻고, 답은 `tools.textToolCallModels`에 저장합니다. 이미 정식으로 도구를 부른 적이 있는 모델과 도구 호출 지원이 확인된 서비스(OpenAI, Anthropic, Google, DeepSeek, Moonshot, Kimi Code, xAI의 자체 API)에서는 묻지 않고 거절합니다. 저장한 답은 세션에서 `/text-tools`로 바꿀 수 있습니다. 작업 중 보낸 메시지는 하던 작업에 바로 전달됩니다(`steeringTarget: steer`). 19.8.13부터는 upstream의 기본값도 같습니다.
 
 19.3.0에서 upstream은 `bash`와 eval `sh`의 `cwd` 인자를 없앴지만, CUELO는 그 인자와 명령 결과 끝의 `Command exited with code N` 줄을 그대로 둡니다. 중단, 취소, 시간 초과 표지는 upstream의 짧은 형식(`[aborted]`, `[cancelled]`, `[timed out after Ns]`)을 따르고, 웹의 실행 기록 분석은 이전 형식과 새 형식을 모두 읽습니다.
 

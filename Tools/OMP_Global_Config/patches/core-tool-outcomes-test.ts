@@ -101,8 +101,8 @@ try {
   for (const language of ["js", "py"]) await check(`${language} nested guard returns refusal and prevents write`, async () => {
     const path = JSON.stringify(marker);
     const code = language === "js"
-      ? `const result = await tool.write({path: ${path}, content: 'bad'}); console.log(result.hasError === true, result.details, result.text);`
-      : `result = await tool.write(path=${path}, content='bad'); print(result.get('hasError') is True, result.get('details'), result.get('text'))`;
+      ? `const result = await tool.write({path: ${path}, content: 'bad'}); console.log(result.isError === true, result.details, result.text);`
+      : `result = await tool.write(path=${path}, content='bad'); print(result.isError is True, result.get('details'), result.get('text'))`;
     const result = await call("eval", { language, code });
     assert.equal(existsSync(marker), false);
     assert.equal(result.isError, false);

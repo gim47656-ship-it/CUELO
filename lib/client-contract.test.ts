@@ -116,8 +116,8 @@ test("GET /api/client-contract", async () => {
 test("the app sees the web build's embedded core, not a release tag or a guessed version", async () => {
   const previous = process.env.NEXT_PUBLIC_OMP_VERSION;
   try {
-    process.env.NEXT_PUBLIC_OMP_VERSION = "19.8.12-cuelo.1";
-    expect(await (await getContract(req("/api/client-contract"))).json()).toMatchObject({ coreVersion: "19.8.12-cuelo.1" });
+    process.env.NEXT_PUBLIC_OMP_VERSION = "19.8.14-cuelo.1";
+    expect(await (await getContract(req("/api/client-contract"))).json()).toMatchObject({ coreVersion: "19.8.14-cuelo.1" });
     delete process.env.NEXT_PUBLIC_OMP_VERSION;
     expect(await (await getInbox(req("/api/inbox"))).json()).toMatchObject({ host: { coreVersion: "unknown" } });
   } finally {
