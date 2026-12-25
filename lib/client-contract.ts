@@ -18,6 +18,8 @@ export interface ClientContract {
   protocolVersion: number;
   minClientProtocol: number;
   serverVersion: string;
+  /** The same embedded OMP version shown by the web wordmark, not the latest release. */
+  coreVersion: string;
   capabilities: readonly string[];
   update: {
     currentVersion: string;
@@ -101,6 +103,7 @@ export function clientContract(): ClientContract {
     protocolVersion: PROTOCOL_VERSION,
     minClientProtocol: MIN_CLIENT_PROTOCOL,
     serverVersion: version,
+    coreVersion: process.env.NEXT_PUBLIC_OMP_VERSION?.trim() || "unknown",
     capabilities: CAPABILITIES,
     update: {
       currentVersion: version,

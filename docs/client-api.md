@@ -26,7 +26,9 @@
 
 ## 버전과 기능
 
-`GET /api/client-contract`는 `protocolVersion`, `minClientProtocol`, `serverVersion`, `capabilities`, `update`를 돌려줍니다. 서버마다 버전이 다를 수 있으니 앱은 `serverVersion`이 아니라 `capabilities`로 기능을 확인하세요. 같은 `protocolVersion`에서는 필드를 없애거나 타입을 바꾸지 않고 추가만 합니다. 모르는 필드와 이벤트는 무시하세요.
+`GET /api/client-contract`는 `protocolVersion`, `minClientProtocol`, `serverVersion`, `coreVersion`, `capabilities`, `update`를 돌려줍니다. 서버마다 버전이 다를 수 있으니 앱은 `serverVersion`이 아니라 `capabilities`로 기능을 확인하세요. 같은 `protocolVersion`에서는 필드를 없애거나 타입을 바꾸지 않고 추가만 합니다. 모르는 필드와 이벤트는 무시하세요.
+
+`serverVersion`은 실행 중인 CUELO 버전이고 `coreVersion`은 웹 화면에 표시하는 내장 OMP 코어 버전입니다. `/api/inbox`의 `host`에서도 두 값을 읽을 수 있습니다. 이전 서버는 `coreVersion`을 보내지 않으며, 코어 버전을 확인하지 못한 서버는 `"unknown"`으로 응답합니다.
 
 `update.latestRelease`와 `update.updateAvailable`은 서버가 릴리스를 확인한 뒤에만 있습니다. `update.phase`는 업데이트를 설치하는 동안에만 있습니다.
 

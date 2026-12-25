@@ -93,7 +93,7 @@ function shape(value: unknown): unknown {
 }
 
 const CONTRACT = {
-  protocolVersion: "number", minClientProtocol: "number", serverVersion: "string", capabilities: ["string"], update: { currentVersion: "string" },
+  protocolVersion: "number", minClientProtocol: "number", serverVersion: "string", coreVersion: "string", capabilities: ["string"], update: { currentVersion: "string" },
 };
 const HOST = { hostname: "string", version: "string", platform: "string", homeDir: "string" };
 const IDS = { runningSessionIds: ["string"], waitingSessionIds: ["string"], waitingCount: "number", ts: "number" };
@@ -111,6 +111,19 @@ test("GET /api/client-contract", async () => {
   expect(shape(later.update.latestRelease)).toEqual({ version: "string", htmlUrl: "string", publishedAt: "string" });
   expect(typeof later.update.updateAvailable).toBe("boolean");
   expect(fetchSpy).toHaveBeenCalledTimes(1);
+});
+
+test("the app sees the web build's embedded core, not a release tag or a guessed version", async () => {
+  const previous = process.env.NEXT_PUBLIC_OMP_VERSION;
+  try {
+    process.env.NEXT_PUBLIC_OMP_VERSION = "19.8.12-cuelo.1";
+    expect(await (await getContract(req("/api/client-contract"))).json()).toMatchObject({ coreVersion: "19.8.12-cuelo.1" });
+    delete process.env.NEXT_PUBLIC_OMP_VERSION;
+    expect(await (await getInbox(req("/api/inbox"))).json()).toMatchObject({ host: { coreVersion: "unknown" } });
+  } finally {
+    if (previous === undefined) delete process.env.NEXT_PUBLIC_OMP_VERSION;
+    else process.env.NEXT_PUBLIC_OMP_VERSION = previous;
+  }
 });
 
 test("POST /api/auth/pair, redeem, and the device list", async () => {
