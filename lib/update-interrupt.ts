@@ -274,7 +274,8 @@ export async function handleInterruptRequest(handled: Set<string>, inFlight: Set
       const states = Object.fromEntries(Object.entries(carriedStates).filter(([, state]) => !isEmptyDrainState(state)));
       const sessionIds = [...new Set([...(previous?.sessionIds ?? []), ...running, ...finishedTargets.filter((sessionId) => states[sessionId])])].sort();
       const failures = (previous?.failures ?? []).filter((failure) => sessionIds.includes(failure.sessionId));
-      const abruptSessionIds = (previous?.abruptSessionIds ?? []).filter((sessionId) => sessionIds.includes(sessionId));
+      // 이 drain이 다시 끊은 턴은 기록이 aborted로 끝날 수 있다. 이전 급사 판정을 적용하면 사용자 중지로 오인한다.
+      const abruptSessionIds = (previous?.abruptSessionIds ?? []).filter((sessionId) => !runningSet.has(sessionId) && sessionIds.includes(sessionId));
       const restrictTools = keptFor(restricted, sessionIds);
       const drain = keptFor(states, sessionIds);
       writePending({
@@ -459,8 +460,11 @@ async function runResumePass(): Promise<string[]> {
         // 시한까지 돌아오지 않은 abort가 아직 도는 중이다. 지금 깨우면 그 abort가 끊으므로 다음 시도로 미룬다.
         if (session.drainAbortPending) throw new Error("the update's abort has not finished yet");
         restoreQueueOnce(session, state);
-        // A failed goal restore must retain the restart record. Sending a normal prompt instead would silently end the goal.
-        if (state?.goal) await session.resumeDrainedGoal();
+        if (state?.goal) {
+          await session.resumeDrainedGoal();
+          // 계획 검토 중처럼 /goal resume이 예외 없이 거절되기도 한다. 끝나거나 지운 목표와 달리 일시 정지된 목표는 다시 시도한다.
+          if (session.inner.getGoalModeState?.()?.goal.status === "paused") throw new Error("drained goal is still paused after resume");
+        }
       }
       if (failedUpdate && initiator) {
         // 주도 세션은 실패 통지가 재개를 겸한다. 대기 화면 탭과 같은 claim을 써서 한 번만 보낸다.

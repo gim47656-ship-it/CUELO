@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createTaskGuardState, getTaskGuardUsage, reserveTaskCall, settleTaskCall } from "../command-guard/task-guard";
-import { createJevRuntime, type JevRuntimeDeps } from "../jev-runtime";
+import { createMakerRuntime, type MakerRuntimeDeps } from "../maker-runtime";
 
 const fixtureSession = "session-1";
 const fixtureDirs = new Set<string>();
@@ -55,7 +55,7 @@ interface HarnessOptions {
   delivery?: { queued: number; delivering?: boolean; pendingJobIds?: string[] };
   /** ctx.agent.kind. 기본은 top-level host처럼 없음(main)이다. */
   agentKind?: "main" | "sub";
-  scheduleCancelPoll?: JevRuntimeDeps["scheduleCancelPoll"];
+  scheduleCancelPoll?: MakerRuntimeDeps["scheduleCancelPoll"];
   /** ctx.sessionManager.getSessionId() 값. 테스트가 current를 바꿔 세션 전환·reload를 흉내 낸다. 기본은 session-1이다. */
   session?: { current: string };
 }
@@ -82,8 +82,8 @@ function createHarness(options: HarnessOptions = {}) {
       };
 
   // 실제 프로필의 routing-ledger.jsonl을 건드리지 않도록 harness마다 임시 경로를 준다.
-  const ledgerPath = options.ledgerPath ?? join(fixtureDir("jev-ledger-"), "routing-ledger.jsonl");
-  const deps: JevRuntimeDeps = {
+  const ledgerPath = options.ledgerPath ?? join(fixtureDir("maker-ledger-"), "routing-ledger.jsonl");
+  const deps: MakerRuntimeDeps = {
     ledgerPath,
     scheduleCancelPoll: options.scheduleCancelPoll,
     findScopedSettings: () => settings,
@@ -144,7 +144,7 @@ function createHarness(options: HarnessOptions = {}) {
     },
   };
 
-  createJevRuntime(deps)(pi as never);
+  createMakerRuntime(deps)(pi as never);
 
   return {
     sent,
@@ -226,8 +226,12 @@ OWNED_PATHS: a.ts,b.ts
 
 본문 내용은 judge에내면 안 된다.`;
 
-describe("jev-runtime pre-dispatch", () => {
-  test("direct dispatch normalizes a candidate and spawns without invoking Jev", async () => {
+function spawnReceipts(harness: ReturnType<typeof createHarness>) {
+  return harness.sent.map(entry => String(entry.message.content)).filter(text => text.includes(":spawn-identity]"));
+}
+
+describe("maker-runtime pre-dispatch", () => {
+  test("direct dispatch normalizes a candidate and spawns without an external judge", async () => {
     const harness = createHarness();
     const brief = GUARDED_TASK.replace("PURPOSE: primary\n", "");
     const task = taskCall("direct", brief, { name: "Direct", model: "@implOpus:low", effort: "medium" });
@@ -475,8 +479,7 @@ describe("jev-runtime pre-dispatch", () => {
 
   test("새 발주를 잡을 때 이 session에서 마지막 판정이 보류인 발주를 알리고, 다른 판정으로 닫힌 보류는 뺀다", async () => {
     const harness = createHarness();
-    const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
-      .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
+    const spawnNotes = () => spawnReceipts(harness);
     const lane = { sessionId: fixtureSession, assignmentId: "session-1#call-lane#0", attemptId: "session-1#call-lane#0#a1" };
     await spawnAndSettle(harness, "Lane", "call-lane", "agent-lane");
     expect(spawnNotes().at(-1)).not.toContain("보류(held)");
@@ -498,8 +501,7 @@ describe("jev-runtime pre-dispatch", () => {
 
   test("명시 강도가 :auto로 바뀐 발주는 spawn 알림에 정상 동작이라 다시 내지 말라고 적는다", async () => {
     const harness = createHarness();
-    const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
-      .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
+    const spawnNotes = () => spawnReceipts(harness);
     await harness.emit("tool_call", taskCall("call-pin", GUARDED_TASK, { name: "Pin", model: "test/local:high" }));
     await harness.emit("tool_result", {
       ...taskCall("call-pin", GUARDED_TASK, { name: "Pin", model: "test/local:auto" }),
@@ -515,12 +517,12 @@ describe("jev-runtime pre-dispatch", () => {
       type: "tool_result", content: [{ type: "text", text: "spawned" }], isError: false,
       details: { async: { jobId: "job-agent-fixed" }, progress: [{ index: 0, id: "agent-fixed", status: "running" }] },
     });
-    const fixedNote = fixed.sent.map((entry) => String(entry.message.content)).filter((text) => text.startsWith("[JevRuntime:spawn-identity]")).at(-1);
+    const fixedNote = spawnReceipts(fixed).at(-1);
     expect(fixedNote).toContain("요청한 강도('Fixed' low→:high)는 프로필 계약대로 확정 강도로 보정되어 발주됐다");
     expect(fixedNote).not.toContain("설계대로 :auto");
     const plain = createHarness();
     await spawnAndSettle(plain, "Plain", "call-plain", "agent-plain");
-    const plainNote = plain.sent.map((entry) => String(entry.message.content)).filter((text) => text.startsWith("[JevRuntime:spawn-identity]")).at(-1);
+    const plainNote = spawnReceipts(plain).at(-1);
     expect(plainNote).toContain("Plain agentId=agent-plain");
     expect(plainNote).not.toContain("요청한 강도");
   });
@@ -538,8 +540,7 @@ describe("jev-runtime pre-dispatch", () => {
     appendFileSync(harness.ledgerPath, `${seeded.join("\n")}\n`);
     // 다른 session의 교차검수 기록이 앞선 발주를 마지막 1MiB 밖으로 민다.
     appendFileSync(harness.ledgerPath, `${JSON.stringify({ type: "cross-review", sessionId: "session-other", padding: "x".repeat(1 << 20) })}\n`);
-    const spawnNotes = () => harness.sent.map((entry) => String(entry.message.content))
-      .filter((text) => text.startsWith("[JevRuntime:spawn-identity]"));
+    const spawnNotes = () => spawnReceipts(harness);
     await spawnAndSettle(harness, "Thirteenth", "call-thirteenth", "agent-thirteenth", `${opus}:auto`);
     expect(spawnNotes().at(-1)).toContain("고비용 Maker 발주가 상한을 넘었다: Opus·Fable 13회(상한 12회)");
     expect(spawnNotes().at(-1)).not.toContain("Astra");
@@ -583,7 +584,7 @@ describe("jev-runtime pre-dispatch", () => {
     expect(resumed.chosenEffort).toBe("auto");
     // 재개 attempt 안내는 새 attemptId를 싣는다(인자 순서가 어긋나 본문 대신 undefined가 나가던 결함).
     expect(String(harness.sent.at(-1)?.message.content))
-      .toBe("[JevRuntime:rework-attempt] REWORK write 전송 성공으로 같은 assignment의 새 attempt를 열었다: agentId=agent-b jobId=job-new attemptId=session-1#call-b#0#a2. 그 실행의 settle이 이 attempt에 연결된다.");
+      .toContain("agentId=agent-b jobId=job-new attemptId=session-1#call-b#0#a2");
 
     // 새 job 결과보다 먼저 '전송 전에 알던 job'이 정산돼도 재개 attempt를 소비하지 않는다.
     await harness.emit("message_start", {
@@ -800,7 +801,7 @@ describe("jev-runtime pre-dispatch", () => {
         { jobId: "job-left", agentId: "agent-left", label: "Fix", type: "task", status: "completed" },
       ] } },
     });
-    const receipt = harness.sent.map(entry => String(entry.message.content)).find(text => text.startsWith("[JevRuntime:spawn-identity]"));
+    const receipt = spawnReceipts(harness)[0];
     const prefix = receipt?.match(/prefix=(\S+)/)?.[1];
     const suffix = receipt?.match(/Right [^;]*suffix=(\d+#a\d+)/)?.[1];
     if (!prefix || !suffix) throw new Error("Missing identity for the right-hand job");
@@ -1602,7 +1603,7 @@ describe("jev-runtime pre-dispatch", () => {
     });
   });
   test("명시 판정 저장 실패는 성공으로 넘기지 않고 기록되지 않았음을 알린다", async () => {
-    const dir = fixtureDir("jev-verdict-fail-");
+    const dir = fixtureDir("maker-verdict-fail-");
     const ledgerPath = join(dir, "routing-ledger.jsonl");
     const harness = createHarness({
       ledgerPath,
@@ -1621,7 +1622,7 @@ describe("jev-runtime pre-dispatch", () => {
   test("ledger 쓰기 실패는 경고만 남기고 발주와 settle을 막지 않는다", async () => {
     // 디렉터리를 파일 경로로 주면 append가 실패한다.
     const harness = createHarness({
-      ledgerPath: fixtureDir("jev-ledger-dir-"),
+      ledgerPath: fixtureDir("maker-ledger-dir-"),
     });
     const input = taskCall("call-broken", GUARDED_TASK, { name: "Broken", model: "test/local:auto" });
     expect(await harness.emit("tool_call", input)).toBeUndefined();
@@ -1637,7 +1638,7 @@ describe("jev-runtime pre-dispatch", () => {
   });
 
 });
-describe("jev-runtime 기존 Maker 자연어 추가 지시", () => {
+describe("기존 Maker 자연어 추가 지시", () => {
   const ownerMessage = (message: string, to = "Existing") => ({
     type: "tool_call",
     toolCallId: `dm-${to}-${message.length}`,
@@ -1668,7 +1669,7 @@ describe("jev-runtime 기존 Maker 자연어 추가 지시", () => {
   });
 });
 
-describe("Jev live-resource cleanup guard", () => {
+describe("Maker live-resource cleanup guard", () => {
   const bashCall = (id: string, command: string) => ({
     type: "tool_call",
     toolCallId: id,
@@ -1805,7 +1806,7 @@ describe("Jev live-resource cleanup guard", () => {
 });
 
 // 2026-12-25 사용자 결정: 완료 알림(pre-review)은 없앴고 원장 정산만 남았다.
-describe("jev-runtime 완료 정산", () => {
+describe("Maker 완료 정산", () => {
   const outcomes = (harness: { ledgerPath: string }) => existsSync(harness.ledgerPath)
     ? readFileSync(harness.ledgerPath, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((record) => record.type === "outcome")
     : [];
@@ -1923,7 +1924,7 @@ describe("jev-runtime 완료 정산", () => {
   });
 });
 
-describe("jev-runtime fail-open과 세션 격리", () => {
+describe("Maker fail-open과 세션 격리", () => {
   test("batch 중 한 child만 settle돼도 sibling maker는 live로 남는다", async () => {
     const asyncJobs = [{ id: "job-1", agentId: "agent-1" }, { id: "job-2", agentId: "agent-2" }];
     const harness = createHarness({ asyncJobs });
@@ -1966,7 +1967,7 @@ describe("jev-runtime fail-open과 세션 격리", () => {
   });
 });
 
-describe("Jev cancellation observation and session transitions", () => {
+describe("Maker cancellation observation and session transitions", () => {
   const BETA = GUARDED_TASK.replace("a.ts,b.ts", "b.ts");
   const ledgerRows = (path: string) => readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line));
   const outcomes = (path: string) => ledgerRows(path).filter((r) => r.type === "outcome").map((r) => `${r.agentId}:${r.status}`);

@@ -82,21 +82,21 @@ const RETIRED_PROVIDER = {
   models: [{ id: "m1", name: "M1" }],
 };
 
-const WITH_STALE_REGISTRATION = `${PROFILE}  b-ai:\n    baseUrl: ${RETIRED_PROVIDER.baseUrl}\n    api: ${RETIRED_PROVIDER.api}\n    apiKey: x\n    models:\n      - id: m1\n        name: M1\n`;
+const withStale = (id: string) => `${PROFILE}  ${id}:\n    baseUrl: ${RETIRED_PROVIDER.baseUrl}\n    api: ${RETIRED_PROVIDER.api}\n    apiKey: x\n    models:\n      - id: m1\n        name: M1\n`;
 
 test("a retired provider cannot be written through the editor, with or without a stale registration on disk", async () => {
-  for (const onDisk of [PROFILE, WITH_STALE_REGISTRATION]) {
+  for (const [id, onDisk] of ["b-ai", "typesafe"].flatMap((id) => [[id, PROFILE], [id, withStale(id)]])) {
     writeFileSync(modelsPath, onDisk);
     const { body } = await load();
-    body.providers["b-ai"] = RETIRED_PROVIDER;
+    body.providers[id] = RETIRED_PROVIDER;
 
-    expect(await save(body)).toEqual({ status: 400, body: { error: "b-ai is no longer offered" } });
+    expect(await save(body)).toEqual({ status: 400, body: { error: `${id} is no longer offered` } });
     expect(readFileSync(modelsPath, "utf8")).toBe(onDisk);
   }
 });
 
-test("a stale retired registration is not returned and an ordinary save removes it while keeping every other provider", async () => {
-  writeFileSync(modelsPath, WITH_STALE_REGISTRATION);
+test.each(["typesafe", "b-ai"])("a hidden %s definition survives an unrelated provider save", async (id) => {
+  writeFileSync(modelsPath, withStale(id));
   const { status, body } = await load();
   expect(status).toBe(200);
   expect(Object.keys(body.providers)).toEqual(Object.keys((parseYaml(PROFILE) as ModelsBody).providers));
@@ -104,7 +104,8 @@ test("a stale retired registration is not returned and an ordinary save removes 
   body.providers.hive.models!.push({ id: "deepseek-z", name: "DeepSeek Z" });
   expect((await save(body)).status).toBe(200);
   const saved = parseYaml(readFileSync(modelsPath, "utf8")) as ModelsBody;
-  expect(Object.keys(saved.providers)).toEqual(Object.keys((parseYaml(PROFILE) as ModelsBody).providers));
+  expect(saved.providers[id]).toEqual(RETIRED_PROVIDER);
+  expect((await load()).body.providers[id]).toBeUndefined();
   expect(saved.providers.hive.models!.map((m) => m.id)).toEqual(["deepseek-x", "deepseek-z"]);
   expect(coreLoadStatus()).toBe("ok");
 });
@@ -154,6 +155,7 @@ test("an unparseable models.yml is reported instead of loading as an empty confi
   expect(body.error).toContain("models.yml");
   expect(body.providers).toBeUndefined();
   expect(JSON.stringify(body)).not.toContain("sk-not-a-real-key");
+  expect((await save({ providers: {} })).status).toBe(500);
   expect(readFileSync(modelsPath, "utf8")).toBe(broken);
 });
 

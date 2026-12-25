@@ -4,6 +4,10 @@
 class InterpreterForeground extends AudioWorkletProcessor {
   constructor() {
     super();
+    this.reset();
+  }
+
+  reset() {
     this.left = 0;
     this.right = 0;
     this.cross = 0;
@@ -17,7 +21,7 @@ class InterpreterForeground extends AudioWorkletProcessor {
     if (!right) {
       if (left) out.set(left);
       else out.fill(0);
-      this.left = this.right = this.cross = this.envelope = this.bias = 0;
+      this.reset();
       return true;
     }
 
@@ -27,9 +31,12 @@ class InterpreterForeground extends AudioWorkletProcessor {
       rr += right[i] * right[i];
       lr += left[i] * right[i];
     }
-    if (ll === 0 && rr === 0) {
-      out.fill(0);
-      this.left = this.right = this.cross = this.envelope = this.bias = 0;
+    // A stereo device may zero-pad a missing input, or expose the same
+    // signal with opposite polarity. Averaging halves or erases the voice.
+    // Keep the live waveform and forget the previous channel balance.
+    if (ll === 0 || rr === 0 || (ll === rr && lr === -ll)) {
+      out.set(ll === 0 ? right : left);
+      this.reset();
       return true;
     }
     // Smooth covariance over about 40 ms, without delaying the audio.

@@ -44,6 +44,7 @@ COPY --from=build --chown=omp:node /app/public ./public
 COPY --from=build --chown=omp:node /app/bin ./bin
 COPY --from=build --chown=omp:node /app/Tools ./Tools
 COPY --from=build --chown=omp:node /app/next.config.ts /app/package.json /app/install.mjs ./
+COPY --from=build --chown=omp:node /app/lib/harness-contracts/retired-providers.mjs ./lib/harness-contracts/
 RUN bun bin/prepare-runtime.js --check
 ENV HOME=/home/omp NODE_ENV=production PORT=30141 CUELO_NO_OPEN=1 OMP_EXE=/app/node_modules/.bin/omp
 VOLUME ["/home/omp/.omp", "/workspace"]

@@ -61,6 +61,8 @@ test("source setup prepares the SDK, builds, then only checks it, and a failed c
     write(tree, "bun.lock", "");
     write(tree, "app/layout.tsx", "");
     fs.copyFileSync(path.join(repo, "install.mjs"), path.join(tree, "install.mjs"));
+    const policy = "lib/harness-contracts/retired-providers.mjs";
+    write(tree, policy, fs.readFileSync(path.join(repo, policy)));
     fs.mkdirSync(path.join(tree, "bin"));
     fs.copyFileSync(path.join(repo, "bin/runtime.js"), path.join(tree, "bin/runtime.js"));
     write(tree, "bin/prepare-runtime.js", `require("node:fs").appendFileSync(${JSON.stringify(log)}, "prepare " + process.argv.slice(2).join(" ") + "\\n");\nprocess.exit(process.argv[2] === "--check" ? 1 : 0);\n`);
@@ -994,6 +996,7 @@ test("a new profile gets the safe defaults and exactly the named model roles; an
     assert.equal(plain.written, true);
     const plainConfig = YAML.parse(fs.readFileSync(plain.configPath, "utf8"));
     assert.equal(plainConfig.task.enableLsp, true);
+    assert.ok(plainConfig.disabledProviders.includes("typesafe"));
     assert.equal("modelRoles" in plainConfig, false);
     assert.deepEqual(plain.missing, ["default", ...harnessRoles()]);
 
@@ -1022,6 +1025,8 @@ test("every new-profile default is a setting the pinned core registers", async (
 test("setup refuses role names and selectors the harness does not route to", () => {
   assert.throws(() => parseArgs(["setup", "--role", "review=openai-codex/gpt-6-sol"]), /--role takes/);
   assert.throws(() => parseArgs(["setup", "--model", "claude-opus-5-5"]), /provider/);
+  assert.throws(() => parseArgs(["setup", "--role", "judge=typesafe/jev-1.14.0"]), /no longer offered/);
+  assert.throws(() => parseArgs(["setup", "--model", "openrouter/typesafe/jev-1.14"]), /no longer offered/);
   assert.throws(() => parseArgs(["health", "--home", "x"]), /unknown option for health/);
   assert.throws(() => parseArgs(["deploy"]), /unknown command/);
 });
@@ -1037,6 +1042,8 @@ test("start tells an npm install to use `cuelo`, and a source checkout `node ins
   const hint = (layout) => {
     const root = tempDir(`hint-${layout}`);
     fs.copyFileSync(path.join(import.meta.dirname, "install.mjs"), path.join(root, "install.mjs"));
+    const policy = "lib/harness-contracts/retired-providers.mjs";
+    write(root, policy, fs.readFileSync(path.join(import.meta.dirname, policy)));
     if (layout === "source") {
       write(root, "bun.lock", "");
       write(root, "app/layout.tsx", "");

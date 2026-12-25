@@ -182,6 +182,21 @@ describe("session index sync", () => {
     writeFileSync(file, line("b"));
     assert.deepEqual(ids(await all(index())), ["b"]);
   });
+
+  test("the parent link is kept as stored, and an index from the previous version is rebuilt once", async () => {
+    const at = { type: "custom", timestamp: "2026-12-01T00:00:00.000Z" };
+    writeFileSync(file, [{ ...at, id: "root", parentId: null }, { ...at, id: "child", parentId: "root" }, { ...at, id: "legacy" }].map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const expected = [{ ...at, id: "root", parentId: null }, { ...at, id: "child", parentId: "root" }, { ...at, id: "legacy" }];
+    await all(index());
+    const raw = new Database(db);
+    raw.run("UPDATE entries SET entry = json_remove(entry, '$.parentId')");
+    raw.run("PRAGMA user_version = 5");
+    assert.deepEqual(await all(index()), expected);
+    // A second rebuild would overwrite this marked row.
+    raw.run(`UPDATE entries SET entry = '{"id":"stored"}' WHERE seq = 0`);
+    raw.close();
+    assert.deepEqual(ids(await all(index())), ["stored", "child", "legacy"]);
+  });
 });
 
 describe("session index streamed read", () => {

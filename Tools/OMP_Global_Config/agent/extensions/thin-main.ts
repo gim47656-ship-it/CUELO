@@ -7,6 +7,7 @@ import { messageText } from "./lib/message-text";
 import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
 import { collectSessionRuns } from "./cross-review";
 import { delegationHint, warmDelegationRouter } from "./lib/delegation-router";
+import { superModeTask } from "./lib/super-mode";
 import { chainOf, collectChanges, collectStatus, currentInputBlobs, isCodeFile, isGateTarget, isTestFile, ledgerPath, nextReview, passedResolvesInRoot, publicationHold, retainReviewObligations, reviewRequirements, type Exec, type NextReview } from "./lib/cross-review";
 import { readCrossReviewRecords, type CrossReviewFile, type CrossReviewRecord } from "./lib/routing-ledger";
 
@@ -608,7 +609,9 @@ export default function thinMain(pi: ExtensionAPI): void {
     if (entry === undefined) pi.appendEntry(MODE, level);
     const systemPrompt = [...event.systemPrompt, level === "strict" ? STRICT_GUIDANCE : SMALL_GUIDANCE];
     if (level !== "small" || event.reason !== "prompt" || !event.prompt.trim()) return { systemPrompt };
-    return delegationHint(event.prompt).then(message => ({ systemPrompt, message }));
+    // The standing instruction already covers a small task. Classify the request, not the UI's list of operating steps.
+    return delegationHint(superModeTask(event.prompt)).then(message =>
+      message && message.details.route !== "solo" ? { systemPrompt, message } : { systemPrompt });
   });
 
   pi.on("tool_call", async (event, ctx) => {

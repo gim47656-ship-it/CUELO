@@ -334,7 +334,7 @@
       "evidence": "changed-files-and-the-commands-run-with-exit-status-main-asks-only-for-missing-evidence",
       "taskProgress": {
         "metadataLocation": "TASK_TITLE-and-TODO_TASKS-are-shared-metadata-lines-immediately-outside-the-contiguous-canonical-TASK_GUARD-fields-even-without-a-blank-separator-and-never-guard-fields",
-        "taskTitle": "one-stable-korean-duty-line-consumed-by-the-subagent-card-and-jev-never-the-latest-follow-up-message-with-missing-evidence-rendered-as-duty-unconfirmed-not-raw-task-text",
+        "taskTitle": "one-stable-korean-duty-line-consumed-by-the-subagent-card-never-the-latest-follow-up-message-with-missing-evidence-rendered-as-duty-unconfirmed-not-raw-task-text",
         "todoTasks": "one-non-empty-JSON-array-of-unique-exact-non-whitespace-padded-strings-consumed-without-fuzzy-normalization",
         "stableIdentity": "the-original-assignment-and-TASK_TITLE-remain-stable-while-progress.lastIntent-progress.currentTool-and-progress.task-describe-the-current-follow-up-stage",
         "canonicalTodoSource": "the-main-session-TodoTracker-and-todo-tool-result-details.phases-are-the-only-current-todo-source"
@@ -348,14 +348,14 @@
       "batching": "batch-questions-when-needed-review-and-task-admission-use-local-evidence",
       "booleanActionThreshold": "true-when-probability-is-greater-than-or-equal-to-0.5-false-otherwise",
       "observation": {
-        "autoBoundaries": "jev-runtime-records-successful-spawns-and-terminal-results-in-the-routing-ledger-without-completion-advisories",
+        "autoBoundaries": "maker-runtime-records-successful-spawns-and-terminal-results-in-the-routing-ledger-without-completion-advisories",
         "emission": "observed-structural-flags-only-cleanup-of-paths-held-by-own-live-jobs-remains-a-tool-block",
         "manualBoundary": "main-chooses-a-maker-candidate-and-sends-the-full-guarded-brief-in-one-task-call",
         "localStructuralPlacements": "task-admission-and-live-job-cleanup-use-local-evidence-without-a-judge-call",
-        "runtimeSource": "agent/extensions/jev-runtime.ts"
+        "runtimeSource": "agent/extensions/maker-runtime.ts"
       },
       "applicability": "use-a-result-only-when-it-does-not-contradict-deterministic-evidence",
-      "failure": "judge-failure-timeout-or-missing-credentials-is-indeterminate-and-runs-the-existing-procedure-never-fall-back-to-a-general-model",
+      "failure": "judge-failure-timeout-or-missing-credentials-is-indeterminate-after-core-candidates-and-runs-the-existing-procedure",
       "telemetry": "reuse-existing-session-trace-tool-counts-observed-result-failure-rates-and-rework-evidence-for-main-owned-retrospective-learning-never-automatic-routing-retry-review-or-acceptance-gates-counts-do-not-prove-cause-or-model-ability",
       "deterministicAuthority": [
         "exit-status",

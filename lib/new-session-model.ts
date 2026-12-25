@@ -1,5 +1,6 @@
 import type { InitialModelScopeOptions, ModelScopeResult } from "./model-scope";
 import { selectInitialModelScope } from "./model-scope";
+import { isRetiredModel } from "./harness-contracts/retired-providers.mjs";
 
 /**
  * Select the model a new AgentSession starts on. Called only before construction; it
@@ -18,7 +19,13 @@ export function selectNewSessionModel(
     defaultThinkingLevel?: InitialModelScopeOptions["thinkingLevel"];
   },
 ) {
-  return options.hasExistingMessages
-    ? { scopedModels: [...scope.scopedModels], model: undefined, thinkingLevel: undefined }
-    : selectInitialModelScope(scope, { ...options, thinkingLevel: options.thinkingLevel ?? options.defaultThinkingLevel });
+  const scopedModels = scope.scopedModels.filter(({ model }) => !isRetiredModel(model.provider, model.id));
+  if (options.hasExistingMessages) return { scopedModels, model: undefined, thinkingLevel: undefined };
+  const requested = options.requestedModel ?? options.defaultModel;
+  if (requested && isRetiredModel(requested.provider, requested.modelId)) {
+    throw new Error(`${requested.provider}/${requested.modelId} is no longer offered`);
+  }
+  return selectInitialModelScope({ ...scope, scopedModels }, {
+    ...options, thinkingLevel: options.thinkingLevel ?? options.defaultThinkingLevel,
+  });
 }

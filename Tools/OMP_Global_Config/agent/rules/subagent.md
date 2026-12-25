@@ -97,7 +97,7 @@ description: Delegation, child review, Git handoff.
 
 | 장치 | 구현 |
 |---|---|
-| 정리 전 자기 job 점유 차단, Windows 셸 경계와 테스트 재시도 안내 | `extensions/jev-runtime.ts` |
+| 정리 전 자기 job 점유 차단, Windows 셸 경계와 테스트 재시도 안내 | `extensions/maker-runtime.ts` |
 | todo 없는 도구 호출 횟수 안내 | `extensions/todo-nudge.ts` (2026-10-08 사용자 결정: JEV 제거, 결정론 횟수만 유지) |
 
 이미지 판독의 전사는 `?ocr=`, 형태 판단은 `?q=`를 쓸 수 있고 직접 읽어도 된다.

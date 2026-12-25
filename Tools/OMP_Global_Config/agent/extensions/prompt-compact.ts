@@ -178,11 +178,12 @@ export default function promptCompact(pi: ExtensionAPI): void {
   pi.on("before_agent_start", (event, ctx) => {
     // Every role gets short triggers; only Maker loses main-only instructions.
     const maker = ctx?.agent?.kind === "sub" && ctx.agent.name === "maker";
-    // Re-read identity each turn so a repaired/new package is not stuck on defaults.
-    const triggers = catalog ? skillTriggers(ctx?.cwd ?? process.cwd(), catalog) : undefined;
+    // Resolve only for a skills block, once per turn. A repaired package can change the next turn's project.
+    let triggers: SkillTriggers | undefined;
     const bodies = maker ? makerBodies : mainBodies;
     const systemPrompt = event.systemPrompt.map((block) => {
       const swapped = swaps.reduce((current, swap, index) => replaceBetween(current, swap.open, swap.close, bodies[index]!), block);
+      if (catalog && !triggers && swapped.includes(SKILLS_OPEN)) triggers = skillTriggers(ctx?.cwd ?? process.cwd(), catalog);
       return applyComputerWindowRule(compactSkills(swapped, triggers));
     });
     const searchBlock = systemPrompt.findIndex(block => block.includes(FIND_FIRST));

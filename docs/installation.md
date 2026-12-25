@@ -29,7 +29,7 @@ cuelo start
 1. 기존 `omp --version`과 본인 `~/.omp/agent`의 `config.yml`, 계정, 세션이 있는지 확인합니다. **`omp-web`은 설치할 필요가 없습니다.** 독립 `omp`가 있다고 Node.js/npm과 Bun이 따라오는 것은 아니므로, 아래 필요 조건도 설치하고 확인합니다.
 2. `npm install -g cuelo` → `cuelo setup` → `cuelo start`를 실행합니다. `setup`은 기존 `config.yml`과 동명 하네스 파일을 **덮어쓰지 않고**, 현재 `omp` 프로필에 없는 공개 파일만 더합니다. 기존 `agent.db`, `models.yml`, skills, 세션도 보존합니다. 앱 패치는 설치된 `cuelo` 패키지의 SDK에만 적용되며, 별도 독립 `omp`에는 적용되지 않습니다.
 3. 브라우저에서 출력 주소를 열고 **설정 > 모델·계정**에서 기존 로그인 상태와 사용할 모델을 확인합니다. `cuelo health`는 앱의 로컬 HTTP 응답만 검사하므로 로그인과 대화 성공을 뜻하지 않습니다.
-4. 기존 `config.yml`이면 `--model`·`--role`을 다시 줘도 설치기가 무시합니다. 아래 [기존 프로필의 역할과 Jev 보완](#기존-프로필의-역할과-jev-보완)대로 **현재 모델 역할과 제공자 자격을 직접 확인**해야 Main/Maker/Jev가 동작합니다. 기존 로그인·세션을 삭제하거나 프로필을 새로 복사할 필요는 없습니다.
+4. 기존 `config.yml`이 있으면 `--model`과 `--role`을 다시 줘도 설치기가 무시합니다. [기존 프로필의 모델 역할 설정](#기존-프로필의-모델-역할-설정)에서 현재 역할과 제공자 로그인을 확인하세요. 기존 로그인이나 세션을 지우거나 프로필을 새로 복사할 필요는 없습니다.
 
 이 경로는 **기존 프로필을 흉내 낸 격리 HOME**에서 설정 보존과 누락 보고를 확인한 경계 검사입니다. 실제 사용자 `omp` 홈을 수정하거나 새 Linux OS를 부팅해 처음부터 끝까지 검증한 결과는 아닙니다.
 
@@ -43,7 +43,7 @@ Linux에서 다음을 사용자가 직접 설치합니다. Node/Bun/Git은 배�
 | [Bun](https://bun.sh/docs/installation) `>=1.4.4` | 외부 필수. 공식 Linux 설치 안내를 따라 설치하고 `bun --version`을 확인합니다. 앱과 `usage`, `btw`가 사용합니다. |
 | [Git](https://git-scm.com/downloads/linux) | 전체 코딩과 Git 기능 기준 외부 필수. 공식 Linux 패키지 안내에 따라 설치하고 `git --version`을 확인합니다. 소스 `git clone`, worktree, commit 등에 사용합니다. npm 설치와 기본 대화만 시험할 때는 생략할 수 있으나 Git 명령은 제공되지 않습니다. |
 | 모델 제공자 계정과 자격 | 대화의 외부 필수. 본인이 지원 제공자 계정(OAuth 또는 API 키)을 준비하고 아래 4단계에서 직접 로그인합니다. 사용한 제공자의 과금·권한 조건은 본인이 확인합니다. 자격 없이 `health`만 성공해도 대화는 불가능합니다. |
-| Jev 판정 자격 | 하네스의 구조화 판정(요청별 MCP 선택 등)을 쓰려면 외부 필수. Maker 발주에는 쓰지 않습니다. 아래 Jev 절에서 판정 모델과 자격을 고릅니다. 기본은 TypeSafe API 키로 `modelRoles.judge`에 `typesafe/jev-1.14.0`을 지정하는 방법이고, 그 키가 없으면 OpenRouter의 Jev로 넘어갑니다. |
+| 구조화 판정(선택) | 의미 검색이나 화면 요소 선택에 쓸 `judge`는 로그인한 채팅 모델 중에서 고를 수 있습니다. Maker를 배정하는 데는 쓰지 않습니다. 전용 판정 서비스의 키는 필요하지 않습니다. |
 | 독립 `omp` CLI | 기본 앱 대화의 필수는 아닙니다. 터미널 `omp` 작업, usage의 CLI fallback, `stats` 집계가 필요할 때 [공식 설치 절차](https://github.com/can1357/oh-my-pi#install)를 따르고 `omp --version`을 확인합니다. 사용량 사이드카는 같은 패키지 SDK를 우선 읽고 실패 시 `OMP_EXE`를 먼저 보며, 없으면 CUELO 폴더의 `node_modules/.bin/omp`를 쓰고 없을 때만 `PATH`의 `omp`를 찾습니다. CUELO 설치기는 CLI를 설치하지 않습니다. |
 | [uv](https://docs.astral.sh/uv/getting-started/installation/)와 NVIDIA SkillSpector v2.13.4 | 선택. 외부 스킬을 설치하거나 업데이트하기 전에 보안 검사를 하는 데 씁니다. 없으면 CUELO가 검사하지 못했다는 경고를 보이고, 사용자가 확인해야만 설치합니다. 설치 명령과 자세한 내용은 [스킬 설치와 업데이트](skills.md)를 봅니다. |
 | [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-linux) (`pwsh`) | 선택. 하네스의 `git_finalize`와 `git_integrate`로 commit과 push를 마감할 때 필요합니다. 설치 후 `pwsh --version`을 확인합니다. Docker 이미지에는 들어 있습니다. |
@@ -57,7 +57,7 @@ Linux에서 다음을 사용자가 직접 설치합니다. Node/Bun/Git은 배�
 | `cuelo` 앱(`.next`, `bin/`, `install.mjs`)·고정된 `@oh-my-pi/*` SDK | 앱 파일은 npm 패키지에 포함. SDK는 `package.json`이 고정한 oh-my-pi-cuelo 포크의 GitHub Release 묶음으로 함께 설치. 소스는 `bun install`·빌드로 생성 | `setup`을 완료하고 `start` 뒤 주소를 엽니다. npm `postinstall`은 설치된 SDK가 `cueloBuild.coreFork`의 커밋·파일 지문과 같은지 확인하고 notices를 적용합니다. |
 | `lib/services/{usage,sidechat,subagent-archive}-service.mjs` | GitHub 소스에 포함. npm 패키지에는 빌드된 앱 서버(`.next`) 안에 묶여 들어갑니다. 앱 서버가 `/api/sidecars/*` 경로로 같은 프로세스 안에서 부릅니다 | 따로 띄울 프로세스는 없습니다. 사이드챗은 모델 인증, 사용량 수치는 계정/SDK 또는 `omp` CLI 경로가 별도로 필요합니다. |
 | `apply-notices.mjs`·공개 notices | GitHub·npm 포함. 소스 `setup`에서 빌드 전에 적용하고 빌드 뒤 확인하며, npm `postinstall`은 설치된 패키지 SDK에 적용합니다. 그 전에 설치된 SDK를 선언된 포크의 커밋·파일 지문과 대조하고, 순정 npm core이거나 지문이 다르면 준비를 멈춥니다 | 준비가 실패하면 오류를 해결하고 재설치/준비합니다. 독립 설치한 `omp.exe`에는 CUELO의 앱 SDK 준비가 적용되지 않습니다. |
-| 공개 `Tools/OMP_Global_Config/agent/`의 규칙·SOP·확장·도구 | GitHub·npm 포함. `setup`이 없는 파일만 `~/.omp/agent`에 추가 | 기존 프로필에 오래된 동명 파일이 있으면 자동 갱신되지 않습니다. [기존 프로필의 하네스 갱신](#기존-프로필의-하네스-갱신)의 `harness-diff`로 차이를 보고 `harness-update`로 반영합니다. 제공자·역할·Jev 설정은 아래에서 따로 지정합니다. |
+| 공개 `Tools/OMP_Global_Config/agent/`의 규칙, SOP, 확장과 도구 | GitHub와 npm에 포함. `setup`이 없는 파일만 `~/.omp/agent`에 추가 | [기존 프로필의 하네스 갱신](#기존-프로필의-하네스-갱신)에서 `harness-diff`로 차이를 보고 `harness-update`로 반영합니다. 모델 역할은 아래에서 따로 지정합니다. |
 | 개인 `config.yml`·`models.yml`·skills·`agent.db`·세션 | 공개본에 **없음**. `setup`은 빈 프로필의 운영 기본값 `config.yml`만 생성 | 본인 계정으로 로그인하고 본인 모델을 선택합니다. 타인의 프로필·인증·대화는 복사하지 않습니다. |
 | Mnemopi 로컬 임베딩 `fastembed`/모델 | **기능별 외부 첫 사용 다운로드**, npm에 모델 파일을 동봉하지 않음 | 메모리 임베딩을 쓸 PC에서 첫 사용 시 네트워크·다운로드/캐시 공간을 허용합니다. `fastembed`가 없으면 SDK가 Bun으로 별도 런타임 캐시에 설치하고 모델 파일은 내려받습니다. 설치/다운로드 실패를 벡터 검색 성공으로 혼동하지 않습니다. |
 | 큰 음성 처리용 FFmpeg | `ffmpeg-static` 의존성 설치 때 플랫폼 실행 파일 다운로드 | 설치 중 다운로드와 디스크 공간이 필요합니다. 별도 실행 파일로 사용하며 해당 배포물의 GPL-3.0-or-later 라이선스가 적용됩니다. 다운로드·변환 실패는 [음성 첨부 안내](./attachments.md)에서 확인합니다. |
@@ -65,7 +65,7 @@ Linux에서 다음을 사용자가 직접 설치합니다. Node/Bun/Git은 배�
 
 Codex live 통화는 버튼으로 끝내거나, “끊어”, “알았어, 끊어봐”, “아니 통화 종료하라고”, “통화 종료해 줘”처럼 종료 요청만 말해 끝낼 수 있습니다. 사용자 발화가 최종 전사로 확정된 뒤 마이크와 연결을 닫습니다. “끊지 마”, “끊어라고 하면…”, “통화 종료가 안 먹네” 같은 말이나 AI의 발화에는 반응하지 않습니다. 이미 에이전트에 맡긴 코딩 작업은 통화 종료로 취소되지 않습니다. 통화 목소리는 설정에서 고르는 Codex 목소리이며 별도 키가 필요 없습니다. 자세한 내용은 [라이브 통화](./live-voice.md)를 확인하세요.
 
-과거 Node 24와 Bun 1.4.2를 가진 빈 프로필과 격리 npm prefix에서 설치와 네 서비스 경로를 확인한 이력은 **당시의 경계 시험 기록**입니다. 새 Linux OS 전체 설치, 모든 배포판 호환성, 외부 로그인, 유료 Jev 호출, 최초 임베딩 다운로드를 새로 검증한 것은 아닙니다. 네이티브 Windows 서버 설치는 지원하지 않으며 macOS 지원은 보장하지 않습니다.
+과거 Node 24와 Bun 1.4.2를 가진 빈 프로필과 격리 npm prefix에서 설치와 네 서비스 경로를 확인했습니다. 새 Linux OS 전체 설치, 모든 배포판 호환성, 외부 로그인, 유료 모델 호출과 최초 임베딩 다운로드를 새로 검증한 것은 아닙니다. 네이티브 Windows 서버 설치는 지원하지 않으며 macOS 지원은 보장하지 않습니다.
 
 ## npm으로 설치하기
 
@@ -149,7 +149,7 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 - 역할은 `config.yml`을 새로 만들 때만 기본값과 함께 기록됩니다. 파일이 이미 있으면 절대 고치지 않고, 무시한 역할과 아직 지정되지 않은 역할을 출력합니다.
 - 지정하지 않은 역할은 나중에 CUELO 설정의 Model roles 화면에서 고릅니다. 설치 스크립트는 모델을 추측해서 채우지 않습니다.
 
-### 기존 프로필의 역할과 Jev 보완
+### 기존 프로필의 모델 역할 설정
 
 `omp`만 설치했던 프로필에는 `config.yml`이 이미 있을 수 있습니다. `setup` 출력의 `Model roles not set`은 **사용자에게 남은 작업**이지 자동 설정 성공이 아닙니다. 자신의 `~/.omp/agent/config.yml`을 백업하고, 현재 키를 삭제하지 말고 다음을 대조합니다. 다른 `--home`을 썼다면 그 안의 `.omp/agent/config.yml`을 봅니다.
 
@@ -171,17 +171,18 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
    | `makerHardCodeSonnet` | 직접 선택하는 고난도 UI 또는 코드 작업 | 지원되는 Sonnet 모델을 지정합니다. |
 
    일부만 쓰면 빠진 후보로는 발주가 거절되며, 후보가 하나도 없으면 발주할 수 없습니다. `default`는 이 자리를 대신 채우지 않습니다. 기존 프로필에는 위 YAML 기본값이 자동 주입되지 않습니다. 필요한 키만 기존 설정과 비교해 병합하세요. 자동 제공자 호출 옵션은 사용자 판단 없이 켜지 마세요.
-3. Jev는 판정 전용 모델이라 판정 한 번이 1초 안에 끝납니다. 기본 경로는 [TypeSafe API 키](https://console.typesafe.ai/)를 발급받아 `typesafe/jev-1.14.0`을 직접 지정하는 것이고, 그 키가 없으면 요청은 OpenRouter의 `typesafe/jev-1.14`로 넘어갑니다. OpenRouter를 쓰려면 본인의 [OpenRouter API 키](https://openrouter.ai/settings/keys)를 발급받아(키별 금액 한도 설정 권장) CUELO **설정 > 모델·계정 > OpenRouter > API Key**에 입력합니다. 어느 쪽이든 같은 프로필의 `config.yml`에서 기존 키를 보존하면서 다음을 **추가하거나 변경**합니다.
+3. 구조화 판정을 쓰려면 `modelRoles.judge`에 기본 모델을 지정합니다. 예비 모델은 `retry.fallbackChains.judge` 목록에 시도할 순서대로 넣습니다. 이 설정은 대화용 `default`나 Maker 모델을 바꾸지 않습니다. 예전 프로필의 `providers.judgmentProvider`를 쓰지 말고, 더 이상 쓰지 않는 판정 모델이 역할이나 예비 목록에 남아 있다면 교체하세요.
+
+   채팅 모델로 `find`와 `act`를 쓰려면 필요한 도구만 다음과 같이 켭니다. 기본값 `auto`에서는 채팅 모델만 연결했을 때 도구가 보이지 않을 수 있습니다. 요청 내용이 제공자에게 전달되며 사용량에 따라 비용이 들 수 있습니다. 공개 설치기는 판정 모델과 예비 계정을 자동으로 지정하지 않습니다.
 
    ```yaml
-   modelRoles:
-     judge: typesafe/jev-1.14.0
+   find:
+     enabled: "on"
+   act:
+     enabled: "on"
    ```
 
-   판정 백엔드는 `modelRoles.judge` 후보 체인입니다. 첫 native 판정 후보(여기서는 TypeSafe의 Jev) 뒤로는 chat/local 후보와 현재 세션 모델을 붙이지 않으므로, 판정이 실패하면 느린 채팅 모델로 조용히 넘어가지 않고 호출자에게 실패가 전달됩니다. `judge`에 native 판정 모델이 없으면 chat/local 후보와 조건에 따라 현재 세션 모델을 쓰며, 이는 Jev 판정이 아닙니다. OpenRouter의 `openrouter/typesafe/jev-1.14`를 지정해도 native 판정입니다.
-
-   예전 설정의 `providers.judgmentProvider`(`auto`·`vercel`)는 이제 쓰지 않습니다. 값이 남은 프로필은 설정을 읽을 때 upstream의 이전 규칙이 키를 지우며, `modelRoles.judge`가 이미 있으면 그 값을 그대로 두고 없을 때만 `typesafe/jev-latest` 후보 체인을 채웁니다(이 경우 TypeSafe API 키가 필요합니다). Vercel AI Gateway 고정 모드는 제거되어 `vercel-ai-gateway` 자격은 판정에 쓰이지 않습니다. 판정 요청은 외부 전송·과금 대상이므로 본인 승인과 요금 확인 없이 시험 호출하지 않습니다.
-4. `cuelo health` 또는 하네스 파일 복사 성공은 Jev 성공 증거가 아닙니다. 실제 로그인 상태, 모델 후보 해석, 첫 판정/응답은 사용자가 준비한 자격으로 별도 확인해야 합니다. 키가 없거나 실패하면 Jev가 무언가를 조용히 대체해 설치 성공으로 만드는 계약도 없습니다.
+4. `cuelo health`는 서버 응답만 확인합니다. 설정을 적용하고 새 세션에서 각 역할이 로그인한 모델을 가리키는지 확인하세요. 모델이 목록에 나타나도 실제 요청이 성공한다는 뜻은 아닙니다.
 
 ### 하네스 도구·검토·판정 역할
 
@@ -199,7 +200,7 @@ node install.mjs setup --model <provider>/<model> --role implAstra=<provider>/<m
 | `draft` | 문서·표·화면 문구 초안 작성 | 사용자가 연결한 텍스트 모델을 고릅니다. |
 | `ocr` | 이미지의 글자·숫자·표 전사 | 시각 입력을 지원하는 모델을 고릅니다. |
 | `interpreter` | 답변 번역(`korean-reply-guard`)에 쓰는 자리. 사용자 한국어 입력을 영어로 옮기던 기능은 2026-11-20에 없앴고, 답변 번역은 답이 한국어가 아닐 때만 돕니다. | 빠른 텍스트 모델을 고릅니다. 비우면 `tiny` 역할 모델을 씁니다. |
-| `judge` | 구조화 판정(요청별 MCP 선택 등) | Jev를 쓰려면 위의 [역할과 Jev 보완](#기존-프로필의-역할과-jev-보완) 절차를 따릅니다. |
+| `judge` | 구조화 판정 | [기본 모델과 예비 모델](#기존-프로필의-모델-역할-설정)을 지정합니다. 이미지가 필요한 기능은 이미지 입력 지원 여부도 확인하세요. |
 
 코드 교차검토의 필수 검토자는 작성 모델의 반대 계열을 사용합니다. 한 제공자에 로그인했다는 사실만으로 다른 계열의 검토 모델까지 사용할 수 있는 것은 아닙니다.
 

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { getOmpRuntime, invalidateOmpRuntime } from "@/lib/omp-runtime";
-import { isRetiredProvider } from "@/lib/retired-providers";
+import { isRetiredProvider } from "@/lib/harness-contracts/retired-providers.mjs";
 import { readJsonObject, rejectUntrustedJsonRequest } from "@/lib/request-security";
 
 export const dynamic = "force-dynamic";

@@ -102,6 +102,16 @@ test('the local judge sees the same task before and after tools regardless of su
   }
 });
 
+test('the short autonomy preamble does not crowd out the actual instruction or change literal text', () => {
+  const prefix = '[자율 진행] 전체 문제를 이해하고 가장 효과적인 방법으로 끝까지 해결해라. 구현과 작업 분할은 스스로 판단하고, 기존 동작을 지키며 실제 실행 결과로 검증해라. 통과한 검사는 반복하지 말고 미확인 사항은 밝혀라.\n\n';
+  const task = 'README 오타를 고쳐줘';
+  expect(judgeText({ request: prefix + task })).toBe(judgeText({ request: task }));
+  expect(visibleText(prefix + task, 12)).toBe(task.slice(0, 12));
+  for (const text of [prefix, prefix.replace('전체', '일부') + task, '예시: ' + prefix + task]) {
+    expect(visibleText(text, 600)).toBe(text);
+  }
+});
+
 test('a quoted header, standalone directive and edited example are still user text', () => {
   const { message } = prepareSuperModeSubmission('work', true, 'openai-codex');
   for (const literal of [

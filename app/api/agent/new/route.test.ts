@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
@@ -116,5 +117,52 @@ test("invalid guard flags reject the prompt before startup", async () => {
     expect(await create({ cwd: process.cwd(), type: "prompt", message: "hi", useQuotaGuard })).toMatchObject({
       status: 400, body: { accepted: false, error: "useQuotaGuard must be boolean" },
     });
+  }
+});
+
+// Starting a session loads the process-wide runtime, so this runs in a child with its own HOME and agent dir.
+test("a new session cannot be started on Jev, while another model of the same provider still opens", () => {
+  const home = mkdtempSync(join(tmpdir(), "cuelo-new-retired-"));
+  const agentDir = join(home, ".omp", "agent");
+  const cwd = join(home, "project");
+  mkdirSync(agentDir, { recursive: true });
+  mkdirSync(cwd);
+  const provider = (ids: string[]) => ({ baseUrl: "http://127.0.0.1:9/v1", api: "openai-completions", apiKey: "x", models: ids.map((id) => ({ id })) });
+  writeFileSync(join(agentDir, "models.yml"), JSON.stringify({ providers: {
+    typesafe: provider(["jev-latest"]), reseller: provider(["typesafe/jev-1.14", "plain"]),
+  } }));
+  const repo = join(import.meta.dir, "..", "..", "..", "..");
+  const script = `
+    (async () => {
+      const cwd = ${JSON.stringify(cwd)};
+      globalThis.__ompAllowedRootsCache = { roots: new Set([cwd]), expiresAt: Infinity };
+      const { POST } = await import(${JSON.stringify(join(import.meta.dir, "route.ts"))});
+      const out = [];
+      for (const [provider, modelId] of [["typesafe", "jev-latest"], ["reseller", "typesafe/jev-1.14"], ["reseller", "plain"]]) {
+        const response = await POST(new Request("http://127.0.0.1:30141/api/agent/new", {
+          method: "POST", headers: { host: "127.0.0.1:30141", "content-type": "application/json" },
+          body: JSON.stringify({ cwd, type: "ensure_session", provider, modelId }),
+        }));
+        const body = await response.json();
+        out.push(body.error ?? body.model);
+      }
+      process.stdout.write("\\nRESULT " + JSON.stringify(out) + "\\n", () => process.exit(0));
+    })().catch((error) => { console.error(error); process.exit(1); });
+  `;
+  try {
+    const result = spawnSync(process.execPath, ["-e", script], {
+      cwd: repo,
+      env: { PATH: process.env.PATH, HOME: home, NODE_ENV: "test", PI_CODING_AGENT_DIR: agentDir, PI_TEST_RUNTIME: "1" },
+      encoding: "utf8",
+      timeout: 60_000,
+    });
+    expect({ exit: result.status, stderr: result.status === 0 ? "" : result.stderr }).toEqual({ exit: 0, stderr: "" });
+    expect(JSON.parse(result.stdout.split("\n").find((line) => line.startsWith("RESULT "))!.slice(7))).toEqual([
+      "typesafe/jev-latest is no longer offered",
+      "reseller/typesafe/jev-1.14 is no longer offered",
+      { provider: "reseller", modelId: "plain" },
+    ]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });

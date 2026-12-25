@@ -421,7 +421,7 @@ class Reader:
                     pass
         return timings
 
-    def locate(self, screen, xid, step, roi, template=None, cache=None):
+    def locate(self, screen, xid, step, roi, template=None, cache=None, *, deadline=None):
         _, _, width, height = screen.geometry()
         full = (0, 0, width, height)
         want = normal(step.get('click') or step.get('find') or step.get('verify') or '')
@@ -442,6 +442,9 @@ class Reader:
             if template is not None and (template.shape[0] > h or template.shape[1] > w):
                 raise ValueError('template larger than search region')
             pixels = screen.capture(rect)
+            # Timestamp each capture, including the full-frame fallback after an ROI miss.
+            if deadline is not None and time.monotonic() >= deadline:
+                raise Stop('verification timeout')
             key = (xid, rect, hashlib.sha256(pixels).digest())
             if source in cache and cache[source][0] == key:
                 boxes = cache[source][1]
@@ -507,7 +510,10 @@ class Reader:
             for i, step in enumerate(steps):
                 progress['failedStep'] = i
                 screen.check()
-                hold()
+                # With no input left in the batch, looking again can repeat nothing.
+                look_only = not any({'click', 'clickTemplate', 'type'} & s.keys() for s in steps[i:])
+                if not look_only:
+                    hold()
                 start = time.monotonic()
                 if 'waitMs' in step:
                     deadline = start + step['waitMs']/1000
@@ -539,10 +545,22 @@ class Reader:
                 while True:
                     if deadline is not None and time.monotonic() >= deadline:
                         raise Stop('verification timeout')
-                    hits, source, frame = self.locate(screen, xid, step, roi, templates.get(i), cache)
-                    screen.check()
-                    hold()
-                    if deadline is not None and time.monotonic() >= deadline:
+                    try:
+                        hits, source, frame = self.locate(screen, xid, step, roi, templates.get(i), cache, deadline=deadline)
+                        screen.check()
+                        hold()
+                    except RuntimeError:
+                        # A viewer may unmap or rebuild its window for a moment. Intervention still ends the batch here,
+                        # and hold() accepts only the same window and process again.
+                        screen.check()
+                        # A window that does not come back in time fails with its own reason.
+                        if not look_only or until is None or time.monotonic() + 0.04 >= until:
+                            raise
+                        time.sleep(0.04)
+                        screen.check()
+                        continue
+                    # Slow OCR must not discard a match in a picture taken in time, unless input would follow it.
+                    if deadline is not None and time.monotonic() >= deadline and not (look_only and hits):
                         raise Stop('verification timeout')
                     if hits or until is None or time.monotonic() >= until:
                         break

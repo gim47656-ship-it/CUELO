@@ -43,8 +43,12 @@ export function stripSuperModeHeader(text: string): { text: string; superMode: b
   return { text: text.slice((header ?? UNATTENDED_HEADER).length).replace(/^\n\n/, ""), superMode: !!header };
 }
 
+// The short autonomy preamble is not a super-mode or billing opt-in. Only classifiers skip its exact text.
+const AUTONOMY_PREFIX = "[자율 진행] 전체 문제를 이해하고 가장 효과적인 방법으로 끝까지 해결해라. 구현과 작업 분할은 스스로 판단하고, 기존 동작을 지키며 실제 실행 결과로 검증해라. 통과한 검사는 반복하지 말고 미확인 사항은 밝혀라.\n\n";
+
 /** Only for lookup and classification. Never substitute this view for the actual prompt. */
 export function superModeTask(prompt: string): string {
+  if (prompt.startsWith(AUTONOMY_PREFIX) && prompt.length > AUTONOMY_PREFIX.length) return prompt.slice(AUTONOMY_PREFIX.length);
   if (!prompt.startsWith(SUPER_MODE_MARKER)) return prompt;
   const { text, superMode } = stripSuperModeHeader(prompt);
   if (!superMode) return prompt;

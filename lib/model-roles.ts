@@ -15,6 +15,7 @@ import { parseModelString } from "@oh-my-pi/pi-coding-agent/config/model-selecto
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import type { ModelRoleAssignment, ModelRoleModelRef, ModelRoleScope } from "./api-types";
 import { harnessRoles } from "./harness-roles";
+import { isRetiredModel } from "./harness-contracts/retired-providers.mjs";
 
 export type { ModelRoleAssignment, ModelRoleModelRef, ModelRoleScope };
 
@@ -79,7 +80,7 @@ export function readConfiguredModelRoleRefs(settings: Settings): { provider: str
     for (const selector of normalizeModelPatternList(settings.getModelRole(role))) {
       if (selector.startsWith(LEGACY_MODEL_ROLE_ALIAS_PREFIX) || selector.startsWith("agy/")) continue;
       const parsed = parseModelString(selector, { allowAutoAlias: true });
-      if (!parsed) continue;
+      if (!parsed || isRetiredModel(parsed.provider, parsed.id)) continue;
       const key = `${parsed.provider}/${parsed.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -133,9 +134,13 @@ export function listModelRoles(
     const candidates = isKindRole(role) ? roleCandidatePool(role, settings, registry) : availableModels;
     // `agy/<model>` slots run the agy headless subprocess and `agyAccount` holds Google account
     // addresses; neither names a registry model, so resolving them would only produce a false warning.
-    const resolution = selector && role !== "agyAccount" && !selector.startsWith("agy/")
+    const match = selector && role !== "agyAccount" && !selector.startsWith("agy/")
       ? resolveModelRoleValue(selector, candidates, { settings })
       : undefined;
+    // A saved selector is still editable, but a model the app will refuse is not a working assignment.
+    const resolution = match?.model && isRetiredModel(match.model.provider, match.model.id)
+      ? { model: undefined, warning: "This model is no longer offered. Choose another model for this role." }
+      : match;
     // Core `config/model-resolver.ts` warns only about a malformed thinking
     // suffix, so a selector that matches no model resolves silently. Without
     // this the panel would render a saved assignment as "not set".

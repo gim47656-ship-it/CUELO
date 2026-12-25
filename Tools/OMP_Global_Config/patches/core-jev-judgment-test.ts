@@ -1,6 +1,6 @@
-// Jev typed judgment regression after the Vercel judge mode was retired (2026-10-17).
+// Judge role migration and rejection cooldown after the Vercel judge mode was retired.
 // 실행: OMP_CORE_PATCH_TARGET=<isolated-patched-core> bun run patches/core-jev-judgment-test.ts
-// 판정은 upstream judge role chain(modelRoles.judge, 권장 openrouter/typesafe/jev-1.14) 하나뿐이다. 옛 설정 `providers.judgmentProvider: vercel`
+// 판정은 upstream judge role chain(modelRoles.judge) 하나뿐이다. 옛 설정 `providers.judgmentProvider: vercel`
 // 이 남은 설치도 upstream 18.11.3 의 legacy migration 이 받아 죽지 않고, Vercel endpoint 는 어떤 경로로도 호출되지 않는다.
 // 실제 외부 호출은 없으며 모든 fetch·registry·Settings 입력은 메모리 fixture 이거나 임시 디렉터리 파일이다.
 // 라이브 프로필·credential·HTTP 는 건드리지 않는다.
@@ -56,7 +56,7 @@ const request = {
 {
 	// 실제 Settings 로딩을 한 번 통과시킨다. mock settings.get 은 migration 결함을 못 잡는다.
 	// `vercel` 은 이제 upstream legacy migration 이 읽는 비-auto 선택자다: judge role 이 없으면 typesafe/jev-latest chain 을 주입하고
-	// 키는 지우며 던지지 않는다. 이미 judge role 이 있는 CUELO 프로필(openrouter/typesafe/jev-1.14)은 그대로다.
+	// 키는 지우며 던지지 않는다. 이미 채팅 모델을 judge로 정한 프로필은 그대로다.
 	const root = mkdtempSync(join(tmpdir(), "omp-judgment-provider-"));
 	const agentDir = join(root, "agent");
 	const cwd = join(root, "work");
@@ -81,8 +81,8 @@ const request = {
 	assert.deepEqual(fallbackChains.get(vercel).judge, ["@tiny", "@smol", "@default"]);
 	ok("옛 vercel 설정은 upstream migration 이 받아 던지지 않고 typesafe judge chain 으로 옮긴다");
 
-	const pinned = await load("vercel", "  judge: openrouter/typesafe/jev-1.14\n");
-	assert.equal(modelRoles.get(pinned).judge, "openrouter/typesafe/jev-1.14");
+	const pinned = await load("vercel", "  judge: deepseek/deepseek-v4-flash\n");
+	assert.equal(modelRoles.get(pinned).judge, "deepseek/deepseek-v4-flash");
 	ok("이미 judge role 이 있는 프로필은 vercel 값이 남아도 그 judge 를 바꾸지 않는다");
 
 	const typesafe = await load("typesafe");

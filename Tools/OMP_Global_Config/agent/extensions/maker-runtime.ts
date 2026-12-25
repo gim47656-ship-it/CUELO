@@ -20,7 +20,7 @@ interface JudgeSettingsLike {
 type FindScopedSettingsFn = (cwd?: string) => JudgeSettingsLike | undefined;
 
 /** Runtime seams for isolated dispatch and cancellation tests. */
-export interface JevRuntimeDeps {
+export interface MakerRuntimeDeps {
   findScopedSettings?: FindScopedSettingsFn;
   /** 발주 이력 JSON Lines 경로. 테스트는 임시 경로를 주입한다. 기본은 실행 프로필 agent 루트다. */
   ledgerPath?: string;
@@ -31,7 +31,7 @@ export interface JevRuntimeDeps {
 // 정본 설정 키 — 값은 Settings에서 읽고 상수로 복제하지 않는다.
 // ---------------------------------------------------------------------------
 
-const ADVISORY_CUSTOM_TYPE = "jev-runtime-advisory";
+const ADVISORY_CUSTOM_TYPE = "maker-runtime-advisory";
 
 // ---------------------------------------------------------------------------
 // TASK_GUARD 메타데이터 추출 — 본문은 judge에 보내지 않고 필드만 읽는다.
@@ -290,7 +290,7 @@ function readInlineResults(results: unknown): Map<number, InlineTaskResult> {
 // ---------------------------------------------------------------------------
 
 function renderAdvisory(placement: string, note: string): string {
-  return `[JevRuntime:${placement}] ${note}`;
+  return `[Maker:${placement}] ${note}`;
 }
 
 const AGENT_URL = /^agent:\/\/([^/?#]+)$/;
@@ -301,8 +301,8 @@ function fieldOf(value: unknown, key: string): unknown {
   return value !== null && typeof value === "object" ? Reflect.get(value, key) : undefined;
 }
 
-export function createJevRuntime(deps: JevRuntimeDeps = {}) {
-  return function jevRuntime(pi: ExtensionAPI): void {
+export function createMakerRuntime(deps: MakerRuntimeDeps = {}) {
+  return function makerRuntime(pi: ExtensionAPI): void {
     /** toolCallId → spawn된 task 메타. pre-dispatch 중복 판정의 기존 maker 목록. */
     const liveMakers = new Map<string, SpawnedTaskMeta[]>();
     /** jobId → {callId, taskIndex}. settle 시 해당 child만 liveMakers에서 닫는다. */
@@ -338,7 +338,7 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
     const taskCallStarts = new Map<string, number>();
 
     const baseLedger = createRoutingLedger(deps.ledgerPath ?? DEFAULT_LEDGER_PATH, (error) => {
-      pi.logger.warn("jev-runtime: routing ledger 기록 실패(발주는 계속)", {
+      pi.logger.warn("maker-runtime: routing ledger 기록 실패(발주는 계속)", {
         error: error instanceof Error ? error.message : String(error),
       });
     });
@@ -1323,4 +1323,4 @@ export function createJevRuntime(deps: JevRuntimeDeps = {}) {
   };
 }
 
-export default createJevRuntime();
+export default createMakerRuntime();

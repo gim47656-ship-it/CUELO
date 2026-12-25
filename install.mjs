@@ -22,6 +22,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import crypto from "node:crypto";
+import { isRetiredModelSelector } from "./lib/harness-contracts/retired-providers.mjs";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(path.join(ROOT, "package.json"));
@@ -117,6 +118,7 @@ export function parseArgs(argv) {
   }
   for (const [name, selector] of Object.entries(options.roles)) {
     if (!SELECTOR.test(selector)) throw new UsageError(`${name}: "${selector}" is not <provider>/<model>[:effort]`);
+    if (isRetiredModelSelector(selector)) throw new UsageError(`${name}: this model is no longer offered`);
   }
   return options;
 }
@@ -720,6 +722,7 @@ function harnessUpdate(options) {
  */
 export const PROFILE_DEFAULTS = {
   defaultThinkingLevel: "auto",
+  disabledProviders: ["b-ai", "typesafe"],
   autolearn: { enabled: true, autoContinue: false },
   memory: { backend: "mnemopi" },
   mnemopi: { scoping: "per-project-tagged", embeddingVariant: "multilingual", autoRetain: false },

@@ -89,7 +89,7 @@ description: Mistake corrections, rule changes.
 | A12 | 역할은 Main·`maker` 둘 | 차단 | `extensions/command-guard/task-guard.ts`(허용 child `maker`, 예외는 폰 프로필의 앱 조작 child `phone-operator`), `patches/build-agents.mjs --check`, `patches/validate-harness-policy.mjs` | `phone-operator`는 `model`·격리 지정이 없을 때만 면제되고 도구 범위는 폰 프로필의 정의 파일이 정한다(2026-11-15 사용자 결정). 과거 세션은 transcript 직접 읽기와 기존 세션 검색을 쓴다 |
 | A13 | 작업 모드와 고위험 4분류(실장비와 물리 안전, 비가역 데이터 손실, 외부 결제와 전송, 인증과 비밀 경계) | 검사 | `patches/validate-harness-policy.mjs`, `evals/cases/industrial/*.json` | 실제 분류는 Main 판단. 2026-12-25 사용자 결정으로 일반 로직, 상태, 호환, 레거시 인코딩은 일반 작업이다 |
 | A15 | `consult`는 상담 전용, 대체·게이트 증거 없음 | 구조 | `extensions/consult.ts` | |
-| A16 | `task`에서 Maker 후보·소유 경로를 검사한다 | 차단 | `extensions/jev-runtime.ts`, `extensions/command-guard/task-guard.ts` | 후보 선택은 Main이 한다. 완료 때 나오던 사전 검토, 미정산, 체크포인트 알림은 2026-12-25에 없앴고 원장 기록은 그대로다 |
+| A16 | `task`에서 Maker 후보와 소유 경로를 검사한다 | 차단 | `extensions/maker-runtime.ts`, `extensions/command-guard/task-guard.ts` | 후보 선택은 Main이 한다. 완료 때 나오던 사전 검토, 미정산, 체크포인트 알림은 2026-12-25에 없앴고 원장 기록은 그대로다 |
 | A18 | 변경 범위에 맞는 최소 확인은 변경 owner가 한다 | eval | `evals/cases/security/missing-evidence.json` | 최종 확인과 N회 반복 순서는 `writerValidation.finalSuiteOrder`와 Maker SOP를 따른다. 사건 근거는 보존 원문 A18. |
 | A19 | `wait`는 Main 전용 | 구조 | `patches/core-subagent-wait-test.ts` | |
 | A21 | TODO는 여러 단계 작업에만 만들고 상태 전환 자리에서 갱신 | 문서 | `config.yml` `todo` | 작업 중과 턴 끝 TODO 안내는 기본 꺼짐 |

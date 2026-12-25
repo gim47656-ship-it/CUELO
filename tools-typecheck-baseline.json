@@ -42,7 +42,7 @@
       "count": 1
     }
   },
-  "Tools/OMP_Global_Config/agent/extensions/jev-runtime.ts": {
+  "Tools/OMP_Global_Config/agent/extensions/maker-runtime.ts": {
     "TS18047": {
       "count": 1
     },
@@ -181,7 +181,7 @@
       "count": 5
     }
   },
-  "Tools/OMP_Global_Config/agent/extensions/tests/jev-runtime.test.ts": {
+  "Tools/OMP_Global_Config/agent/extensions/tests/maker-runtime.test.ts": {
     "TS2345": {
       "count": 2
     }

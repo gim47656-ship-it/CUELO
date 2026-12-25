@@ -292,6 +292,31 @@ with patch.object(r, 'read', side_effect=recognize) as full, patch.object(r, 're
 with patch.object(cv2, 'matchTemplate', wraps=cv2.matchTemplate) as match:
     assert '20 26' in poll(dict(verifyTemplate='icon.png', timeoutMs=1500), [blank]*3+[frame], r)
     assert match.call_count == 2
+# A read-only hit can finish OCR late, but the matching frame must have arrived in time.
+for late in ('capture', 'ocr', 'full-after-roi'):
+    now = [0.]
+    def captures():
+        if late == 'full-after-roi':
+            yield blank
+        if late != 'ocr':
+            now[0] = .51
+        yield frame
+    def read(pixels):
+        now[0] = .52
+        return recognize(pixels)
+    reader = Reader(None)
+    reader.read = read
+    reader.read_region = lambda p,x,y: recognize(p)
+    step = dict(verify='ready', timeoutMs=500)
+    if late == 'full-after-roi':
+        step['roi'] = roi
+    with patch('screen_find.time.monotonic', side_effect=lambda: now[0]), patch.object(screen_x11, 'Screen', return_value=nullcontext(Frames(captures()))):
+        result = execute(reader, {'steps':[step]})
+    if late == 'ocr':
+        assert result['code'] == 0 and 'ready' in result['stdout'], result
+    else:
+        assert result['code'] != 0 and 'verification timeout' in result['stderr'], result
+        assert 'ready' not in result['stdout'], result
 frames = iter([blank, blank+2, frame])
 assert 'changed' in poll(dict(waitChange=True, roi=roi), frames, r)
 assert next(frames, None) is None, 'codec noise passed as a change'
@@ -585,6 +610,90 @@ Gtk.main()
       expect(await h.find(bound)).toContain("반영 완료");
       expect(await h.find({ ...bound, steps: [{ click: "적용" }, { verify: "반영 완료" }] })).toContain("clicked ");
       expect(hits()).toBe("111");
+    } finally {
+      h.shutdown();
+      app.kill();
+    }
+  } finally {
+    server.kill();
+  }
+}, 60_000);
+
+test.skipIf(!native)("isolated X11: a window hidden or replaced after a click is looked at again without a second click", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "screen-blink-"));
+  scratch.push(dir);
+  const server = spawn("Xvfb", ["-displayfd", "1", "-screen", "0", "1024x768x24", "-nolisten", "tcp"]);
+  try {
+    const display = String((await once(server.stdout, "data"))[0]).trim();
+    const env = { ...process.env, DISPLAY: `:${display}`, XDG_SESSION_TYPE: "x11", GDK_BACKEND: "x11", TMPDIR: dir };
+    const run = (...args: string[]) => execFileSync("xdotool", args, { env, encoding: "utf8" }).trim();
+    // The click hides the window for a while; with a file named "replace" a new window takes its place instead.
+    const app = spawn("/usr/bin/python3", ["-u", "-c", `
+import gi, os
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+def build(text):
+    w = Gtk.Window(title="Reconnect")
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=30)
+    w.add(box)
+    button = Gtk.Button()
+    name, status = Gtk.Label(), Gtk.Label()
+    name.set_markup('<span font="Sans Bold 24">설정 적용</span>')
+    status.set_markup('<span font="Sans Bold 24">' + text + '</span>')
+    status.set_size_request(420, 90)
+    button.add(name)
+    box.add(button)
+    box.add(status)
+    def back():
+        status.set_markup('<span font="Sans Bold 24">반영 완료</span>')
+        w.show()
+        w.present()
+    def hit(_):
+        with open("hits", "a") as f:
+            f.write("1")
+        if os.path.exists("replace"):
+            GLib.idle_add(lambda: (w.destroy(), build("다시 연결")) and None)
+        else:
+            status.set_markup('<span font="Sans Bold 24">대기 중</span>')
+            GLib.idle_add(w.hide)
+            GLib.timeout_add(900, back)
+    button.connect("clicked", hit)
+    w.show_all()
+build("대기 중")
+GLib.timeout_add(150, lambda: print("ready"))
+Gtk.main()
+`], { cwd: dir, env, stdio: ["ignore", "pipe", "inherit"] });
+    const h = harness({ live: true, env, prepare: async () => ({ python, modelsDir, steps: [] }) });
+    try {
+      await once(app.stdout, "data");
+      const find = () => Number(run("search", "--sync", "--onlyvisible", "--name", "^Reconnect$"));
+      const xid = find();
+      run("windowfocus", String(xid));
+      run("mousemove", "900", "700");
+      const bound = { window: "^Reconnect$", xid, pid: app.pid };
+      const apply = { steps: [{ click: "적용" }, { verify: "반영 완료" }] };
+      const hits = () => existsSync(join(dir, "hits")) ? readFileSync(join(dir, "hits"), "utf8") : "";
+      expect(await h.find({ ...bound, ...apply })).toContain("반영 완료");
+      expect(hits()).toBe("1");
+      // The user takes the pointer while the window is away: no more looking.
+      run("windowfocus", String(xid));
+      const waiting = h.find({ ...bound, ...apply });
+      while (hits().length < 2) await Bun.sleep(10);
+      await Bun.sleep(150);
+      run("mousemove", "42", "510");
+      expect(await waiting).toContain("intervention");
+      expect(await h.find({ ...bound, ...apply })).toContain("interrupted or its delivery is uncertain");
+      expect(hits()).toBe("11");
+      find();
+      await Bun.sleep(300);
+      expect(await h.find(bound)).toContain("반영 완료");
+      // Another window under the same title is never accepted in place of the clicked one.
+      writeFileSync(join(dir, "replace"), "");
+      run("windowfocus", String(xid));
+      expect(await h.find({ ...bound, steps: [{ click: "적용" }, { verify: "다시 연결", timeoutMs: 1500 }] })).not.toContain("다시 연결");
+      expect(await h.find({ ...bound, ...apply })).toContain("interrupted or its delivery is uncertain");
+      expect(hits()).toBe("111");
+      expect(await h.find({ ...bound, xid: find() })).toContain("다시 연결");
     } finally {
       h.shutdown();
       app.kill();

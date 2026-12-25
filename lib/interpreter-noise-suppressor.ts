@@ -89,6 +89,7 @@ export async function createNoiseSuppressor(
     }
     source?.disconnect();
     gate?.disconnect();
+    if (track) track.onended = null;
     track?.stop();
     if (current.state !== "closed") void current.close().catch(() => {});
   };
@@ -147,6 +148,9 @@ export async function createNoiseSuppressor(
     gate.connect(destination);
     track = destination.stream.getAudioTracks()[0] ?? null;
     if (!track) throw new Error("the audio graph produced no track");
+    track.onended = () => {
+      if (!closed) onBroken("the denoised track ended");
+    };
 
     node.onprocessorerror = () => {
       if (!closed) onBroken("the RNNoise processor failed");

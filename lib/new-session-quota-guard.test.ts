@@ -104,6 +104,21 @@ const scopedTo = (scope: UsageLimit["scope"], left: number): UsageLimit => ({ ..
 const checkOpus = (...reports: UsageReport[]) => evaluateNewSessionQuotaGuard(reports, now, "anthropic", "claude-opus-5-6");
 const astra = (left = 60, oauthPosition = 0, reset?: number) => seat("openai-codex", oauthPosition, meter("7d", left, reset));
 
+test("a model's five-hour cap blocks only its own seat until its meter recovers", () => {
+  const limit = (left: number, tier = "opus"): UsageLimit => ({
+    ...meter("5h", left), scope: { tier, windowId: "5H" },
+  });
+  const a = (short: UsageLimit) => seat("anthropic", 0, meter("7d", 90), meter("5h", 80), short);
+  expect(check(codex(0), a(limit(0)))).toBeNull();
+  expect(check(codex(0), a(limit(14)))).toBeNull();
+  expect(check(codex(0), a(limit(15)))?.preset.alias).toBe("Claude 1");
+  expect(check(codex(0), a(limit(0, "fable")))?.preset.alias).toBe("Claude 1");
+  expect(check(codex(0), a({ id: "scoped", scope: { modelId: "claude-opus-5-6" },
+    window: { durationMs: 18_000_000 }, status: "exhausted" }), claude(65, 1))?.preset.alias).toBe("Claude 2");
+  expect(checkOpus(a(limit(0)), astra())?.count).toBe(1);
+  expect(checkOpus(a(limit(80)), astra())).toBeNull();
+});
+
 test("an Opus default uses the same thresholds and recommends a Codex seat", () => {
   expect(checkOpus(claude(0), claude(10, 1), astra())).toEqual({
     tight: true, total: 2, count: 1, max: 10, left: 60,

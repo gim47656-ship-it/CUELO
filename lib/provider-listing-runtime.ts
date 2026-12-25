@@ -9,7 +9,7 @@ import {
   type ProviderListingInput,
 } from "@/lib/provider-listing";
 import { getOmpRuntime, type OmpRuntime } from "@/lib/omp-runtime";
-import { isRetiredProvider } from "@/lib/retired-providers";
+import { isRetiredProvider } from "@/lib/harness-contracts/retired-providers.mjs";
 
 /**
  * Providers whose only declared login is OAuth but whose transport still takes

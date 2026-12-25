@@ -1,37 +1,45 @@
-import { comparePace, paceSlack, WEEK_MS, type PaceRank } from "./account-pace";
-import { accountWindows, hasAccountFiveHour } from "./composer-usage";
+import { comparePace, paceSlack, type PaceRank } from "./account-pace";
+import { accountWindows, hasAccountFiveHour, usageWindow } from "./composer-usage";
 import { limitExhausted, MAIN_PRESETS, mainPresetSelection, type UsageLimit, type UsageReport } from "./hanse-resource-client";
 
-/** Readable weekly meters scoped to `modelId` by tier or exact id; another family's meters never apply. */
-function scopedWeekly(report: UsageReport, modelId: string): UsageLimit[] {
-  const model = modelId.toLowerCase();
-  return (report.limits ?? []).filter(limit => {
-    const { tier, modelId: scoped, windowId } = limit.scope ?? {};
-    const weekly = limit.window?.durationMs !== undefined ? limit.window.durationMs === WEEK_MS : typeof windowId === "string" && windowId.toLowerCase() === "7d";
-    const forModel = (typeof tier === "string" && model.includes(tier.toLowerCase())) || (typeof scoped === "string" && scoped.toLowerCase() === model);
-    const used = limit.amount?.usedFraction;
-    return weekly && forModel && ((typeof used === "number" && Number.isFinite(used)) || limitExhausted(limit));
-  });
+function appliesTo(scope: UsageLimit["scope"], model: string): boolean {
+  if (typeof scope?.modelId === "string" && scope.modelId) return scope.modelId.toLowerCase() === model;
+  return typeof scope?.tier === "string" && !!scope.tier && model.includes(scope.tier.toLowerCase());
 }
 
 /** Recommend and display the same capacity a request for this model can actually use. */
 function seat(report: UsageReport, now: number, modelId?: string) {
   const { weekly, fiveHour } = accountWindows(report);
-  const meters = modelId ? scopedWeekly(report, modelId) : [];
-  if (weekly) meters.push(weekly.limit);
+  const model = modelId?.toLowerCase();
+  let hasShortLimit = !!fiveHour;
+  let shortUnknown = false;
+  let hasWeek = false;
   let unavailable = (report.autoBlockedUntilMs ?? 0) > now || !!(fiveHour && limitExhausted(fiveHour.limit));
   const rank: PaceRank = { fiveHour: fiveHour?.limit.amount?.usedFraction ?? 0, slack: Infinity, weekly: 0 };
-  for (const meter of meters) {
-    // Both meter readers accept only a finite fraction or a positive exhaustion signal.
+  for (const meter of report.limits ?? []) {
+    if (meter !== weekly?.limit && (!model || !appliesTo(meter.scope, model))) continue;
+    const window = usageWindow(meter);
+    if (!window) continue;
     const exhausted = limitExhausted(meter);
     const used = exhausted ? 1 : meter.amount?.usedFraction;
-    if (used === undefined) continue;
+    if (window === "5h") {
+      unavailable ||= exhausted;
+      if (used === undefined || !Number.isFinite(used)) shortUnknown = true;
+      else {
+        hasShortLimit = true;
+        rank.fiveHour = Math.max(rank.fiveHour, used);
+      }
+      continue;
+    }
+    if (used === undefined || !Number.isFinite(used)) continue;
+    hasWeek = true;
     unavailable ||= exhausted;
     rank.weekly = Math.max(rank.weekly, used);
     rank.slack = Math.min(rank.slack, paceSlack(used, meter.window?.resetsAt, now, meter.window?.durationMs));
   }
-  const left = meters.length ? Math.max(0, 100 - Math.round(rank.weekly * 100)) : null;
-  return { unavailable, weekly, fiveHour, left, rank };
+  const left = hasWeek ? Math.max(0, 100 - Math.round(rank.weekly * 100)) : null;
+  const shortLow = shortUnknown || (!fiveHour && hasAccountFiveHour(report)) || 100 - Math.round(rank.fiveHour * 100) < 15;
+  return { unavailable, weekly, hasShortLimit, shortLow, left, rank };
 }
 
 export type QuotaGuardProvider = "anthropic" | "openai-codex";
@@ -55,7 +63,7 @@ export function evaluateNewSessionQuotaGuard(
   const targetProvider: QuotaGuardProvider = primaryProvider === "anthropic" ? "openai-codex" : "anthropic";
   const active = reports.filter(r => !r.disabled && r.accountRole !== "usage-only" && r.accountRole !== "auth-error");
   const primary = active.filter(r => r.provider === primaryProvider).map(r => seat(r, now, primaryModelId));
-  if (!primary.some(a => a.left !== null || a.fiveHour)) return null;
+  if (!primary.some(a => a.left !== null || a.hasShortLimit)) return null;
   const total = primary.length;
   const count = primary.filter(a => a.unavailable).length;
   const available = primary.filter(a => !a.unavailable && a.left !== null && a.left > 15).length;
@@ -70,10 +78,8 @@ export function evaluateNewSessionQuotaGuard(
     const entry = MAIN_PRESETS.find(p => p.provider === report.provider && p.oauthPosition === report.oauthPosition);
     if (!entry) return [];
     const candidate = seat(report, now, entry.model);
-    const { unavailable, weekly, fiveHour, left } = candidate;
-    if (unavailable || !weekly || left === null || left < 30 || (fiveHour && fiveHour.percent < 15)) return [];
-    // Ambiguous or unreadable meters are not the same as an absent 5h window.
-    if (!fiveHour && hasAccountFiveHour(report)) return [];
+    const { unavailable, weekly, shortLow, left } = candidate;
+    if (unavailable || !weekly || left === null || left < 30 || shortLow) return [];
     return [{ entry, rank: candidate.rank, left }];
   });
   candidates.sort((a, b) => comparePace(a.rank, b.rank) || a.entry.oauthPosition! - b.entry.oauthPosition!);

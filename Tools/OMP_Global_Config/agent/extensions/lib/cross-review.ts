@@ -2990,6 +2990,8 @@ export interface ReviewDeps {
   confirmRecovery?: (reviewId: string, failures: string) => Promise<boolean>;
   promptEntries?: number;
   promptAt?: (entries: number | undefined, before: number) => { request: ReviewUserRequest; runs: SessionRun[] };
+  /** Same session and same branch, if results arrived during review. Does not change the reviewer prompt. */
+  completedRuns?: () => readonly SessionRun[] | undefined;
   /** "main" 저자를 풀 이 세션의 현재 모델 selector. */
   mainModel?: string;
   observedAuthors?: (absolutePaths: ReadonlySet<string>) => Promise<{ authors: string[]; unresolved: boolean }>;
@@ -6052,12 +6054,13 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const verdictFindings = previous && !probeRound && !verifyFixes
     ? chainFindings.filter((finding) => potentialBlockerOf(allPaths, root)(finding) && !standing.has(finding.id)).map(({ id }) => id) : [];
   const checkBinding = digest(acceptanceBinding({ files: reviewedFiles, inputs: inputEntries }));
-  const outcomes = !probeRound && checks.length > 0 && input.sessionRuns?.length
-    ? checkOutcomes(input.sessionRuns, checks, latestChange(root, [...allPaths, ...inputEntries.map(({ path }) => path)]), root, undefined, checkCwds, checkBinding)
-    : [];
-  const acceptanceRuns = survivingChecks(root, outcomes).outcomes.map(({ command, startedAt }) => ({ command, startedAt }));
+  const checkPaths = [...allPaths, ...inputEntries.map(({ path }) => path)];
+  const checkCutoff = !probeRound && checks.length ? latestChange(root, checkPaths) : undefined;
+  const outcomesFor = (runs: readonly SessionRun[] | undefined) => checkCutoff !== undefined && runs?.length
+    ? checkOutcomes(runs, checks, checkCutoff, root, undefined, checkCwds, checkBinding) : [];
+  let outcomes = outcomesFor(input.sessionRuns);
   const mtimeOf = (path: string): number | undefined => { try { return statSync(join(root, ...path.split("/"))).mtimeMs; } catch { return undefined; } };
-  if (verifyFixes && !acceptanceRuns.length) {
+  if (verifyFixes && !survivingChecks(root, outcomes).outcomes.length) {
     const refusal = `Run a declared check successfully on the current code and inputs before verifyFixes. Run it in bash exactly as declared${checks.length ? ` (${checks.map((check) => `\`${check}\``).join(" or ")})` : ""}: a pipe, redirect, timeout or trailing echo makes it a different command, and its exit code does not count.`;
     const again = outcomes.length ? undefined : uncountedCheck(checks, input.sessionRuns ?? [], root, checkCwds);
     throw again ? new UncountedCheck(refusal, { ...again, checkBinding }) : new CrossReviewRefusal(refusal);
@@ -6547,6 +6550,10 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
     return { ...meta, answerHash: digest(text) };
   });
   const boundInputs = probeRound ? previous?.inputs : inputEntries.map(({ path, blob }) => ({ path, blob }));
+  // Only the acceptance receipt can advance. An intervening edit could bind a new check to the previous snapshot.
+  const completed = checkCutoff !== undefined ? deps.completedRuns?.() : undefined;
+  if (completed && latestChange(root, checkPaths) === checkCutoff) outcomes = outcomesFor(completed);
+  const acceptanceRuns = survivingChecks(root, outcomes).outcomes.map(({ command, startedAt }) => ({ command, startedAt }));
   const record: CheckedRecord = {
     type: "cross-review", ts: now().toISOString(), reviewId, sessionId: deps.sessionId, root, repo, materialPlan, round,
     ...(passable && previous ? { previousReviewId: previous.reviewId } : {}),

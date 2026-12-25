@@ -3,6 +3,7 @@
  * 보관함 질문, 신호를 받지 않는 대화상자, background job)를 한 세션에 모두 겹쳐 두고, 정지·ack·새 서버의 복원을 이어서 본다.
  */
 import { afterEach, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -30,10 +31,13 @@ afterEach(async () => {
   if (errors.length) throw errors[0];
 });
 
+// The provider boundary replaces undecodable images with a text notice. Check the actual delivered bytes.
+const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAHnOcQAAAAABJRU5ErkJggg==";
+
 function user(text: string, image = false): AgentMessage {
   return {
     role: "user", timestamp: Date.now(), content: [
-      { type: "text", text }, ...(image ? [{ type: "image" as const, data: "aGk=", mimeType: "image/png" }] : []),
+      { type: "text", text }, ...(image ? [{ type: "image" as const, data: pixel, mimeType: "image/png" }] : []),
     ],
   };
 }
@@ -52,9 +56,9 @@ function setEnv(name: string, value: string): void {
   cleanups.push(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
 }
 
-async function openServer() {
-  const root = mkdtempSync(join(tmpdir(), "cuelo-drain-stop-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+async function openServer(restartRoot?: string) {
+  const root = restartRoot ?? mkdtempSync(join(tmpdir(), "cuelo-drain-stop-"));
+  if (!restartRoot) cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const agentDir = join(root, "agent");
   const cwd = join(root, "project");
   for (const path of [agentDir, cwd, join(root, "interrupts"), join(root, "requests"), join(root, "results"), join(root, "maintenance", requestId)]) mkdirSync(path, { recursive: true });
@@ -78,14 +82,16 @@ async function openServer() {
     authStorage.close();
   });
   const write = (path: string, value: object) => writeFileSync(join(root, path), JSON.stringify(value));
-  write(`requests/${requestId}.json`, {
-    schemaVersion: 2, requestId, maintenanceDirectory: join(root, "maintenance", requestId),
-    resultPath: join(root, "results", `${requestId}.json`), transactionReceiptPath: join(root, "transactions", `${requestId}.json`),
-  });
-  write(`maintenance/${requestId}/command.json`, { schemaVersion: 2, requestId, stageHash: "e".repeat(64), phase: "DRAINING", revision: 1 });
-  write("active.json", { schemaVersion: 2, requestId });
+  if (!restartRoot) {
+    write(`requests/${requestId}.json`, {
+      schemaVersion: 2, requestId, maintenanceDirectory: join(root, "maintenance", requestId),
+      resultPath: join(root, "results", `${requestId}.json`), transactionReceiptPath: join(root, "transactions", `${requestId}.json`),
+    });
+    write(`maintenance/${requestId}/command.json`, { schemaVersion: 2, requestId, stageHash: "e".repeat(64), phase: "DRAINING", revision: 1 });
+    write("active.json", { schemaVersion: 2, requestId });
+  }
   return {
-    cwd, write,
+    root, cwd, write,
     pending: () => JSON.parse(readFileSync(join(root, "interrupts", "pending-resume.json"), "utf8")),
     hasPending: () => existsSync(join(root, "interrupts", "pending-resume.json")),
     interrupt: async (targetSessionIds: string[], ackWaitMs: number) => {
@@ -122,6 +128,17 @@ function longTurn(session: AgentSessionWrapper) {
 async function until(check: () => boolean): Promise<void> {
   for (let i = 0; i < 250 && !check(); i++) await Bun.sleep(20);
   expect(check()).toBe(true);
+}
+
+function recordRequests(session: AgentSessionWrapper): string[] {
+  const requests: string[] = [];
+  agentOf(session).streamFn = (_model, context) => {
+    requests.push(JSON.stringify(context.messages));
+    const stream = createAssistantMessageEventStream();
+    stream.push({ type: "done", reason: "stop", message: assistant() });
+    return stream;
+  };
+  return requests;
 }
 
 const texts = (messages: readonly AgentMessage[]) => messages.map((message) =>
@@ -180,13 +197,7 @@ test("a running session with a queue, a goal, a dialog, an inbox form and backgr
   server.write("interrupts/pending-resume.json", { ...saved, writerPid: 1 });
   server.write(`results/${requestId}.json`, { status: "succeeded" });
   const { session: next } = await startRpcSession(sessionId, file, undefined);
-  const requests: string[] = [];
-  agentOf(next).streamFn = (_model, context) => {
-    requests.push(JSON.stringify(context.messages));
-    const stream = createAssistantMessageEventStream();
-    stream.push({ type: "done", reason: "stop", message: assistant() });
-    return stream;
-  };
+  const requests = recordRequests(next);
   expect(await resumeInterruptedSessions()).toEqual([sessionId]);
   expect(server.hasPending()).toBe(false);
   expect(next.inner.getGoalModeState?.()).toMatchObject({ enabled: true, goal: { status: "active", objective: "ship the fix" } });
@@ -196,6 +207,65 @@ test("a running session with a queue, a goal, a dialog, an inbox form and backgr
   expect(order.every((at) => at > 0)).toBe(true);
   expect(order).toEqual([...order].sort((a, b) => a - b));
   expect(seen.split("steer one")).toHaveLength(2);
+  expect(seen.split(pixel)).toHaveLength(2);
+}, { timeout: 30_000 });
+
+const restartCase = "a new drain supersedes an earlier abrupt stop and a refused goal restore remains retryable across restart";
+test(restartCase, async () => {
+  const restart = process.env.CUELO_DRAIN_READER;
+  if (!restart) {
+    const server = await openServer();
+    const { session, realSessionId: sessionId } = await startNewRpcSession(undefined, server.cwd);
+    // 이전 서버의 급사 복구가 대기 중인데, 사용자가 먼저 새 턴을 열었다.
+    server.write("interrupts/pending-resume.json", {
+      schemaVersion: 1, writerPid: 1, requestId: "abrupt-previous", sessionIds: [sessionId], abruptSessionIds: [sessionId],
+    });
+    const turn = longTurn(session);
+    await session.send({ type: "goal", args: "finish the handoff" });
+    await session.send({ type: "prompt", message: "resumed by the operator" });
+    await turn.running;
+    agentOf(session).steer(user("queued change", true));
+    agentOf(session).followUp(user("queued check"));
+    expect(await server.interrupt([sessionId], 60_000)).toMatchObject({ aborted: [sessionId], failed: [] });
+    const file = session.sessionFile;
+    await session.shutdown("test");
+    server.write(`results/${requestId}.json`, { status: "succeeded" });
+    const result = execFileSync(process.execPath, ["test", import.meta.path, "-t", restartCase], {
+      env: { ...process.env, HOME: server.root, USERPROFILE: server.root, PI_CODING_AGENT_DIR: join(server.root, "agent"),
+        CUELO_DRAIN_READER: JSON.stringify({ root: server.root, sessionId, file }) },
+      encoding: "utf8", timeout: 20_000,
+    });
+    expect(result).toContain("restored after refusal");
+    return;
+  }
+
+  const { root, sessionId, file } = JSON.parse(restart);
+  const server = await openServer(root);
+  expect(server.pending().writerPid).not.toBe(process.pid);
+  const { session } = await startRpcSession(sessionId, file, undefined);
+  const requests = recordRequests(session);
+  // 계획 검토 중에는 /goal resume이 예외가 아니라 오류 결과를 돌려준다.
+  session.inner.setPlanModeState?.({ enabled: true, planFilePath: join(server.cwd, "plan.md") });
+  expect(await resumeInterruptedSessions()).toEqual([]);
+  expect(requests).toHaveLength(0);
+  expect(session.inner.getGoalModeState?.()?.goal.status).toBe("paused");
+  expect(server.hasPending()).toBe(true);
+  const pending = server.pending();
+  expect(pending.failures[0].sessionId).toBe(sessionId);
+  expect(texts(pending.drain[sessionId].steering)).toEqual(["queued change+image"]);
+  expect(texts(pending.drain[sessionId].followUp)).toEqual(["queued check"]);
+  session.inner.setPlanModeState?.(undefined);
+  expect(await resumeInterruptedSessions()).toEqual([sessionId]);
+  expect(await resumeInterruptedSessions()).toEqual([]);
+  expect(server.hasPending()).toBe(false);
+  expect(session.inner.getGoalModeState?.()).toMatchObject({ enabled: true, goal: { status: "active", objective: "finish the handoff" } });
+  await until(() => requests.some((request) => request.includes("queued check")));
+  const seen = requests.find((request) => request.includes("queued check"))!;
+  expect(seen).toContain("업데이트·재시작");
+  expect(seen.indexOf("queued change")).toBeLessThan(seen.indexOf("queued check"));
+  for (const text of ["queued change", "queued check"]) expect(seen.split(text)).toHaveLength(2);
+  expect(seen.split(pixel)).toHaveLength(2);
+  console.log("restored after refusal");
 }, { timeout: 30_000 });
 
 test("work that never stops is reported as forced before the updater gives up, and the session is still carried over", async () => {

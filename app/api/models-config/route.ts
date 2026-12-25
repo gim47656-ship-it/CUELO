@@ -9,7 +9,7 @@ import { writePrivateFileAtomic } from "@/lib/atomic-file";
 import { invalidateModelsCache } from "@/lib/models-cache";
 import { invalidateOmpRuntime } from "@/lib/omp-runtime";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
-import { isRetiredProvider } from "@/lib/retired-providers";
+import { isRetiredProvider } from "@/lib/harness-contracts/retired-providers.mjs";
 export const dynamic = "force-dynamic";
 
 /**
@@ -87,7 +87,7 @@ async function writeModelsConfig(data: Record<string, unknown>): Promise<string 
   const path = getWritePath();
   const dir = dirname(path);
   if (!(await access(dir).then(() => true, () => false))) await mkdir(dir, { recursive: true });
-  const text = stringifyYaml(sanitizeModelsConfig(data), { lineWidth: 0 });
+  const text = stringifyYaml(data, { lineWidth: 0 });
   const rejection = await checkModelsYaml(dir, text);
   if (rejection === null) {
     await writePrivateFileAtomic(path, text);
@@ -123,7 +123,7 @@ export async function GET(req: Request) {
   }
   const read = await readModelsConfig();
   if ("error" in read) return NextResponse.json({ error: read.error }, { status: 500 });
-  // 접은 공급자(B.AI)의 정의는 현재 설정이 아니므로 편집기에 돌려주지 않는다. 그 편집기로 그대로 저장하면 파일에서 빠진다.
+  // The editor never receives retired definitions. A save merges them back from disk, not from the client.
   const { providers } = read.config;
   if (!isRecord(providers)) return NextResponse.json(read.config);
   return NextResponse.json({
@@ -152,13 +152,22 @@ export async function PUT(req: Request) {
     ) {
       return NextResponse.json({ error: "providers must be an object" }, { status: 400 });
     }
-    // 접은 공급자(B.AI)를 사용자 공급자로 새로 적는 요청은 거절한다. 적지 않은 저장은 평범한 저장이라
-    // 파일에 남아 있던 옛 정의가 함께 빠진다.
+    // Hidden providers cannot be created or changed through this editor.
     const readded = isRecord(config.providers) ? Object.keys(config.providers).filter(isRetiredProvider) : [];
     if (readded.length > 0) {
       return NextResponse.json({ error: `${readded.join(", ")} is no longer offered` }, { status: 400 });
     }
-    const rejection = await writeModelsConfig(config);
+    const current = await readModelsConfig();
+    if ("error" in current) return NextResponse.json({ error: current.error }, { status: 500 });
+    const draft = sanitizeModelsConfig(config);
+    if (isRecord(current.config.providers)) {
+      const hidden = Object.entries(current.config.providers).filter(([id]) => isRetiredProvider(id));
+      if (hidden.length) draft.providers = {
+        ...(isRecord(draft.providers) ? draft.providers : {}),
+        ...Object.fromEntries(hidden),
+      };
+    }
+    const rejection = await writeModelsConfig(draft);
     if (rejection !== null) return NextResponse.json({ error: rejection }, { status: 400 });
     invalidateModelsCache();
     // The registry caches models.yml at construction; drop it so the next

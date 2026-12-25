@@ -98,7 +98,7 @@ export interface FailureExcerptGroup {
   excerpts: FailureExcerpt[];
 }
 
-type RecoveryStats = { total: number; recalled: number; repeated: number; afterRecall: number; skillOpened: number };
+type RecoveryStats = { total: number; recalled: number; repeated: number; afterRecall: number; skillOpened: number; /** 실패한 요청에 주입된 몫. 이 구분을 보내지 않는 PC의 묶음에는 없다. */ requestRecalled?: number; afterRequestRecall?: number };
 
 /** v1 묶음은 읽을 때 새 칸을 빈 값으로, 후보를 `learned`로 채운다. `version`은 받은 그대로 둔다. */
 export interface NightlyBundle {
@@ -324,7 +324,14 @@ function parseRecoveryStats(value: unknown): RecoveryStats | undefined {
     || typeof afterRecall !== "number" || typeof skillOpened !== "number") return;
   if (![total, recalled, repeated, afterRecall, skillOpened].every(n => Number.isSafeInteger(n) && n >= 0)
     || skillOpened > total || afterRecall > recalled || afterRecall > repeated || repeated - afterRecall > total - recalled) return;
-  return { total, recalled, repeated, afterRecall, skillOpened };
+  const base = { total, recalled, repeated, afterRecall, skillOpened };
+  const { requestRecalled, afterRequestRecall } = row;
+  if (requestRecalled === undefined && afterRequestRecall === undefined) return base;
+  if (typeof requestRecalled !== "number" || typeof afterRequestRecall !== "number"
+    || ![requestRecalled, afterRequestRecall].every(n => Number.isSafeInteger(n) && n >= 0)
+    || requestRecalled > recalled || afterRequestRecall > requestRecalled || afterRequestRecall > afterRecall
+    || afterRecall - afterRequestRecall > recalled - requestRecalled) return;
+  return { ...base, requestRecalled, afterRequestRecall };
 }
 
 function parseCandidates(list: unknown, generatedAt: number): SkillCandidate[] {
@@ -1543,7 +1550,10 @@ export function planInboxRun(
     if (plan.jobs.problems.length) block.push("", problemBlock(bundle.problems));
     const stats = bundle.recoveryStats;
     if (stats) {
-      block.push("", `최근 14일 실패 뒤 같은 턴에 같은 도구가 성공한 사례 ${stats.total}건 중 같은 오류 재발 ${stats.repeated}건. 성공 호출 전 기억 주입 기록이 있는 사례 ${stats.recalled}건 중 재발 ${stats.afterRecall}건. 같은 턴에 앞서 스킬을 연 사례 ${stats.skillOpened}건. 주입과 열람만으로 적용이나 예방 효과를 판단하지 않습니다.`);
+      const recall = stats.requestRecalled === undefined || stats.afterRequestRecall === undefined
+        ? `성공 호출 전 세션 어딘가에 기억이 주입된 사례 ${stats.recalled}건(같은 요청인지는 구분하지 않은 기록) 중 재발 ${stats.afterRecall}건.`
+        : `실패 전 자동 기억 주입은 같은 요청 ${stats.requestRecalled}건(재발 ${stats.afterRequestRecall}건), 앞선 요청에만 ${stats.recalled - stats.requestRecalled}건(재발 ${stats.afterRecall - stats.afterRequestRecall}건), 없음 ${stats.total - stats.recalled}건(재발 ${stats.repeated - stats.afterRecall}건).`;
+      block.push("", `최근 14일 실패 뒤 같은 턴에 같은 도구가 성공한 사례 ${stats.total}건 중 같은 오류 재발 ${stats.repeated}건. ${recall} 주입된 기억이 그 실패에 관한 것이었는지는 기록에 없어 「회상 뒤 재발」로 세지 않습니다. 같은 턴에 앞서 스킬을 연 사례 ${stats.skillOpened}건. 주입과 열람만으로 적용이나 예방 효과를 판단하지 않습니다.`);
     }
     if (bundle.failureExcerpts.length) block.push("", excerptBlock(bundle.source, bundle.failureExcerpts, evidenceFile(bundle.source, "failures")));
     block.push("", contextLoadBlock(bundle.source, bundle.contextLoad));

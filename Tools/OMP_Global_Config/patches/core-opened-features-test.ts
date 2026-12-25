@@ -59,13 +59,14 @@ await test("first wait wakes promptly when a job finishes", async () => {
 if (Bun.semver.order(version, "19.4.0") >= 0) {
 	const mirrorConfig = resolve(import.meta.dir, "../agent/config.yml");
 	// The public mirror omits the private config.yml; the private publication checks still run this case.
-	if (!(await Bun.file(mirrorConfig).exists())) console.log(`SKIP mirror config resolves act.enabled to auto: ${mirrorConfig} is absent (public mirror)`);
-	else await test("mirror config resolves act.enabled to auto", async () => {
+	if (!(await Bun.file(mirrorConfig).exists())) console.log(`SKIP find and act with a chat judge: ${mirrorConfig} is absent (public mirror)`);
+	else await test("find and act remain available with a non-native judge", async () => {
 		const { Settings } = await import(`${core}/config/settings.ts`);
-		const { cfgActEnabled } = await import(`${core}/tools/settings.ts`);
+		const { isFindEnabled } = await import(`${core}/tools/jfind/index.ts`);
+		const { isActEnabled } = await import(`${core}/tools/act/decide.ts`);
 		const settings = await Settings.loadReadOnly({ agentDir: resolve(import.meta.dir, "../agent"), cwd: tmpdir() });
-		assert.equal(settings.getProvenance(cfgActEnabled), "global", "act.enabled must come from the mirror, not the schema default");
-		assert.equal(cfgActEnabled.get(settings), "auto");
+		assert.ok(isFindEnabled({ settings }));
+		assert.ok(isActEnabled({ settings }));
 	});
 	if (!(await Bun.file(mirrorConfig).exists())) console.log(`SKIP mirror config enables task.steps, crossInstance, background reaping and shared MCP: ${mirrorConfig} is absent (public mirror)`);
 	else await test("mirror config enables task.steps, crossInstance, background reaping and shared MCP", async () => {

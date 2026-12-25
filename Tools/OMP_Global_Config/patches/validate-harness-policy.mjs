@@ -914,7 +914,7 @@ if (policy !== null) {
   );
   check(
     typedJudgmentRouting?.failure ===
-      "judge-failure-timeout-or-missing-credentials-is-indeterminate-and-runs-the-existing-procedure-never-fall-back-to-a-general-model",
+      "judge-failure-timeout-or-missing-credentials-is-indeterminate-after-core-candidates-and-runs-the-existing-procedure",
     "typed judgment 호출 실패·timeout·credential 부재는 기존 절차로 fail-open해야 한다.",
   );
   check(

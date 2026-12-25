@@ -286,9 +286,52 @@ export function injectionKind(customType: unknown): string {
   return typeof customType === "string" && /^[A-Za-z0-9][A-Za-z0-9:._-]{0,47}$/.test(customType) ? customType : "other";
 }
 
+export type RecallExposure = "request" | "earlier" | null;
+
+type SkillTurn = { index: 0 | 1; complained: boolean };
+
+/**
+ * 대화 나무의 기록 하나. 되감기나 갈래 이동 뒤의 기록은 파일에서 바로 앞줄이 아니라 `parent`를 잇는다.
+ * `user`는 이 갈래에서 가장 가까운 사용자 요청이고, `recallPending`은 다음 요청에 붙을 주입이 남았는지다(코어는 주입 기록을 사용자
+ * 메시지보다 먼저 쓴다).
+ */
+type BranchNode = {
+  order: number; parent?: BranchNode; user?: BranchNode; recall: RecallExposure; recallPending: boolean;
+  skills?: ReadonlyMap<string, SkillTurn>;
+};
+
+function branchNode(entry: Entry, order: number, parent: BranchNode | undefined): BranchNode {
+  const node: BranchNode = { order, parent, user: parent?.user, recall: parent?.recall ?? null, recallPending: parent?.recallPending ?? false };
+  const role = entry.type === "message" ? entry.message?.role : undefined;
+  if (role !== "user") node.skills = parent?.skills;
+  if (role === "user") {
+    node.user = node;
+    node.recall = node.recallPending ? "request" : node.recall && "earlier";
+    node.recallPending = false;
+  } else if (role === "assistant") node.recallPending = false;
+  else if (entry.type === "custom" && entry.customType === "mnemopi-recall" && Array.isArray(entry.data?.ids)
+    && entry.data.ids.some((id) => typeof id === "string" && id.trim())) {
+    node.recall = "request";
+    node.recallPending = true;
+  }
+  return node;
+}
+
+/** `later`가 `first`와 같은 사용자 요청 안에서 `first`를 이어받은 기록인지. 다른 갈래의 기록은 이어받지 않는다. */
+function followsInRequest(first: BranchNode, later: BranchNode): boolean {
+  if (first.user !== later.user) return false;
+  let at: BranchNode | undefined = later;
+  while (at && at.order > first.order) at = at.parent;
+  return at === first;
+}
+
 /** 실패 뒤 같은 턴에서 같은 도구가 성공한 기록. `shape`는 성공한 호출의 인자 모양(키 이름·명령 첫 단어·경로 종류)이다. */
 export interface Recovery {
-  recalled: boolean;
+  /**
+   * 실패한 호출보다 앞서 같은 갈래에 자동으로 주입된 기억. `request`는 그 요청에, `earlier`는 앞선 요청에 주입된 것이고 없으면 null이다.
+   * 기록에는 기억 id만 있어 그 기억이 이 실패에 관한 것인지는 알 수 없다.
+   */
+  recall: RecallExposure;
   skillOpened: boolean;
   repeated: boolean;
   signature: string;
@@ -647,7 +690,7 @@ function isNewInput(entry: Entry): boolean {
 
 type AdvisoryWakes = { replies: number; cuts: number; wakes: number; chartGuard: number };
 const quietKinds = new Set(["user-input-translation", "korean-reply-translation", "korean-reply-guard",
-  "todo-nudge", "preflight-advice", "jev-runtime-advisory", "autolearn-saved"]);
+  "todo-nudge", "preflight-advice", "maker-runtime-advisory", "jev-runtime-advisory", "autolearn-saved"]);
 
 // Match the quiet-delivery baseline: deduplicate copied replies and waits by timestamp,
 // but replay the sequence within each file so a fork keeps its own predecessor.
@@ -943,8 +986,8 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   const seenCalls = new Set<string>();
   const seenEntries = new Set<string>();
   // fork 사본은 원래 호출 entry를 건너뛰므로 호출 표는 파일마다가 아니라 스캔 전체에서 하나로 둔다.
-  // `skills`는 그 호출 전에 같은 턴에서 연 스킬, `opens`는 이 호출이 여는 스킬들(`read skill://…`, `;`로 이은 경로 포함)이다. `turn`은 파일 안 턴 번호다.
-  type Call = { name: string; command: string | null; index: 0 | 1; targets: WindowCounts[]; skills: readonly string[]; opens: readonly string[]; path: string; sessionId: string; turn: number; order: number; at: number };
+  // `opens`는 이 호출이 여는 스킬들이다. 그 전에 연 스킬은 호출 시점의 `node`에서 읽는다.
+  type Call = { name: string; command: string | null; index: 0 | 1; targets: WindowCounts[]; opens: readonly string[]; path: string; sessionId: string; node: BranchNode; at: number };
   const calls = new Map<string, Call>();
   let order = 0;
   const makerResults: MakerResult[] = [];
@@ -1013,19 +1056,17 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     let lastResultAt: number | null = null;
     // 토큰 없이 끊긴 응답의 간격은 다음 메시지와 session_exit 중 무엇이 먼저 오는지 볼 때까지 보류한다.
     let abortedGap: (() => void) | null = null;
-    // 지금 턴(사용자 요청 사이)에 연 스킬(→ 연 호출의 기간)과, 같은 도구의 다음 성공을 기다리는 실패. 지난 턴에 연 스킬은
-    // 지적 표현 판정에 쓰고, 지적은 연 쪽 기간에 센다. 턴 번호는 앞 턴 호출의 늦은 결과를 이 턴 일로 보지 않게 한다.
-    const openedThisTurn = new Map<string, 0 | 1>();
+    // 갈래마다 보이는 열람은 달라도 한 요청의 열람 턴과 그 뒤의 지적은 스킬마다 한 번만 센다.
+    const skillTurns = new Map<BranchNode | undefined, Map<string, SkillTurn>>();
     observer?.resetSequence();
-    let previousTurnSkills: [string, 0 | 1][] = [];
     // 압축과 도구 결과는 그 직전에 응답한 모델 몫으로 센다. 한 응답 뒤 다음 응답 전까지 온 결과가 한 묶음이다.
     let activeModel = "unknown";
     let batchChars = 0;
     let batchTargets: WindowCounts[] | null = null;
-    const awaiting = new Set<{ tool: string; signature: string; excerpt: FailureExcerpt; order: number }>();
-    let firstRecallOrder = Infinity;
-    const followups = new Map<string, { order: number; row: Recovery }[]>();
-    let turn = 0;
+    const awaiting = new Set<{ tool: string; signature: string; excerpt: FailureExcerpt; node: BranchNode; recall: RecallExposure }>();
+    const followups = new Map<string, { node: BranchNode; row: Recovery }[]>();
+    const nodes = new Map<string, BranchNode>();
+    let node: BranchNode | undefined;
     let request: { start: number; last: number | null; targets: WindowCounts[] } | null = null;
     const closeRequest = () => {
       if (request?.last != null) for (const w of request.targets) w.requestMs.push(Math.max(0, request.last - request.start));
@@ -1098,6 +1139,9 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           cwd = typeof entry.cwd === "string" ? entry.cwd : "";
           continue;
         }
+        // 세지 않는 기록(복사본, 기간 밖)도 뒤 기록의 부모이자 주입 근거다. `parentId`가 없는 옛 기록만 앞줄을 잇는다.
+        const current = node = branchNode(entry, order, entry.parentId === undefined ? node : nodes.get(entry.parentId ?? ""));
+        if (entry.id) nodes.set(entry.id, current);
         const time = Date.parse(entry.timestamp);
         if (!Number.isFinite(time) || time > now) continue;
         if (observeAdvisory && time >= now - 7 * DAY_MS) observeAdvisory(entry);
@@ -1123,14 +1167,11 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           lastResultAt = null;
           previousRead = pendingRead = undefined;
         }
-        // 사용자 요청이 새 턴을 연다. 지난 턴에 연 스킬은 이 요청의 지적 표현 판정에 쓴다(복사된 entry도 턴 경계로는 본다).
+        // 복사된 사용자 메시지도 새 요청의 경계다.
         if (entry.type === "message" && entry.message?.role === "user") {
-          previousTurnSkills = [...openedThisTurn];
           observer?.resetSequence();
-          openedThisTurn.clear();
           awaiting.clear();
           followups.clear();
-          turn++;
         }
         // 압축은 그 앞 내용을 요약으로 바꾸므로 다시 들어온 같은 내용은 반복이 아니다. 복사된 entry도 이 세션 문맥으로 기억한다.
         if (entry.type === "compaction") {
@@ -1257,7 +1298,6 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           if (kind === "mnemopi-recall" && Array.isArray(entry.data?.ids)) {
             each((w) => w.recalls++);
             if (!entry.data.ids.length) each((w) => w.emptyRecalls++);
-            if (entry.data.ids.some((id: unknown) => typeof id === "string" && id.trim())) firstRecallOrder = Math.min(firstRecallOrder, order);
           }
           if (kind === "mnemopi-recall-gated" && typeof entry.data?.dense === "number" && typeof entry.data.gate === "number") {
             const dense = entry.data.dense, gate = entry.data.gate;
@@ -1319,7 +1359,10 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           if (isComplaint(text)) {
             each((w) => w.complaints++);
             note("repeat-complaints", maskSecrets(text).slice(0, 120));
-            for (const [skill, openIndex] of previousTurnSkills) skillAt(openIndex, skill).usage.complaintTurns++;
+            current.parent?.skills?.forEach((turn, skill) => {
+              if (!turn.complained) skillAt(turn.index, skill).usage.complaintTurns++;
+              turn.complained = true;
+            });
           }
         }
 
@@ -1396,9 +1439,8 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             each((w) => w.calls++);
             calls.set(block.id, {
               name: block.name ?? "", command: block.arguments?.command ?? null, index, targets,
-              skills: openedThisTurn.size ? [...openedThisTurn.keys()] : NO_SKILLS,
               opens: block.name === "read" ? skillNamesFromPath(block.arguments?.path) : NO_SKILLS,
-              path, sessionId, turn, order, at: time,
+              path, sessionId, node: current, at: time,
             });
             pendingArgs.set(block.id, block.arguments);
             signals.onToolCall(block.name ?? "", block.id, block.arguments, targets);
@@ -1509,11 +1551,12 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           sessionTotals[call.index].set(call.path, totals);
           totals.calls++;
           if (failed) totals.failures++;
-          for (const skill of call.skills) {
+          call.node.skills?.forEach((_, skill) => {
             const row = skillSessionAt(call.index, skill, call);
             row.afterCalls++;
             if (failed) row.afterFailures++;
-          }
+          });
+          const inRequest = followsInRequest(call.node, current);
           if (!nonSuccess) for (const skill of call.opens) {
             const agg = skillAt(call.index, skill);
             const row = skillSessionAt(call.index, skill, call);
@@ -1521,29 +1564,38 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             agg.lastAt = Math.max(agg.lastAt, time);
             row.opens++;
             row.lastAt = Math.max(row.lastAt, time);
-            if (call.turn === turn && !openedThisTurn.has(skill)) {
-              openedThisTurn.set(skill, call.index);
+            if (!inRequest || current.skills?.has(skill)) continue;
+            let turns = skillTurns.get(current.user);
+            if (!turns) skillTurns.set(current.user, turns = new Map());
+            let turn = turns.get(skill);
+            if (!turn) {
+              turns.set(skill, turn = { index: call.index, complained: false });
               agg.usage.openTurns++;
             }
+            current.skills = new Map(current.skills).set(skill, turn);
           }
 
           // 실패 결과를 받은 뒤 호출한 것만 넘김으로 본다. 병렬 호출의 늦은 성공은 그 실패를 해소하지 않는다.
-          if (!nonSuccess && call.turn === turn && awaiting.size) {
+          // 이어진 실패를 한 번에 넘긴 호출은 같은 오류를 한 건으로 센다.
+          if (!nonSuccess && inRequest && awaiting.size) {
             let shape: string | undefined, summary: string | undefined;
+            const rows = new Map<string, Recovery>();
             for (const a of awaiting) {
-              if (a.tool !== call.name || a.order >= call.order) continue;
+              if (a.tool !== call.name || !followsInRequest(a.node, call.node)) continue;
               shape ??= argumentShape(call.name, args);
               summary ??= summarizeArgs(args);
               a.excerpt.recovery = summary;
+              awaiting.delete(a);
+              if (rows.has(a.signature)) continue;
               const row: Recovery = {
                 signature: a.signature, shape, sessionId, sessionPath: path, at: time,
-                recalled: firstRecallOrder < call.order, skillOpened: call.skills.length > 0, repeated: false,
+                recall: a.recall, skillOpened: !!call.node.skills?.size, repeated: false,
               };
+              rows.set(a.signature, row);
               recoveries.push(row);
               const pending = followups.get(a.signature) ?? [];
-              pending.push({ order, row });
+              pending.push({ node: current, row });
               followups.set(a.signature, pending);
-              awaiting.delete(a);
             }
           }
           if (!failed) continue;
@@ -1552,10 +1604,10 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           // 호출이 일어난 기간(고침 표시 전·후 포함)으로 센다(결과가 경계를 넘어 와도 호출 쪽 묶음).
           const signature = `${call.name}: ${normalizeError(call.name, safeResult)}`;
           // An already-running call cannot test a later recovery.
-          if (call.turn === turn) {
+          if (inRequest) {
             const pending = followups.get(signature);
             if (pending) {
-              for (const item of pending) if (item.order < call.order) item.row.repeated = true;
+              for (const item of pending) if (followsInRequest(item.node, call.node)) item.row.repeated = true;
               const remaining = pending.filter((item) => !item.row.repeated);
               if (remaining.length) followups.set(signature, remaining);
               else followups.delete(signature);
@@ -1576,7 +1628,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           const rows = (failureExcerpts[signature] ??= []);
           rows.push(excerpt);
           if (rows.length > EXCERPTS_PER_SIGNATURE) rows.shift();
-          if (call.turn === turn) awaiting.add({ tool: call.name, signature, excerpt, order });
+          if (inRequest) awaiting.add({ tool: call.name, signature, excerpt, node: current, recall: call.node.recall });
         }
       }
     } catch {

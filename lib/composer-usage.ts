@@ -94,24 +94,28 @@ export interface AccountWindows {
 }
 
 /** The window length from the report's own data: `durationMs` when stated, the window id only without it. */
-function windowMatches(limit: UsageLimit, durationMs: number, windowId: string): boolean {
-  if (limit.scope?.tier !== undefined || limit.scope?.modelId !== undefined) return false;
+export function usageWindow(limit: UsageLimit): "5h" | "7d" | undefined {
   const duration = limit.window?.durationMs;
-  if (duration !== undefined) return duration === durationMs;
+  if (duration !== undefined) return duration === FIVE_HOUR_MS ? "5h" : duration === WEEK_MS ? "7d" : undefined;
   const id = limit.scope?.windowId;
-  return typeof id === "string" && id.toLowerCase() === windowId;
+  const normalized = typeof id === "string" ? id.toLowerCase() : undefined;
+  return normalized === "5h" || normalized === "7d" ? normalized : undefined;
+}
+
+function accountWindow(limit: UsageLimit, windowId: "5h" | "7d"): boolean {
+  return limit.scope?.tier === undefined && limit.scope?.modelId === undefined && usageWindow(limit) === windowId;
 }
 
 export function hasAccountFiveHour(report: UsageReport): boolean {
-  return report.limits?.some(limit => windowMatches(limit, FIVE_HOUR_MS, "5h")) ?? false;
+  return report.limits?.some(limit => accountWindow(limit, "5h")) ?? false;
 }
 
-function remainingOf(limits: readonly UsageLimit[], durationMs: number, windowId: string): WindowRemaining | null {
+function remainingOf(limits: readonly UsageLimit[], windowId: "5h" | "7d"): WindowRemaining | null {
   const matches = limits.filter((limit) => {
     const used = limit.amount?.usedFraction;
     // Account-wide meters only: tier- or model-scoped ones (Opus weekly, Codex Spark) cap one family.
     return ((typeof used === "number" && Number.isFinite(used)) || limitExhausted(limit))
-      && windowMatches(limit, durationMs, windowId);
+      && accountWindow(limit, windowId);
   });
   const shared = matches.filter((limit) => limit.scope?.shared === true);
   const pick = matches.length === 1 ? matches[0] : shared.length === 1 ? shared[0] : null;
@@ -126,7 +130,7 @@ function remainingOf(limits: readonly UsageLimit[], durationMs: number, windowId
 export function accountWindows(report: UsageReport | null): AccountWindows {
   const limits = report?.limits ?? [];
   return {
-    fiveHour: remainingOf(limits, FIVE_HOUR_MS, "5h"),
-    weekly: remainingOf(limits, WEEK_MS, "7d"),
+    fiveHour: remainingOf(limits, "5h"),
+    weekly: remainingOf(limits, "7d"),
   };
 }

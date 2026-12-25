@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AgentSession, AgentSessionEvent } from "@oh-my-pi/pi-coding-agent";
-import { createJevRuntime } from "../agent/extensions/jev-runtime";
+import { createMakerRuntime } from "../agent/extensions/maker-runtime";
 
 const target = process.env.OMP_CORE_PATCH_TARGET;
 if (!target) throw new Error("OMP_CORE_PATCH_TARGET is required; never test the live core");
@@ -92,7 +92,7 @@ await check("an overdue Bash job settles once through the existing wait/async de
       settings: Settings.isolated({ "launch.enabled": false }),
       disableExtensionDiscovery: true, enableLsp: false, enableMCP: false, skipPythonPreflight: true,
       toolNames: ["bash", "wait"], requireYieldTool: false,
-      extensions: [createJevRuntime({
+      extensions: [createMakerRuntime({
         ledgerPath: join(root, "routing-ledger.jsonl"),
         findScopedSettings: () => undefined,
       })],
@@ -123,7 +123,7 @@ await check("an overdue Bash job settles once through the existing wait/async de
 
     const waitResult = results.get("wait");
     assert.ok(waitResult && !waitResult.isError && !waitResult.refused);
-    assert.ok(!requests.some(text => /JevRuntime:(?:pre-wait-observation|wait-observation-due)/.test(text)));
+    assert.ok(!requests.some(text => /:(?:pre-wait-observation|wait-observation-due)\]/.test(text)));
     const waitDelivered = waitResult.text.includes(jobId) && waitResult.text.includes("observation-step-2");
     const job = active.asyncJobManager!.getJob(jobId)!;
     assert.equal(job.status, "completed");

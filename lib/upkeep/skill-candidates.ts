@@ -145,13 +145,16 @@ export async function collectSkillCandidates(sessionsDir: string, since: number,
 
 export function recoveryStats(scan: { warnings: readonly string[]; recoveries: readonly Recovery[] }) {
   if (scan.warnings.length) return undefined;
-  const stats = { total: scan.recoveries.length, recalled: 0, repeated: 0, afterRecall: 0, skillOpened: 0 };
+  // `recalled`·`afterRecall`은 어느 요청에서든 앞서 주입된 전체이고, `requestRecalled`·`afterRequestRecall`은 그중 실패한 요청에 주입된 몫이다.
+  const stats = { total: scan.recoveries.length, recalled: 0, repeated: 0, afterRecall: 0, skillOpened: 0, requestRecalled: 0, afterRequestRecall: 0 };
   for (const row of scan.recoveries) {
-    if (row.recalled) stats.recalled++;
+    if (row.recall) stats.recalled++;
+    if (row.recall === "request") stats.requestRecalled++;
     if (row.skillOpened) stats.skillOpened++;
     if (row.repeated) {
       stats.repeated++;
-      if (row.recalled) stats.afterRecall++;
+      if (row.recall) stats.afterRecall++;
+      if (row.recall === "request") stats.afterRequestRecall++;
     }
   }
   return stats;
@@ -162,16 +165,17 @@ export function recoveryStats(scan: { warnings: readonly string[]; recoveries: r
  * 후보로 낸다. 재발한 세션은 지지 수에서 빼고, 동점이면 더 최근의 관찰을 먼저 검토한다.
  */
 export function observedCandidates(recoveries: readonly Recovery[], since: number): SkillCandidate[] {
-  type Group = { sessions: Set<string>; repeats: Set<string>; recalls: Set<string>; skills: Set<string>; latest: Recovery };
+  type Group = { sessions: Set<string>; repeats: Set<string>; recalls: Set<string>; earlier: Set<string>; skills: Set<string>; latest: Recovery };
   const groups = new Map<string, Group>();
   for (const r of recoveries) {
     if (!(r.at > since) || !r.sessionId.trim()) continue;
     const key = JSON.stringify([r.signature, r.shape]);
-    const group: Group = groups.get(key) ?? { sessions: new Set(), repeats: new Set(), recalls: new Set(), skills: new Set(), latest: r };
+    const group: Group = groups.get(key) ?? { sessions: new Set(), repeats: new Set(), recalls: new Set(), earlier: new Set(), skills: new Set(), latest: r };
     groups.set(key, group);
     group.sessions.add(r.sessionId);
     if (r.repeated) group.repeats.add(r.sessionId);
-    if (r.recalled) group.recalls.add(r.sessionId);
+    if (r.recall === "request") group.recalls.add(r.sessionId);
+    if (r.recall === "earlier") group.earlier.add(r.sessionId);
     if (r.skillOpened) group.skills.add(r.sessionId);
     if (r.at >= group.latest.at) group.latest = r;
   }
@@ -181,7 +185,7 @@ export function observedCandidates(recoveries: readonly Recovery[], since: numbe
     .sort((a, b) => support(b) - support(a) || a.repeats.size - b.repeats.size || b.latest.at - a.latest.at)
     .slice(0, OBSERVED_LIMIT)
     .map((g) => ({
-      memory: clipMasked(`세션 ${g.sessions.size}곳 중 같은 턴 재발 ${g.repeats.size}곳, 후속 성공 호출 전 기억 주입 ${g.recalls.size}곳, 같은 턴 스킬 열람 ${g.skills.size}곳. \`${g.latest.signature}\` 실패 뒤 \`${g.latest.shape}\` 호출 성공.`, MEMORY_LIMIT),
+      memory: clipMasked(`세션 ${g.sessions.size}곳 중 같은 턴 재발 ${g.repeats.size}곳, 실패 전 자동 기억 주입은 같은 요청 ${g.recalls.size}곳과 앞선 요청 ${g.earlier.size}곳(이 실패와의 관련 미확인), 같은 턴 스킬 열람 ${g.skills.size}곳. \`${g.latest.signature}\` 실패 뒤 \`${g.latest.shape}\` 호출 성공.`, MEMORY_LIMIT),
       topic: clipMasked(g.latest.signature.split(": ")[0], 120),
       sessionId: g.latest.sessionId,
       timestamp: new Date(g.latest.at).toISOString(),

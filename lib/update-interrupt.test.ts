@@ -771,6 +771,26 @@ const CASES: Record<string, (mod: typeof import("./update-interrupt")) => Promis
     expect(activityConsumed(4500)).toBe(true);
   },
 
+  "급사 복구를 기다리던 세션 중 다시 실행돼 drain이 끊은 턴만 잇고 사용자 중지는 지킨다": async (mod) => {
+    const requestId = "3".repeat(32);
+    const [drained, stopped] = [SID(152), SID(153)];
+    seedPending([drained, stopped]);
+    writeFileSync(pendingPath(), JSON.stringify({ ...readPendingFile(), abruptSessionIds: [drained, stopped] }));
+    seedDrainRequest(`update-${requestId}`, [drained, stopped]);
+    seedUpdate(requestId);
+    control.running = [drained];
+    const transcript: unknown[] = [{ role: "user", content: "work" }];
+    control.transcripts.set(drained, transcript);
+    control.transcripts.set(stopped, [{ role: "assistant", stopReason: "aborted" }]);
+    control.alive.add(drained);
+    control.onStop = () => { transcript.push({ role: "assistant", content: "", stopReason: "aborted" }); };
+    expect(await mod.handleInterruptRequest(new Set(), new Set())).toBe(true);
+    failUpdate(requestId);
+    expect(await mod.resumeInterruptedSessions()).toEqual([drained]);
+    expect(control.fullPrompts).toEqual([UPDATE_FAILED_RESUME_MESSAGE]);
+    expect(readPendingFile()).toBeNull();
+  },
+
   "재개 직전에 기록이 이미 끝나 있으면 갑작스러운 종료 세션에 prompt를 넣지 않는다": async (mod) => {
     const sid = SID(71);
     control.transcripts.set(sid, [{ role: "user", content: "q" }, { role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" }]);

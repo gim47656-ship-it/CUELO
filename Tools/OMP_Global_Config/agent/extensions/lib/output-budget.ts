@@ -34,10 +34,26 @@ const OUTLINE = /^\s{0,2}(?:export\b|import type\b|(?:async )?function\b|class\b
 const EXIT_NOTICE = /^Command exited with code 0\n*$/;
 const ELISION = /^\[…\d+ln elided…\]$/;
 
-// 작은 출력까지 범위를 넓히는 것은 단순 조회만. 셸 조합, 실행 가능한 필터, 실패나 기밀로 보이는 조각은 통째로 둔다.
+// 작은 출력까지 범위를 넓히는 것은 단순 조회만. 실행 가능한 필터, 실패나 기밀로 보이는 조각은 통째로 둔다.
 const SIMPLE_READ = /^\s*(?:cat|head|tail|nl|grep|rg)\s+[^|;&<>`$\n]+$/;
 const PRINT_RANGE = /^\s*sed\s+-n\s+['"]?\d+(?:,(?:\+?\d+|\$))?p['"]?\s+(?:--\s+)?['"]?(?!-)[^'"\s|;&<>`$]+['"]?\s*$/;
 const DIAGNOSTIC = /\b(?:fail(?:ed|ure|ing)?|errors?|fatal|warnings?|panic|exception|denied|not found|no such file)\b/i;
+// Accept only simple lookups. A quoted search expression may itself contain pipes, not shell stages.
+const ASIDE = /^\s*(?:cd|echo|printf|ls|wc)(?:\s+[^|;&<>`$\n]*)?$/;
+const STDERR = /\s2>(?:\/dev\/null|&1)(?=\s|;|&&|\||$)/g;
+const READ_TAIL = /(?<!\|)\|\s*(?:cat|(?:head|tail)(?:\s+-(?:n\s*)?\d+)?)\s*$/;
+
+function simpleReads(command: string): boolean {
+  let reads = false;
+  const plain = command.replace(/'[^';\n]*'/g, quoted => quoted.replaceAll("|", "_"));
+  for (const part of plain.replace(STDERR, "").split(/&&|;|\n/)) {
+    if (!part.trim()) continue;
+    const stage = part.replace(READ_TAIL, "");
+    if (SIMPLE_READ.test(stage) || PRINT_RANGE.test(stage)) reads = true;
+    else if (!ASIDE.test(stage)) return false;
+  }
+  return reads;
+}
 
 /** 셸이 출력 뒤에 붙인 안내(걸린 시간, 다음 호출의 cwd, 종료 코드)가 시작하는 자리. */
 function noticeStart(text: string): number {
@@ -96,7 +112,7 @@ export function shortenSource(text: string, command: string, room: number, spill
   const small = text.length < MIN_HEAD * 2;
   if (RUN_OUTPUT.test(text) || ((small || LOG_SOURCE.test(command.replace(GIT_LOG, "git"))) && FAILURE_SIGNAL.test(text))) return;
   if (INDENTED_ERROR.test(text) && !CODE_FILE.test(command)) return;
-  if (small && (spill || !(SIMPLE_READ.test(command) || PRINT_RANGE.test(command)) || command.includes("--pre") ||
+  if (small && (spill || !simpleReads(command) || command.includes("--pre") ||
       DIAGNOSTIC.test(text) || hasSensitiveAssignment(command) || hasSensitiveAssignment(text))) return;
   const notice = text.slice(noticeStart(text));
   const lines = text.slice(0, text.length - notice.length).split("\n");
@@ -144,11 +160,10 @@ export function shortenSource(text: string, command: string, room: number, spill
   const hits = [...files].sort((a, b) => b[1] - a[1]).slice(0, 20).map(([file, n]) => `${String(n).padStart(6)}  ${file}`);
   const render = (url: string) => [
     ...lines.slice(0, cut),
-    small ? `[compact-tool-output: lines ${next}-${total} omitted. Read ${range(url)}]`
-      : `[compact-tool-output: tool output in this turn passed ${TURN_BUDGET.toLocaleString("en-US")} characters; lines ${next}-${total} are not shown. Read only the range you need, e.g. ${range(url)}]`,
-    ...(kept.length ? ["Lines kept from the hidden part:", ...kept] : []),
+    `[compact-tool-output: lines ${next}-${total} omitted. Read ${range(url)}]`,
+    ...(kept.length ? ["Kept lines:", ...kept] : []),
     ...(hits.length ? ["Hidden matches per file:", ...hits] : []),
-    ...(outline.length ? ["Outline of the hidden part:", ...outline] : []),
+    ...(outline.length ? ["Outline:", ...outline] : []),
   ].join("\n") + notice + (spill?.columnNotice ?? "");
   return { render, stored: sensitive.size ? lines.map((row, i) => sensitive.has(i) ? NOT_STORED : row).join("\n") + notice : text };
 }

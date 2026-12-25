@@ -360,13 +360,19 @@ export function useInterpreterCall({ onTranscript, getHistory, onReconnect, mute
     dropCall();
     stopMonitor();
     suppressAbortRef.current?.abort();
+    // A closed peer may never finish replaceTrack. A new Start owns a
+    // different stream and must not wait behind that sender's queue.
+    trackQueueRef.current = Promise.resolve();
     setSendTrack(null);
     setBlocked(false);
     closeSuppressor();
     suppressFailedRef.current = null;
     targetRef.current = null;
     startedRef.current = false;
-    for (const track of streamRef.current?.getTracks() ?? []) track.stop();
+    for (const track of streamRef.current?.getTracks() ?? []) {
+      track.onended = null;
+      track.stop();
+    }
     streamRef.current = null;
     const audio = audioRef.current;
     audioRef.current = null;
@@ -442,13 +448,15 @@ export function useInterpreterCall({ onTranscript, getHistory, onReconnect, mute
         // On a mid-call toggle the browser may switch channels here. Build the graph
         // for the resulting track, not the one used before the toggle.
         await setBrowserNoiseSuppression(raw, false);
-        suppressorRef.current = await createNoiseSuppressor(stream, (reason) => {
+        const next = await createNoiseSuppressor(stream, (reason) => {
           if (streamRef.current !== stream) return;
           console.warn("[interpreter] noise suppression stopped, using the raw microphone:", reason);
           suppressFailedRef.current = stream;
           closeSuppressor();
           void placeTrackRef.current(genRef.current, stream).catch(() => {});
         }, abort.signal);
+        if (streamRef.current === stream && !abort.signal.aborted) suppressorRef.current = next;
+        else next.close();
       } catch (error) {
         // Switched off or released while it was starting: nothing to report.
         if (suppressRef.current && streamRef.current === stream) {
@@ -459,7 +467,6 @@ export function useInterpreterCall({ onTranscript, getHistory, onReconnect, mute
         window.clearTimeout(timer);
         if (suppressAbortRef.current === abort) suppressAbortRef.current = null;
       }
-      if (streamRef.current !== stream) closeSuppressor();
     }
     return suppressRef.current && streamRef.current === stream && suppressorRef.current ? suppressorRef.current.track : raw;
   }, [closeSuppressor]);
@@ -468,26 +475,28 @@ export function useInterpreterCall({ onTranscript, getHistory, onReconnect, mute
   const placeTrack = useCallback((gen: number, stream: MediaStream): Promise<void> => {
     const run = async () => {
       const sender = senderRef.current;
-      if (genRef.current !== gen || !sender) return;
-      const track = await chooseTrack(stream);
-      if (genRef.current !== gen || senderRef.current !== sender) return;
+      const current = () => genRef.current === gen && senderRef.current === sender;
+      if (!sender || !current()) return;
+      let track = await chooseTrack(stream);
+      if (!current()) return;
       const raw = stream.getAudioTracks()[0] ?? null;
       if (track === raw) await setBrowserNoiseSuppression(raw, true);
-      if (genRef.current !== gen || senderRef.current !== sender) return;
+      if (!current()) return;
       try {
         await sender.replaceTrack(track);
       } catch (error) {
+        if (!current()) return;
         if (track === raw) throw error;
         // The sender refused the processed track: the raw microphone carries the call instead.
         console.warn("[interpreter] the call refused the denoised track, using the raw microphone:", error instanceof Error ? error.message : String(error));
         suppressFailedRef.current = stream;
         closeSuppressor();
         await setBrowserNoiseSuppression(raw, true);
-        if (genRef.current !== gen || senderRef.current !== sender) return;
-        await sender.replaceTrack(raw);
-        setSendTrack(raw);
-        return;
+        if (!current()) return;
+        track = raw;
+        await sender.replaceTrack(track);
       }
+      if (!current()) return;
       setSendTrack(track);
       if (suppressorRef.current && suppressorRef.current.track !== track) closeSuppressor();
     };
@@ -732,6 +741,16 @@ export function useInterpreterCall({ onTranscript, getHistory, onReconnect, mute
     }
     // Kept before the await so a teardown during `replaceTrack` still stops the track.
     streamRef.current = stream;
+    const raw = stream.getAudioTracks()[0];
+    if (!raw || raw.readyState === "ended") {
+      fail("mic-unavailable");
+      return;
+    }
+    // A processed sender can stay live and silent after its input disappears.
+    // End this call instead of reconnecting repeatedly with a dead microphone.
+    raw.onended = () => {
+      if (streamRef.current === stream) fail("mic-unavailable");
+    };
     await attachTrack(gen, stream);
   }, [attachTrack, fail]);
 

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SessionManager, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { Settings, withActiveSettings } from "@oh-my-pi/pi-coding-agent/config/settings";
 import register from "../auto-effort";
 import { decideAutoEffort, parseAutoEffortConfig, type AutoEffortConfig, type AutoEffortInput } from "../lib/auto-effort-policy";
 
@@ -143,6 +145,25 @@ describe("per-model Auto ceiling", () => {
     expect(decideAutoEffort(input({ supportedEfforts: ["low", "high", "max"] }), config)).toEqual({ floor: "high", ceiling: "high", hold: true, xhighAsMax: true, ...mainLoad });
     expect(decideAutoEffort(input(), { ...config, tiers: [{ floor: "xhigh", models: ["*"] }] })).toEqual({ floor: "xhigh", ceiling: "high", hold: true, xhighAsMax: true, ...mainLoad });
   });
+});
+
+test("reviving a Maker restores only the effort range on its selected branch", async () => {
+  const manager = SessionManager.inMemory(process.cwd());
+  const root = manager.appendCustomEntry("test-root", true);
+  const range = { start: "medium", max: "high" };
+  const assignment = manager.appendCustomEntry("cuelo-maker-effort", range);
+  let start!: (event: unknown, ctx: ExtensionContext) => Promise<void>;
+  register({ on(name: string, hook: typeof start) { if (name === "session_start") start = hook; } } as unknown as ExtensionAPI);
+  const revive = async (leaf: string) => {
+    manager.branch(leaf);
+    const settings = Settings.isolated({});
+    await withActiveSettings(settings, () => start({}, {
+      agent: { kind: "sub", name: "maker" }, cwd: process.cwd(), sessionManager: manager,
+    } as unknown as ExtensionContext));
+    return Reflect.get(settings, Symbol.for("cuelo.makerEffort"));
+  };
+  expect(await revive(root)).toBeUndefined();
+  expect(await revive(assignment)).toEqual(range);
 });
 
 test("registered policy matches pure policy across reload, mtime change and missing file", () => {

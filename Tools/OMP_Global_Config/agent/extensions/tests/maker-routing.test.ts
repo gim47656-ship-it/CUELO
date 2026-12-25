@@ -217,15 +217,15 @@ test.each([true, false])("SDK: task reaches ownership and model admission direct
   try {
     const { eventBus, runtime } = await loadExtensions([], dir);
     // Static imports collapse the two graphs and hide broken handoffs in the CLI.
-    const { createJevRuntime } = await loadLegacyPiModule(join(import.meta.dir, "../jev-runtime.ts")) as typeof import("../jev-runtime");
+    const { createMakerRuntime } = await loadLegacyPiModule(join(import.meta.dir, "../maker-runtime.ts")) as typeof import("../maker-runtime");
     const { createCommandGuard } = await loadLegacyPiModule(join(import.meta.dir, "../command-guard/index.ts")) as typeof import("../command-guard");
     const session = SessionManager.inMemory(dir);
-    const route = await loadExtensionFromFactory(createJevRuntime({
+    const route = await loadExtensionFromFactory(createMakerRuntime({
       ledgerPath: join(dir, "ledger"),
       findScopedSettings: () => {
         return { getModelRoles: () => ({ implAstra: "openai-codex/test-astra:auto" }) };
       },
-    }), dir, eventBus, runtime, "jev-runtime");
+    }), dir, eventBus, runtime, "maker-runtime");
     const guard = await loadExtensionFromFactory(createCommandGuard(), dir, eventBus, runtime, "command-guard");
     const runner = new ExtensionRunner(routingFirst ? [route, guard] : [guard, route], runtime, dir, session,
       { find: () => registryModel } as never);

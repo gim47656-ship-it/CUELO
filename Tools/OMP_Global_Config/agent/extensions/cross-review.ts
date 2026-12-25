@@ -598,6 +598,14 @@ export async function executeCrossReview(
       ...deps, observedAuthors: (paths) => observedAuthors(ctx, paths),
       ...(ctx.agent?.kind === "main" ? { assertReviewScope: (root, paths) => assertMainReviewOwnership(ctx, root, paths) } : {}),
       promptEntries: branch.length,
+      // A sibling Bash check may finish while the reviewers are answering. Never borrow another branch's result.
+      completedRuns: () => {
+        const anchor = branch.at(-1)?.id;
+        const manager = ctx.sessionManager;
+        if (!anchor || manager.getSessionId() !== deps.sessionId || manager.getLeafId() === anchor) return;
+        const current = manager.getBranch();
+        if (current.length > branch.length && current[branch.length - 1]?.id === anchor) return collectSessionRuns(current);
+      },
       promptAt: (entries, before) => {
         // Older attempts didn't store the branch boundary. The full prompt digest must still match.
         const original = entries === undefined ? branch.filter(e => Date.parse(e.timestamp) < before) : branch.slice(0, entries);

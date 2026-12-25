@@ -16,7 +16,7 @@ describe("RNNoise assets", () => {
   });
 });
 
-test("the stereo worklet reduces asymmetric overlap without cutting quiet speech, silence or mono recovery", () => {
+function foregroundMixer() {
   type Processor = { process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean };
   let processor: Processor;
   const source = publicFile("/interpreter-noise/foreground.js").toString();
@@ -27,10 +27,33 @@ test("the stereo worklet reduces asymmetric overlap without cutting quiet speech
     }, 48000,
   );
   const output = new Float32Array(128);
-  function mix(...input: Float32Array[]) {
+  return (...input: Float32Array[]) => {
     processor.process([input], [[output]]);
     return output;
+  };
+}
+
+test("a padded or polarity-reversed channel cannot halve or cancel the live microphone", () => {
+  const mix = foregroundMixer();
+  const voice = Float32Array.from({ length: 128 }, (_, i) => 0.02 * Math.sin(i / 7));
+  const silent = new Float32Array(128);
+  const side = voice.map((v, i) => v + 0.01 * Math.cos(i / 13));
+  const half = voice.map(x => x / 2);
+  for (const pair of [[voice, silent], [silent, voice], [voice, voice.map(x => -x)]]) {
+    // Build a channel preference, lose a channel, then restore a stereo source.
+    mix(voice, side);
+    mix(voice, half);
+    expect(mix(...pair)).toEqual(voice);
+    expect(mix(voice, half)).toEqual(voice.map(x => x * 0.75));
   }
+  // Equal levels of interference in both channels offer no separation cue.
+  const identicalMix = voice.map((x, i) => (x + side[i]) / 2);
+  expect(mix(identicalMix, identicalMix)).toEqual(identicalMix);
+});
+
+test("the stereo worklet reduces asymmetric overlap without cutting quiet speech, silence or mono recovery", () => {
+  const mix = foregroundMixer();
+  const output = mix();
   const quiet = Float32Array.from(output, (_, i) => 0.001 * Math.sin(i / 20));
   expect(mix(quiet, quiet)).toEqual(quiet);
   for (const reverse of [false, true]) {
@@ -310,6 +333,20 @@ describe("createNoiseSuppressor cancellation", () => {
     expect(broken).toHaveBeenCalledWith("the RNNoise processor failed");
     suppressor.close();
     expect(fakes.mic.output).toBeUndefined();
+  });
+
+  test("a lost output track notifies the call, but closing the graph does not", async () => {
+    const fakes = installNoiseFakes();
+    const broken = mock(() => {});
+    const setup = createNoiseSuppressor(audioStream, broken);
+    await flush();
+    fakes.contexts[0].moduleGate.resolve();
+    const suppressor = await setup;
+    suppressor.track.onended?.(new Event("ended"));
+    expect(broken).toHaveBeenCalledWith("the denoised track ended");
+    suppressor.close();
+    expect(suppressor.track.onended).toBeNull();
+    expect(broken).toHaveBeenCalledTimes(1);
   });
 
   test("a setup that completes keeps the denoised track and closes idempotently", async () => {

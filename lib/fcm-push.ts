@@ -138,7 +138,7 @@ async function post(account: ServiceAccount, push: DevicePush, { sessionId, kind
 
 const isSamePush = (a: DevicePush, b: DevicePush) => a.token === b.token && a.hostId === b.hostId;
 
-async function wakePhone(account: ServiceAccount, push: DevicePush, wake: Wake): Promise<void> {
+async function wakePhone(account: ServiceAccount, push: DevicePush, wake: Wake): Promise<Awaited<ReturnType<typeof post>>> {
   let result: Awaited<ReturnType<typeof post>>;
   try {
     result = await post(account, push, wake);
@@ -148,21 +148,30 @@ async function wakePhone(account: ServiceAccount, push: DevicePush, wake: Wake):
     await Bun.sleep(waitMs);
     result = await post(account, push, wake);
   }
-  if (result !== "gone") return;
+  if (result !== "gone") return result;
   // The app may have registered a new token while this one was being refused.
   for (const item of listDevicePushes()) if (item.push.token === push.token) setDevicePush(item.deviceId, null);
+  return result;
 }
 
-/** Tell every registered phone to look at the session. Does nothing without a service account. Never rejects. */
-export async function sendFcmWakes(sessionId: string, kind: WakeKind, signal?: AbortSignal): Promise<void> {
+/**
+ * Tell every registered phone to look at the session. Does nothing without a service account. Never rejects.
+ * False when the wake failed and reached no phone, so it is still owed. One phone reached is enough: sending
+ * again would notify that one twice.
+ */
+export async function sendFcmWakes(sessionId: string, kind: WakeKind, signal?: AbortSignal): Promise<boolean> {
+  let reached = false;
   try {
     const account = await readServiceAccount();
-    if (!account) return;
+    if (!account) return true;
     // A phone paired again without revoking its old device is registered twice.
     const phones = listDevicePushes().map(({ push }) => push).filter((push, index, all) => all.findIndex((other) => isSamePush(other, push)) === index);
     const results = await Promise.allSettled(phones.map((push) => wakePhone(account, push, { sessionId, kind, signal })));
+    reached = results.some((result) => result.status === "fulfilled" && result.value === "sent");
     for (const result of results) if (result.status === "rejected") throw result.reason;
+    return true;
   } catch (error) {
     console.warn("[fcm-push] a wake was not sent:", error instanceof Error ? error.message : error);
+    return reached;
   }
 }

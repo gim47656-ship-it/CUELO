@@ -455,6 +455,29 @@ test("short fragments keep uncertain commands, diagnostics, credentials and edit
   expect(await spills()).toBe(before);
 });
 
+test("short chains of plain lookups are budgeted; a chain with anything else stays whole", async () => {
+  const text = source("chain", 40) + exit0;
+  for (const command of [
+    "sed -n '1,20p' src/a.ts; grep -n chain src/b.ts", "cd src && head -40 a.ts && echo '=== b ===' && cat b.ts", "wc -l a.ts\nsed -n 1,40p a.ts",
+    "rg -n chain src 2>/dev/null | head -40; ls src",
+    "cd src; rg -n 'lookup|search' a.ts b.ts | cat; ls; rg -n 'model' b.ts -r 'pick' | cat",
+  ]) {
+    const shown = textOf(await overBudget(command, text), text);
+    const match = /local:\/\/(\d+)\.log:(\d+)-(\d+)\]/.exec(shown);
+    expect({ command, shortened: match !== null }).toEqual({ command, shortened: true });
+    const stored = await readFile((await manager.getArtifactPath(match![1]!))!, "utf8");
+    expect(stored).toBe(text);
+  }
+  const before = await spills();
+  for (const [command, body] of [
+    ["cat a.ts; make", text], ["cat a.ts || head -5 b.ts", text], ["cat a.ts | sh", text], ["cat a.ts | head -5 | sh", text], ["cat a.ts > b.ts; cat b.ts", text],
+    ["rg 'foo|bar' a.ts | cat other.ts", text], ["rg 'a|b' a.ts | sed 's/a/b/e' | cat", text],
+    ["cat a.ts & head b.ts", text], ["cat a.ts; grep \"x;y\" b.ts", text], ["echo a; ls src", text], ["cat $(ls); head b.ts", text], ["cat a.ts; git diff", text],
+    ["cat a.ts; cat b", `${text}\ncat: b: No such file or directory`], ["cat a.ts; grep x d", `${text}\ngrep: d: Is a directory`],
+  ] as const) expect({ command, changed: (await overBudget(command, body)) !== undefined }).toEqual({ command, changed: false });
+  expect(await spills()).toBe(before);
+});
+
 test("source that only looks like a failure or a credential list is budgeted, and shell notices stay", async () => {
   const plain = source("body");
   const notices = `\n\n[took 6.10s]\n[next call: cwd → /tmp/elsewhere]${exit0}`;
@@ -504,8 +527,11 @@ test("a result the core already spilled or column-cut points into the core's art
   expect(middle.text).toContain("ln elided…]");
   const shown = textOf(await overBudget("cat src/*.ts", middle.text, { details: middle.details }), middle.text);
   expect(shown.length).toBeLessThan(6_000);
-  expect(shown).toMatch(/lines \d+-3000 are not shown\. Read only the range you need, e\.g\. local:\/\/9\.log:/);
-  const next = Number(/local:\/\/9\.log:(\d+)-/.exec(shown)![1]);
+  const range = /lines (\d+)-(\d+)\b.*local:\/\/9\.log:(\d+)-(\d+)/.exec(shown)!;
+  const next = Number(range[3]);
+  expect(Number(range[1])).toBe(next);
+  expect(Number(range[2])).toBe(middle.stored.length);
+  expect(Number(range[4])).toBe(Math.min(next + 199, middle.stored.length));
   expect(shown).toContain(`${middle.stored[next - 2]}\n[compact-tool-output: `);
   const outline = [...shown.matchAll(/^(\d+): (.*)$/gm)];
   expect(outline.some(row => Number(row[1]) > 2000)).toBe(true);

@@ -10,6 +10,7 @@ import { refreshDirsFromEnv } from "@oh-my-pi/pi-utils/dirs";
 import { bindWriterOwners, claimSharedWriters, createTaskGuardState, createWriterClaimState, reserveTaskCall, settleSharedWriters, unbindWriterOwners } from "../command-guard/task-guard";
 import { executeCrossReview, type CrossReviewParams } from "../cross-review";
 import thinMain from "../thin-main";
+import { SUPER_MODE_HEADER } from "../lib/super-mode";
 import { ReviewerCallError, runGate, runResolve, runReview, spawnExec, type ReviewDeps } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
 
@@ -41,7 +42,11 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
   let hook!: (event: unknown, ctx: ExtensionContext) => Promise<{ block?: boolean; reason?: string; input?: Record<string, unknown> } | undefined>;
   let resultHook!: (event: unknown, ctx: ExtensionContext) => { content: { text: string }[]; isError: boolean } | undefined;
   let inputHook!: (event: unknown, ctx: ExtensionContext) => Promise<{ action: string } | undefined>;
-  let startHook!: (event: { systemPrompt: string[] }, ctx: ExtensionContext) => { systemPrompt: string[] } | undefined;
+  type StartResult = { systemPrompt: string[]; message?: { details: { route: string } } } | undefined;
+  let startHook!: {
+    (event: { systemPrompt: string[] }, ctx: ExtensionContext): StartResult;
+    (event: { systemPrompt: string[]; reason: "prompt"; prompt: string }, ctx: ExtensionContext): StartResult | Promise<StartResult>;
+  };
   const sessionHooks = new Map<string, (event: unknown, ctx: ExtensionContext) => void>();
   const notices: string[] = [];
   const ctx = {
@@ -63,6 +68,7 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
     notices, command: (args: string, name = "thin-main") => commands.get(name)?.(args, ctx),
     input: (text: string, source = "rpc") => inputHook({ text, source }, ctx),
     start: () => startHook({ systemPrompt: ["base"] }, ctx)?.systemPrompt.at(-1),
+    route: async (prompt: string) => (await startHook({ systemPrompt: ["base"], reason: "prompt", prompt }, ctx))?.message?.details.route,
     sessionEvent: (name: "session_tree" | "session_switch") => sessionHooks.get(name)?.({ type: name }, ctx),
     async call(toolName: string, input: unknown = {}, parentToolCallId?: string, sessionManager = manager) {
       const event = { toolName, toolCallId: parentToolCallId ? "nested-call" : "mock-call", parentToolCallId, input };
@@ -490,6 +496,15 @@ test("default strict denies the first filesystem write without a Git worktree an
     expect(reloaded.notices.at(-1)).toBe("Thin Main is STRICT for this session.");
     expect((await reloaded.call("write", { path: "first.ts" }))?.block).toBe(true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("Main classifies the task, not the super-mode instructions, and does not repeat the solo default", async () => {
+  const manager = SessionManager.inMemory(testAgentDir);
+  const main = harness(testAgentDir, manager);
+  const ask = (task: string) => main.route(`${SUPER_MODE_HEADER}\n\n${task}`);
+  expect(await ask("계속해")).toBeUndefined();
+  expect(await ask("README 오타 고쳐줘")).toBeUndefined();
+  expect(await ask("서로 독립된 작업을 구현해줘.\n트랙 A: 설정 화면\n트랙 B: 서버 백업\n" + "기존 동작을 유지한다.\n".repeat(25))).toBe("parallel");
 });
 
 test("environment strict opts in and injects bounded guidance only into strict Main", async () => {

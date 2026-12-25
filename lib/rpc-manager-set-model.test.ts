@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
+import { Settings } from "@oh-my-pi/pi-coding-agent";
 import type { AgentSessionLike } from "./omp-types";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -613,4 +614,19 @@ test("set_model refuses a retired provider in any spelling the registry would ac
     await assert.rejects(wrapper.send({ type: "set_model", provider, modelId: "deepseek-v4.1-flash" }), /is no longer offered/);
   }
   assert.deepEqual([findCalls, refreshProviderCalls, setModelCalls], [[], [], []]);
+});
+
+test("a session cannot switch to Jev directly, through a reseller or through a role, while the reseller's other models still work", async () => {
+  const jev = { provider: "openrouter", id: "typesafe/jev-1.14" };
+  const other = { provider: "openrouter", id: "openai/gpt-6" };
+  const { registry } = createRegistry({ models: [{ provider: "typesafe", id: "jev-latest" }, jev, other] });
+  const { wrapper, setModelCalls } = createWrapper(registry);
+  Object.assign(wrapper.inner, { settings: Settings.isolated({}), resolveRoleModel: (role: string) => (role === "judge" ? jev : other) });
+  await assert.rejects(wrapper.send({ type: "set_model", provider: "typesafe", modelId: "jev-latest" }), /is no longer offered/);
+  await assert.rejects(wrapper.send({ type: "set_model", provider: jev.provider, modelId: jev.id }), /is no longer offered/);
+  await assert.rejects(wrapper.send({ type: "set_role_model", role: "judge" }), /is no longer offered/);
+  assert.deepEqual(setModelCalls, []);
+  await wrapper.send({ type: "set_model", provider: other.provider, modelId: other.id });
+  await wrapper.send({ type: "set_role_model", role: "plan" });
+  assert.deepEqual(setModelCalls, [[other, undefined], [other, "plan"]]);
 });

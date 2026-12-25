@@ -96,6 +96,18 @@ describe("New session model selection", () => {
     expect(child.model).toBe(sol);
   });
 
+  test("a retired default cannot launch or cycle, but an override and existing messages survive", () => {
+    const retired = { ...opus, provider: "reseller", id: "typesafe/jev-1.14" };
+    const old = { ...fresh, defaultModel: { provider: retired.provider, modelId: retired.id } };
+    const visible = [retired, opus];
+    const profile = { ...scope, visible, scopedModels: visible.map(model => ({ model, explicitThinkingLevel: false })) };
+    expect(() => selectNewSessionModel(profile, old)).toThrow("no longer offered");
+    const chosen = selectNewSessionModel(profile, { ...old, requestedModel: fresh.defaultModel });
+    expect(chosen.model).toBe(opus);
+    expect(chosen.scopedModels.map(x => x.model)).toEqual([opus]);
+    expect(selectNewSessionModel(profile, { ...old, hasExistingMessages: true }).model).toBeUndefined();
+  });
+
   test("an unavailable explicit request still fails loudly instead of silently falling back", () => {
     expect(() => selectNewSessionModel(scope, {
       ...fresh,

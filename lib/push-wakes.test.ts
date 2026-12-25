@@ -252,9 +252,9 @@ test("tries a busy or signed-out FCM once more", async () => {
 });
 
 /** Sessions whose state the test sets, and the wakes they lead to. */
-function sessions(settleMs = 20, intervalMs = 20, deliver?: typeof sendFcmWakes) {
+function sessions(settleMs = 20, intervalMs = 20, deliver?: NonNullable<Parameters<typeof startPushWakes>[0]>["send"], retryMs: readonly number[] = []) {
   const sent: string[] = [];
-  const stop = startPushWakes({ settleMs, intervalMs, send: deliver ?? (async (sessionId, kind) => { sent.push(`${sessionId} ${kind}`); }) });
+  const stop = startPushWakes({ settleMs, intervalMs, retryMs, send: deliver ?? (async (sessionId, kind) => { sent.push(`${sessionId} ${kind}`); }) });
   /** `questions` is how many are open, or the ids of the open ones. */
   const set = (id: string, running: boolean, questions: number | string[] = 0, runEnding: "failed" | null = null) => {
     const open = typeof questions === "number" ? Array.from({ length: questions }, (_, index) => `q${index}`) : questions;
@@ -377,4 +377,104 @@ test("spaces out one session's wakes without losing the last state or holding up
   expect(run.sent).toEqual(["s1 waiting", "s2 waiting"]);
   await Bun.sleep(250);
   expect(run.sent).toEqual(["s1 waiting", "s2 waiting", "s1 waiting"]);
+});
+
+/** A sender whose every wake is held until the test says whether it got out. */
+function held() {
+  const wakes: { name: string; answer: (sent: boolean) => void; refuse: (error: Error) => void }[] = [];
+  const send = (sessionId: string, kind: string) => {
+    const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+    wakes.push({ name: `${sessionId} ${kind}`, answer: resolve, refuse: reject });
+    return promise;
+  };
+  return { wakes, send };
+}
+
+test("a wake that did not get out is tried a few times, then only on a change, and never again once sent", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const { wakes, send } = held();
+    using run = sessions(10, 10, send, [20, 20]);
+    run.set("s1", true, ["a"]);
+    await run.settle();
+    wakes[0].refuse(new Error("offline"));
+    await run.settle();
+    wakes[1].answer(false);
+    await run.settle();
+    wakes[2].answer(false);
+    await run.settle();
+    await run.settle();
+    expect(wakes).toHaveLength(3); // No endless retrying.
+    run.set("s1", false, ["a"]); // The turn ends on the same question.
+    await run.settle();
+    wakes[3].answer(true);
+    await run.settle();
+    run.set("s1", true, ["a"]);
+    await run.settle();
+    expect(wakes.map(({ name }) => name)).toEqual(Array(4).fill("s1 waiting"));
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("a failed wake for a newer question still owes the older one only if it never got out", async () => {
+  const { wakes, send } = held();
+  using run = sessions(10, 10, send);
+  run.set("s1", true, ["a"]);
+  await run.settle();
+  run.set("s1", true, ["a", "b"]); // Overtakes the wake for "a", which has not answered.
+  await run.settle();
+  wakes[1].answer(false);
+  await run.settle();
+  run.set("s1", true, ["a"]); // "b" is answered; "a" was never delivered.
+  await run.settle();
+  expect(wakes).toHaveLength(3);
+  wakes[2].answer(true);
+  await run.settle();
+  run.set("s1", true, ["a", "c"]);
+  await run.settle();
+  wakes[3].answer(false);
+  await run.settle();
+  run.set("s1", true, ["a"]);
+  await run.settle();
+  expect(wakes).toHaveLength(4);
+});
+
+test("a failed finish is retried, unless the session ran again or the watcher stopped", async () => {
+  const { wakes, send } = held();
+  {
+    using run = sessions(10, 10, send, [30]);
+    for (const id of ["idle", "resumed"]) run.set(id, true);
+    for (const id of ["idle", "resumed"]) run.set(id, false);
+    await run.settle();
+    for (const wake of wakes) wake.answer(false);
+    run.set("resumed", true);
+    await run.settle();
+    expect(wakes.map(({ name }) => name)).toEqual(["idle finished", "resumed finished", "idle finished"]);
+    wakes[2].answer(false);
+    run.set("stopped", true, 1);
+  }
+  await Bun.sleep(100);
+  expect(wakes).toHaveLength(3);
+});
+
+test("a phone FCM cannot reach gets the question once FCM is back", async () => {
+  registeredPhone();
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    let down = true;
+    using fcm = google(() => down ? refusal(503, "UNAVAILABLE", "busy", { "retry-after": "0" }) : Response.json({}));
+    const results: boolean[] = [];
+    using run = sessions(10, 10, async (...args) => {
+      results.push(await sendFcmWakes(...args));
+      down = false;
+      return results.at(-1);
+    }, [20, 20]);
+    run.set("s1", true, 1);
+    await Bun.sleep(400);
+    expect(results).toEqual([false, true]);
+    expect(fcm.sent).toHaveLength(3);
+  } finally {
+    warn.mockRestore();
+  }
 });

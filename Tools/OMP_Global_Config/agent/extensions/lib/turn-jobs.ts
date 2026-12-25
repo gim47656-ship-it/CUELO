@@ -1,4 +1,4 @@
-// 이 세션 Main이 띄운 이름 붙은 bash 서비스를 본다. jev-runtime이 정리 전 자기 job 점유를 막을 때 쓴다.
+// 이 세션 Main이 띄운 이름 붙은 bash 서비스를 본다. maker-runtime이 정리 전 자기 job 점유를 막을 때 쓴다.
 // 이름 붙은 서비스는 AsyncJobManager 행이 아니어서 bash·proc 결과로만 보인다.
 import { didNotSucceed } from "./tool-outcome";
 

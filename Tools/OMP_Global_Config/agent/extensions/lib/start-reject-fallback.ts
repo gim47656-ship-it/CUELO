@@ -58,7 +58,7 @@ export function classifierFrom(AIError: AIErrorLike): ClassifyFailure {
 }
 
 let defaultClassifier: Promise<ClassifyFailure> | undefined;
-/** legacy-pi loader가 host SDK specifier를 재작성하므로 core 모듈은 실행 시점에 동적으로 읽는다(jev-runtime과 같은 관례). */
+/** legacy-pi loader가 host SDK specifier를 재작성하므로 core 모듈은 실행 시점에 동적으로 읽는다. */
 const loadClassifier = (): Promise<ClassifyFailure> =>
   defaultClassifier ??= import("@oh-my-pi/pi-ai/error").then((module) => classifierFrom(module as unknown as AIErrorLike));
 
@@ -215,7 +215,7 @@ export interface StartRejectTrackerDeps {
   notify?(notice: StartRejectNotice): void;
 }
 
-/** 부모 세션의 시작 거절 관측 상태. 호출부(jev-runtime)는 owner 정리와 수동 중복 발주 차단에 쓴다. */
+/** 부모 세션의 시작 거절 관측 상태. maker-runtime은 owner 정리와 수동 중복 발주 차단에 쓴다. */
 export interface StartRejectTracker {
   onChildEvent(id: string, event: { type?: string; [key: string]: unknown }): Promise<void>;
   /** 끝내 시작 거절로 실패해 owner·placement 후보에서 뺄 child id인가. */

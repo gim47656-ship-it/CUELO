@@ -1,4 +1,4 @@
-import { SUPER_MODE_MARKER, superModeTask } from '../agent/extensions/lib/super-mode';
+import { superModeTask } from '../agent/extensions/lib/super-mode';
 import { REQUEST_OVERHEAD } from './input';
 import { createJudge, type Bounds, type Input } from './index';
 import type { Effort } from './ladder';
@@ -11,8 +11,7 @@ type Block = { type: string; text?: string };
 type Content = string | readonly Block[];
 export function visibleText(content: Content, limit: number, tail = false): string {
   // The SDK asks for the head of a user request or the tail of the prior reply.
-  const text = boundedText(content, limit, tail);
-  if (tail || !text.startsWith(SUPER_MODE_MARKER)) return text;
+  if (tail) return boundedText(content, limit, true);
   return superModeTask(boundedText(content, limit + REQUEST_OVERHEAD)).slice(0, limit);
 }
 

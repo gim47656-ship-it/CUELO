@@ -8,6 +8,7 @@ import { startSessionWithWorktree } from "@/lib/session-worktree/runtime";
 import { describeMissingModel } from "@/lib/model-discovery-recovery";
 import { readDefaultModelRole } from "@/lib/model-roles";
 import { findModelWithRecovery, getOmpRuntime, getSettingsForCwd } from "@/lib/omp-runtime";
+import { isRetiredModel } from "@/lib/harness-contracts/retired-providers.mjs";
 import { readAgentRequest } from "@/lib/agent-request";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { getUpdateMutationBlock } from "@/lib/update-maintenance";
@@ -16,6 +17,7 @@ import { evaluateNewSessionQuotaGuard, isQuotaGuardProvider } from "@/lib/new-se
 import type { QuotaGuardResult } from "@/lib/session-worktree/runtime";
 
 async function requireModel(provider: string, modelId: string) {
+  if (isRetiredModel(provider, modelId)) throw new Error(`${provider}/${modelId} is no longer offered`);
   const { modelRegistry } = await getOmpRuntime();
   const lookup = await findModelWithRecovery(modelRegistry, provider, modelId, { forceDiscovery: true });
   if (lookup.miss) throw new Error(describeMissingModel(lookup.miss));

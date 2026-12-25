@@ -29,7 +29,7 @@ export default function autoEffort(pi: ExtensionAPI): void {
   // Reviving a parked Maker, the core restores only ranges that end at xhigh. Without this a medium-to-high Maker could reach xhigh.
   pi.on("session_start", async (_event, ctx) => {
     if (ctx.agent.kind !== "sub" || ctx.agent.name !== "maker") return;
-    const saved = ctx.sessionManager.getEntries().findLast((entry) => entry.type === "custom" && entry.customType === "cuelo-maker-effort");
+    const saved = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "custom" && entry.customType === "cuelo-maker-effort");
     const range = saved?.type === "custom" ? saved.data as Partial<MakerEffortRange> | undefined : undefined;
     if (range?.start !== "medium" || range.max !== "high") return;
     // Inside a handler this is the session's own settings object, the one the core reads the range from.

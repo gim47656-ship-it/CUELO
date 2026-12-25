@@ -672,6 +672,37 @@ describe("round 2 finding R1-OAI-1: the extension grant quotes the user after th
   });
 });
 
+describe("Bash and review started by the same Maker message", () => {
+  test.each(["passed", "failed", "edited", "branched"])("Main sees only a completed, matching check: %s", async (state) => {
+    const env = repo();
+    put(env, "a.ts", PLAIN);
+    const now = Date.UTC(2090, 0);
+    const branch = [
+      { id: "dirs", type: "custom", customType: "cross-review-run-dirs", data: { toolCallId: "t", dirs: [env.work] } },
+      { id: "calls", type: "message", timestamp: new Date(now).toISOString(), message: { role: "assistant", content: [
+        { type: "toolCall", name: "bash", id: "t", arguments: { command: CHECK } },
+        { type: "toolCall", name: "cross_review", id: "r", arguments: {} },
+      ] } },
+    ];
+    const entries: { id: string }[] = [...branch];
+    const ctx = { cwd: env.work, agent: { kind: "sub" }, model: { provider: "anthropic", id: "claude-opus-5-5" },
+      sessionManager: { getSessionId: () => "worker", getBranch: () => entries.slice(), getLeafId: () => entries.at(-1)?.id } } as never;
+    env.answer = () => {
+      if (state === "edited") put(env, "a.ts", PLAIN + "export const later = true;\\n");
+      if (state === "branched") entries[1] = { id: "other" };
+      const result = { id: "done", type: "message", message: { role: "toolResult", toolCallId: "t", toolName: "bash",
+        timestamp: now + 1, content: [], isError: state === "failed", details: { exitCode: state === "failed" ? 1 : 0 } } };
+      entries.push(result);
+      return CLEAN;
+    };
+    const result = await executeCrossReview({ action: "review", files: ["a.ts"], authors: [OPUS], checks: [CHECK],
+      acceptance: "Preserve the existing exports." }, ctx, signal, () => deps(env, "worker"));
+    const parent = await runResolve({ reviewId: result.reviewId, resolutions: [] }, deps(env, "parent"));
+    expect(parent.pass).toBe(state === "passed");
+    expect(env.calls).toHaveLength(1);
+  });
+});
+
 describe("a fix that only waits for its check", () => {
   const TEST = "bash check.sh";
   /** The session's own Bash call: the check really runs, but its exit code is hidden behind a pipe, so it never counts. */

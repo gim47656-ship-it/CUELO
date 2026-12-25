@@ -10,7 +10,7 @@ import {
 } from "@/lib/models-cache";
 import { resolveVisibleModels, selectInitialModelScope } from "@/lib/model-scope";
 import { listModelRoles, readConfiguredModelRoleRefs, readDefaultModelRole } from "@/lib/model-roles";
-import { isRetiredProvider } from "@/lib/retired-providers";
+import { isRetiredModel } from "@/lib/harness-contracts/retired-providers.mjs";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { getOmpRuntime, getSettingsForCwd, recoverMissingModelRefs } from "@/lib/omp-runtime";
 
@@ -40,8 +40,8 @@ async function loadModels(cwd: string): Promise<ModelsData> {
   // way the CLI does instead of comparing pattern strings literally.
   const scope = await resolveVisibleModels(modelRegistry, cfgEnabledModels.get(settings), settings);
   const { visible, thinkingLevelPins, warnings } = scope;
-  // 접은 공급자의 모델은 고를 수 없다. 이름·추론 단계 표는 지난 세션 표시를 위해 그대로 둔다.
-  const selectable = visible.filter((m) => !isRetiredProvider(m.provider));
+  // 접은 공급자의 모델과 다른 공급자가 파는 Jev는 고를 수 없다. 이름·추론 단계 표는 지난 세션 표시를 위해 그대로 둔다.
+  const selectable = visible.filter((m) => !isRetiredModel(m.provider, m.id));
   const modelList = selectable.map((m) => ({
     id: m.id,
     name: m.name,
@@ -58,7 +58,7 @@ async function loadModels(cwd: string): Promise<ModelsData> {
   const initial = selectInitialModelScope(scope, {
     ...(defaultRole ? { defaultModel: defaultRole } : {}),
   });
-  if (initial.model && !isRetiredProvider(initial.model.provider)) {
+  if (initial.model && !isRetiredModel(initial.model.provider, initial.model.id)) {
     defaultModel = { provider: initial.model.provider, modelId: initial.model.id };
   }
 
