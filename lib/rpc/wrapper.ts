@@ -1440,7 +1440,8 @@ export class AgentSessionWrapper {
       }
 
       case "get_tools": {
-        const active = new Set<string>(this.inner.getActiveToolNames());
+        // `glob` can be enabled as a bash command without being a top-level tool.
+        const active = new Set<string>(this.inner.getEnabledToolNames());
         return listTools(this.inner).map((t) => ({
           name: t.name,
           description: t.description,
