@@ -78,6 +78,8 @@ Main이 Claude Opus 5.6이면 15초를 넘긴 `bash` 명령 뒤에 느린 명령
 
 Main이 Claude Opus 5.6이면 `bash`나 `eval` 스크립트로 파일 글을 바꾼 뒤에 `edit`를 쓰라는 안내도 붙입니다. 스크립트는 옛 글까지 다시 써서 응답이 길어지기 때문입니다. 10분에 한 번까지 보내며 CP949를 다루는 스크립트에는 붙이지 않습니다. 끄려면 프로필의 `extensions/script-edit.ts`를 지웁니다.
 
+Main이 `wait`를 불렀는데 남은 백그라운드 작업도, 답을 기다리는 메시지도 없고 준비를 마친 서버만 켜져 있으면 바로 끝내고 다음으로 넘어갑니다. 준비 조건 없이 띄웠거나 출력 알림을 건 서비스는 스스로 끝날 수 있어 5분까지 기다립니다. 끄려면 프로필의 `extensions/service-wait.ts`를 지웁니다.
+
 Main이 Claude Opus 5.6이면 사용자가 보낸 요청마다 뒤에 「시간이 중요하니 줄일 수 있는 시간은 쓰지 말고 맞는 결과를 빨리 내라」는 뜻의 [Anthropic 문장](https://platform.claude.com/docs/en/about-claude/models/optimizing-for-cost-and-intelligence#show-the-model-elapsed-time)을 하나 붙입니다. 코딩 과제 비교에서 응답과 추론이 짧아져 완료가 빨라졌고 숨은 시험 통과 수는 같았습니다. 에이전트가 직접 쓰는 시험 코드는 짧아집니다. 추론 강도를 직접 `xhigh`나 `max`로 고른 세션과 `ultrathink`를 쓴 요청에는 붙이지 않습니다. Auto가 스스로 올린 강도는 여기에 해당하지 않습니다. 모델에게만 보내므로 채팅에는 보이지 않고 실행 X선에서 볼 수 있습니다. 끄려면 프로필의 `extensions/time-matters.ts`를 지웁니다.
 
 `write`로 파일을 쓰면 결과에 실제 줄 번호가 세 줄 간격으로 붙습니다. `edit`는 줄 번호로 고칠 자리를 정하는데, 전에는 `write` 결과에 번호가 없어 모델이 줄을 세다가 다른 줄을 고치곤 했습니다. 600줄이 넘는 파일은 번호 목록이 200줄을 넘지 않게 간격을 넓히고, 저장하면서 내용이 바뀐 파일에는 붙이지 않습니다. 모든 모델과 Maker에 적용됩니다. 끄려면 프로필의 `extensions/write-line-numbers.ts`를 지웁니다.
