@@ -103,6 +103,29 @@ test('a long request is judged by the independent tracks it lists, and a user-se
     errorLines: ['아래 오류를 고쳐줘.\n1. TypeError: Cannot read properties of undefined\n2. UnhandledPromiseRejection in rpc-manager.ts:120\n3. ENOENT: no such file\n4. Error: socket hang up\n' + pad, null],
     errorHandling: ['세 가지를 해줘\n1. Error handling 개선\n2. 백업 예약 추가\n3. 검색 색인 속도 개선\n' + pad, 'parallel'],
     investigationFirst: ['세 가지를 해줘\n1. 로그인 지연 원인 분석\n2. 백업 예약 추가\n3. 검색 색인 속도 개선\n4. 설정 화면 개편\n' + pad, 'parallel'],
+    // Closing steps, boundaries, section titles and "no dependency on a package" are not tracks.
+    closingSteps: ['세션 목록을 고쳐줘\n1. **목록 정렬 수정**: 최근 순으로\n2. **검증 및 게시**: 시험 뒤 올린다\n3. **배포 기록 갱신**: 표를 고친다\n4. **기존 동작 보존**: 저장 형식 그대로\n' + pad, null],
+    sections: ['## 1. 목표\n목록 정렬 수정\n## 2. 작업 요청\n최근 순으로\n## 3. 변경 금지 (범위 밖)\n저장 형식\n## 4. 목록 화면 개편\n' + pad, null],
+    noPackage: ['외부 pip 패키지 의존성 없는 점검 스크립트 하나를 만들어줘.\n' + pad, null],
+    narrated: ['지난 요청은 서로 독립된 3개 영역의 작업이었는데 혼자 처리했다. 안내 문구를 고쳐줘.\n' + pad, null],
+    noDependency: ['설정 화면과 백업은 서로 의존 관계가 없다. 둘 다 구현해줘.\n' + pad, 'parallel'],
+    goalsAndClosing: [goals + '4. 검증 및 게시\n' + pad, 'parallel'],
+    testTool: ['세 가지를 해줘\n1. 테스트 도구 속도 개선\n2. 백업 예약 추가\n3. 배포 화면 개편\n' + pad, 'parallel'],
+    englishClosing: ['Do this:\n1. Fix the login bug\n2. Publish the release\n3. Update the deployment record\n4. Preserve existing behavior\n' + pad, null],
+    englishSections: ['1. Goals\n2. Scope\n3. Acceptance criteria\n4. Fix the login bug\n' + pad, null],
+    noExternalModule: ['외부 모듈 의존성 없는 점검 스크립트 하나를 만들어줘.\n' + pad, null],
+    pastWork: ['지난번에는 서로 독립된 작업을 처리했다. 이번에는 로그인 오류 하나만 고쳐줘.\n' + pad, null],
+    pastThenNow: ['지난번에는 한 작업만 처리했다. 이번 두 기능은 서로 독립이니 함께 구현해줘.\n' + pad, 'parallel'],
+    noDependencyBetween: ['작업 간 의존성이 없다. 설정 화면과 백업을 구현해줘.\n' + pad, 'parallel'],
+    closingWordGoal: ['1. 배포 및 롤백 자동화 구현\n2. 백업 예약 추가\n3. 검색 색인 속도 개선\n' + pad, 'parallel'],
+    keepingGoal: ['1. 로그인 상태 유지\n2. 백업 예약 추가\n3. 요청 및 응답 캐시 구현\n' + pad, 'parallel'],
+    boundaries: ['1. 목록 정렬 수정\n2. 데이터 보존\n3. 하위 호환성 유지\n' + pad, null],
+    packageCount: ['외부 패키지 의존성 없는 세 줄짜리 스크립트 하나를 만들어줘.\n' + pad, null],
+    discussedBefore: ['Implement the two independent features we discussed yesterday.\n' + pad, 'parallel'],
+    discussedBeforeKorean: ['어제 얘기했는데 서로 독립된 두 기능을 구현해줘.\n' + pad, 'parallel'],
+    countedWork: ['의존성 없는 두 작업을 각각 구현해줘.\n' + pad, 'parallel'],
+    packageModules: ['외부 패키지 의존성 없는 두 모듈로 된 도구 하나를 만들어줘.\n' + pad, null],
+    englishPast: ['Yesterday we completed three independent features. Fix the login bug today.\n' + pad, null],
     reading: ['이 문서를 요약해줘\n1. 로그인\n2. 결제\n3. 백업\n' + pad, null],
     solo: [goals + pad + '서브에이전트 쓰지 말고 혼자 처리해줘.', null],
     conditionalBan: [goals + pad + '필요하면 물어보고 서브에이전트는 쓰지 마.', null],
@@ -142,6 +165,27 @@ test('features named after agents still reach the classifier, while instructions
       for (const text of ${JSON.stringify([...seen, ...skipped])}) out.push((await delegationHint(text))?.details.route ?? null);
       console.log(JSON.stringify(out));`;
     expect(JSON.parse(run(dir, script, { ...cleanEnv(), OMP_DELEGATION_MODEL_DIR: cache }))).toEqual([...seen.map(() => 'solo'), ...skipped.map(() => null)]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a one-line request for one task gets no parallel hint even when the classifier says so', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cuelo-router-one-'));
+  try {
+    const cache = join(dir, 'cache');
+    mkdirSync(cache);
+    for (const file of ['model_quantized.onnx', 'tokenizer.json']) writeFileSync(join(cache, file), 'x');
+    copyFileSync(join(lib, 'delegation-router.ts'), join(dir, 'delegation-router.ts'));
+    writeFileSync(join(dir, 'delegation-model.ts'), `
+      process.on('disconnect', () => process.exit(0));
+      process.on('message', () => process.send!('parallel'));
+      process.send!('ready');`);
+    const one = ['일단 최적화해서 올려.', '그리고 저거 데모 개선 좀 해줘라.', 'Optimize it now', 'Fix the typo in src/main.ts', 'Please, fix the login bug.'];
+    const several = ['로그인 화면과 백업 서버를 개편해줘', '서로 독립된 기능을 개발해줘', 'Build the page and the service'];
+    const script = `import {delegationHint} from './delegation-router';
+      const out = [];
+      for (const text of ${JSON.stringify([...one, ...several])}) out.push((await delegationHint(text))?.details.route ?? null);
+      console.log(JSON.stringify(out));`;
+    expect(JSON.parse(run(dir, script, { ...cleanEnv(), OMP_DELEGATION_MODEL_DIR: cache }))).toEqual([...one.map(() => null), ...several.map(() => 'parallel')]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

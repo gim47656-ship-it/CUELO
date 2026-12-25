@@ -48,11 +48,30 @@ const labelled = /^\s{0,3}(?:#{1,6}\s+|[-*]\s+)?(?:\*\*)?(?:(?:트랙|영역|모
 const goalSection = /목표|구현|작업|할\s*일|요구|요청|개선|goals?|tasks?|requirements?|implementation|to-?do/iu;
 const sideSection = /배경|원인|재현|검증|제약|주의|참고|조건|순서|절차|단계|로그|릴리즈|릴리스|배포|background|cause|reproduc|verif|constraint|note|acceptance|procedure|steps|logs?|release|deploy/iu;
 const processItem = /^(?:먼저|그\s*다음|마지막으로|이후)|(?:재현|원인|로그|테스트|시험|검증|확인|커밋|푸시|배포|보고)(?:을|를|만)?\s*(?:하|해|한|찾|파악|분석|실행|통과|돌|$)|^(?:first|then|next|finally|reproduce|find|check|verify|test|run|commit|push|deploy|report)\b/iu;
+// A closing step, a boundary or a section title is numbered like a goal but is no work of its own.
+const joint = String.raw`(?:\s*(?:및|와|과|·|,|/|&|\+)\s*|\s+)`;
+const closing = String.raw`(?:검증|검토|교차\s*검토|재검수|테스트|게시|배포|커밋|푸시|통합|보고|기록|마무리|릴리[스즈]|패키징|결과|확인|갱신|반영|최종|표준|실제|실전|운영|Git)`;
+const sectionName = String.raw`(?:사용자|목표|배경|범위|작업\s*(?:범위|요청)|요청|요구\s*사항|완료\s*기준|기준\s*문서|근거\s*파일|현재\s*상태|산출물|경계|goals?|(?:out of )?scope|background|context|acceptance(?: criteria)?|constraints?|requirements?|current state|results?)`;
+const itemEnd = String.raw`\s*(?:\([^)]*\)\s*)?(?::|$)`;
+const sideItem = new RegExp([
+  `^${closing}(?:${joint}${closing})*${itemEnd}`,
+  `^${sectionName}(?:${joint}${sectionName})*${itemEnd}`,
+  // "Keep the login state" can be a feature; "keep compatibility" bounds the others.
+  String.raw`^[^:]*(?:금지|보존|(?:기존|현재|지속|호환|동작|품질|정확도|구조|계약|강점)[^:]*유지)${itemEnd}`,
+  String.raw`^(?:publish|preserve|keep|do not|don't|never)\b`,
+  String.raw`^update\s+(?:\w+\s+){0,3}(?:records?|changelog|notes?|handoff)\b`,
+].join('|'), 'iu');
+const isSideItem = (item: string) => processItem.test(item) || sideItem.test(item.replace(/\*\*|^\[[^\]]*\]/gu, '').trim());
 // A pasted error line reports a symptom of one request.
 const errorLine = /^(?:[\w.]*(?:Error|Exception|Rejection|Warning)|E[A-Z]{3,})(?:\s*:|\s+(?:in|at)\s+\S+:\d+)/u;
-const independent = /서로\s*(?:독립|무관)|(?:독립적인|독립된|별개의|무관한)\s*(?:[^\s.]+\s+){0,2}(?:작업|기능|모듈|트랙|영역|조각|과제|프로젝트)|의존\s*(?:관계|성)?[가이은는]?\s*없|\bindependent\s+(?:\w+\s+){0,2}(?:tracks?|features?|modules?|tasks?|areas?|workstreams?|projects?)\b|\bunrelated\s+(?:\w+\s+)?(?:tasks?|features?|modules?|areas?)\b/iu;
+const independent = /서로\s*(?:독립|무관)|(?:독립적인|독립된|별개의|무관한)\s*(?:[^\s.]+\s+){0,2}(?:작업|기능|모듈|트랙|영역|조각|과제|프로젝트)|(?:서로|상호|(?:작업|기능|모듈|트랙|영역|조각|항목)들?\s*(?:간|사이))(?:에는?|의)?\s*의존\s*(?:관계|성)?[가이은는]?\s*없|(?<!(?:외부|패키지|라이브러리|모듈|플러그인|에이전트)\s*)의존\s*(?:관계|성)?[가이은는]?\s*없는\s*(?:여러|두|세|\d+)\s*(?:개의?\s*)?(?:작업|기능|모듈|트랙|영역|항목)|\bindependent\s+(?:\w+\s+){0,2}(?:tracks?|features?|modules?|tasks?|areas?|workstreams?|projects?)\b|\bunrelated\s+(?:\w+\s+)?(?:tasks?|features?|modules?|areas?)\b/iu;
+// A sentence that places the work in the past tells what happened, not what to do. "The two we discussed yesterday" does not.
+const narrated = /(?:이었|였|지난|이전|앞서|예전|아까|어제|방금).*[었았였했됐갔왔졌겼났렸쳤봤](?:습니)?다[.!]?\s*$|^\s*(?:last time|previously|earlier|yesterday)\b|\b(?:was|were)\b.*\bindependent\b/iu;
 const serial = /순서대로|순차(?:적으로)?|차례대로|한\s*번에\s*하나씩|서로\s*(?:의존|얽힌)|\b(?:in order|one at a time|sequentially|step by step)\b/iu;
 const readingOnly = /(?:요약|번역|설명|교정)\s*(?:해|좀|부탁)|\b(?:summari[sz]e|translate|explain|proofread)\b/iu;
+// The classifier also calls a one-line "optimize it and ship" parallel. Two tracks need a joining word, a list or a count.
+const joined = /[,;·\n]|[가-힣](?:와|과|랑|하고|고|며)\s|그리고|및|각각|각자|따로|나눠|독립|별개|병렬|여러|두\s|세\s|\d\s*(?:개|가지|군데)|\b(?:and|both|each|separate(?:ly)?|independent|parallel|two|three|several)\b/iu;
+const namesOneTask = (text: string) => !joined.test(text.trim().replace(/^(?:그리고|그럼|또|please)[,\s]+/iu, ''));
 
 const instructions = (text: string) => text.replace(material, ' ').split(/\n|(?<=[.!?])\s+/u);
 
@@ -75,7 +94,7 @@ function listsParallelTracks(text: string) {
       ordered = false;
     }
     if (side) continue;
-    if (independent.test(line) && !conditional.test(line)) declared = true;
+    if (line.split(/(?<=[.!?])\s+/u).some(part => independent.test(part) && !conditional.test(part) && !narrated.test(part))) declared = true;
     const label = labelled.exec(line)?.[0];
     if (label) { labels.add(label.replace(/[^\p{L}\d]/gu, '').toLowerCase()); continue; }
     const item = numbered.exec(title ?? line)?.[1];
@@ -85,7 +104,7 @@ function listsParallelTracks(text: string) {
   }
   // A list that both opens and closes on a process step ("reproduce ... run the tests") is one procedure.
   const procedure = items.length > 1 && processItem.test(items[0]!) && processItem.test(items.at(-1)!);
-  return declared || labels.size >= 2 || (!procedure && items.filter(item => !processItem.test(item)).length >= 3);
+  return declared || labels.size >= 2 || (!procedure && items.filter(item => !isSideItem(item)).length >= 3);
 }
 
 let child: ChildProcess | undefined;
@@ -169,6 +188,7 @@ export async function delegationHint(text: string) {
       }
     });
   }
+  if (route === 'parallel' && namesOneTask(text)) route = undefined;
   if (!route && listsParallelTracks(text)) route = 'parallel';
   if (!route) return undefined;
   return {
