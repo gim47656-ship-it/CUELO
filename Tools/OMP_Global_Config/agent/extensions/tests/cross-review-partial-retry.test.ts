@@ -698,6 +698,7 @@ test.each(["probe", "delta"] as const)("a needs-run finding becomes blocking onl
     ? { probeResults: [{ findingId: id, command: "test a.ts", exitCode: 1, output: "Runtime failure" }] }
     : { resolutions });
   expect(checked.verdicts).toMatchObject([{ id, verdict: "confirmed" }]);
+  expect(checked.action).toBe("FIX");
   if (method === "delta") expect(f.calls.at(-1)?.prompt).toContain(resolutions[0]!.evidence);
   expect(await f.resolve(checked.reviewId)).toMatchObject({ pass: false, open: [id] });
 });
@@ -2447,7 +2448,7 @@ test.each([
   expect(f.openaiPrompt()).toContain('path="caller.ts"');
 });
 
-test("findings of two rounds on one file: the fixes-only round also shows the change since the previous round", async () => {
+test.each(["withdrawn", "confirmed"] as const)("the fixes-only round shows both baselines and holds only outstanding later defects (%s)", async (verdict) => {
   const f = fixture();
   const body = (head: number, far: number) => `export const head = ${head};\n${"// keep\n".repeat(40)}export const far = ${far};\n`;
   f.put("seat.ts", body(0, 0));
@@ -2464,14 +2465,22 @@ test("findings of two rounds on one file: the fixes-only round also shows the ch
   f.put("seat.ts", body(2, 0));
   await Bun.sleep(5);
   const resolutions = ids.map((id) => ({ id, status: "fixed", evidence: `Corrected ${id}; ran ${check}` }));
-  f.data.answer = fromOpenai(judged(Object.fromEntries(ids.map((id) => [id, "withdrawn"]))));
+  f.data.answer = fromOpenai(judged({ [ids[0]!]: "withdrawn", [ids[1]!]: verdict }));
   const verified = await f.retry(second.reviewId, { verifyFixes: true, resolutions, sessionRuns: [f.passingRun()] });
   const prompt = f.calls.findLast(({ lane }) => lane === "openai")!.prompt;
   const [sinceFirst, sincePrevious] = prompt.slice(prompt.indexOf('<delta path="seat.ts" since-round="1"')).split("# The same file again: only the change since the previous round");
   expect(sinceFirst).toContain("+export const head = 2;");
   expect(sinceFirst).not.toContain("export const far = 1;");
   expect(sincePrevious).toContain("-export const far = 1;\n+export const far = 0;");
-  expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ action: "PASS", pass: true, open: [] });
+  if (verdict === "confirmed") {
+    expect(verified).toMatchObject({ action: "FIX", roundCap: { heldFindings: [ids[1]] } });
+    expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ action: "HOLD", pass: false, open: [ids[1]] });
+  } else {
+    expect(verified).toMatchObject({ action: "RESOLVE", roundCap: { heldFindings: [] } });
+    expect(verified.nextStep).not.toContain("mainAcceptance:true");
+    expect(await f.resolve(verified.reviewId)).toMatchObject({ pass: false, open: ids });
+    expect(await f.resolve(verified.reviewId, resolutions)).toMatchObject({ action: "PASS", pass: true, open: [] });
+  }
 });
 
 test("a split fixes-only round sends a submission to the batch that shows the test its evidence cites", async () => {

@@ -3100,7 +3100,7 @@ export interface ReviewResult {
   advisoryFindings?: string[];
   /** reviewer가 변경 밖의 기존 결함으로 밝힌 이번 라운드 지적(2026-12-05). 막지 않고 사용자에게 따로 보고한다. */
   preExistingFindings?: string[];
-  /** Blocking findings introduced after the first round. The cap is not a resolution. */
+  /** Later-round blockers still awaiting action. Withdrawals still need evidence at resolve. */
   roundCap?: { heldFindings: string[] };
   /** First high-risk round only: the one structural pre-check it relied on, covering all its code files; failed means no structural opinion was given. */
   precheck?: CrossReviewRecord["precheck"];
@@ -4323,6 +4323,9 @@ export function workUnitReviews(records: readonly CrossReviewLedgerRecord[], rev
   }
   // Path key -> chain root -> time of its latest code row on that path.
   const pending = new Map<string, Map<string, number>>();
+  // A pass can close the same relative path in sibling worktrees. Index only those
+  // keys, keeping pending in first-seen order for the traversal of linked chains.
+  const keysByPath = new Map<string, string[]>();
   const dropIdle = (group: Map<string, number>, at: number) => { for (const [id, last] of group) if (at - last > IDLE_UNIT_MS) group.delete(id); };
   for (const row of records) {
     if ((row.type === "cross-review-resolve" && row.pass) || row.type === "cross-review-waiver") {
@@ -4331,7 +4334,8 @@ export function workUnitReviews(records: readonly CrossReviewLedgerRecord[], rev
       const owner = row.type === "cross-review-waiver" ? row as typeof row & { repo?: string } : byId.get(row.reviewId) as CheckedRecord | undefined;
       if (!owner) continue;
       for (const { path } of row.files) {
-        for (const [key, group] of pending) if (key.endsWith(`\0${pathKey(path)}`)) {
+        for (const key of keysByPath.get(pathKey(path)) ?? []) {
+          const group = pending.get(key)!;
           for (const id of group.keys()) {
             const repo = (byId.get(id) as CheckedRecord)?.repo;
             if (repo && owner.repo ? repo === owner.repo : key === unitPath(owner.root, path)) group.delete(id);
@@ -4345,7 +4349,12 @@ export function workUnitReviews(records: readonly CrossReviewLedgerRecord[], rev
       for (const { path } of row.files) if (isCodeFile(path)) {
         const key = unitPath(row.root, path);
         let current = pending.get(key);
-        if (!current) pending.set(key, current = new Map());
+        if (!current) {
+          pending.set(key, current = new Map());
+          const name = pathKey(path);
+          const keys = keysByPath.get(name);
+          if (keys) keys.push(key); else keysByPath.set(name, [key]);
+        }
         dropIdle(current, at);
         current.set(parent, at);
       }
@@ -4826,7 +4835,7 @@ function describeNext(state: NextState): string {
     parts.push("Fix each blocking finding on its identified path and run a declared check on the correction, or substantiate a refutation with a reviewer withdrawal. Limit does not close a blocker.");
     if (state.recipeFindings > 0) parts.push("Submit the recipe result for independent review before refuting a blocking finding; text alone is not a refutation.");
   } else {
-    parts.push("Close any remaining round-1 findings with evidence.");
+    parts.push("Submit evidence for earlier findings, including withdrawals.");
   }
   if (state.runFindings.length > 0 && state.canProbe) {
     parts.push(`${state.runFindings.length} finding(s) need a run to settle: ${state.runFindings.join(", ")}. Run each recipe and submit the verdict-only probe before editing those findings' files (every reviewed file, for a finding that names none) or any bound input. Use previousReviewId with probeResults:[{findingId, command, exitCode, output}] for these ids only; advisory findings take no probe (one round; excerpts up to ${MAX_PROBE_OUTPUT_BYTES} bytes each and ${MAX_PROBE_TOTAL_BYTES} total). If you already edited them, keep the command and output as resolution evidence instead.`);
@@ -6485,11 +6494,6 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   markDuplicates(findings, inheritChains.length ? carriedFindings : chainFindings, allPaths, root);
   const blocks = blockerOf(allPaths, root);
   const blocking = findings.filter(blocks);
-  const chainBlocking = chainFindings.filter(blocks);
-  const roundCap = round > 1 ? { heldFindings: [
-    ...chainBlocking.filter(({ id }) => findingRound(id) > 1).map(({ id }) => id),
-    ...blocking.map(({ id }) => id),
-  ] } : undefined;
   // 결과를 받은 finding마다 판단을 모은다. finding을 낸 reviewer가 판단을 안 냈거나 모양이 틀리면 unresolved로 채운다(답 전체를 버리지 않는다).
   const verdicts: CrossReviewVerdict[] = [];
   if (probeRound) {
@@ -6596,22 +6600,33 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
   const advisoryFindings = record.findings.filter((finding) => !blocks(finding)).map(({ id }) => id);
   const preExistingFindings = findings.filter((finding) => finding.outsideChange === "pre-existing").map(({ id }) => id);
   const slot = passable ? nextReview([...records, record], [...chain, record]) : undefined;
-  // An earlier blocking finding the owner withdrew in this code round, or earlier on the current content, needs no further fix.
-  const withdrawnNow = new Set(probeRound ? [] : verdicts.filter(({ id, verdict }) => verdict === "withdrawn" && !verdicts.some((other) => other.id === id && other.verdict !== "withdrawn")).map(({ id }) => id));
-  const blockingLeft = blocking.length > 0 || chainBlocking.some(({ id }) => !standing.has(id) && !withdrawnNow.has(id));
+  // Use the owner's current verdict for both the next action and the list of held findings.
+  const confirmed = new Set(chain.flatMap((row) => (row.verdicts ?? []).filter((verdict) => ownerConfirmed(row, verdict)).map(({ id }) => id)));
+  for (const verdict of verdicts) if (verdict.verdict === "confirmed" && ownerConfirmed(record, verdict)) {
+    confirmed.add(verdict.id);
+    standing.delete(verdict.id);
+  }
+  const withdrawnNow = new Set(!passable || probeRound ? [] : verdicts.filter(({ id, verdict }) => verdict === "withdrawn" && !verdicts.some((other) => other.id === id && other.verdict !== "withdrawn")).map(({ id }) => id));
+  const chainBlocking = chainFindings.filter(blockerOf(allPaths, root, confirmed));
+  const remaining = chainBlocking.filter(({ id }) => !standing.has(id) && !withdrawnNow.has(id));
+  const roundCap = round > 1 ? { heldFindings: [
+    ...remaining.filter(({ id }) => findingRound(id) > 1).map(({ id }) => id),
+    ...blocking.map(({ id }) => id),
+  ] } : undefined;
+  const blockingLeft = blocking.length > 0 || remaining.length > 0;
   // A failed attempt that may not be retried (same failure, second retry, spent budget) ends in HOLD instead of RETRY.
   const stop = passable ? undefined : retryHold([...records, record], record);
   // 2026-12-06 user decision: an unresolved (insufficient evidence) fixes-only verdict does not block; a confirmed one does,
   // and so does an earlier owner confirmation, which only a withdrawal or a later review closes.
-  const earlierConfirmed = new Set(chain.flatMap((row) => (row.verdicts ?? []).filter((verdict) => ownerConfirmed(row, verdict)).map(({ id }) => id)));
-  const unverifiedOnly = verifyFixes && blocking.length === 0 && chainBlocking.every(({ id }) => {
-    if (standing.has(id) || withdrawnNow.has(id)) return true;
+  const rerunNeeded = verifyFixes && blocking.length === 0 && remaining.length > 0 && remaining.every(({ id }) => {
     const given = verdicts.filter((verdict) => verdict.id === id);
-    return !earlierConfirmed.has(id) && submittedFixes.some((fix) => fix.id === id && fix.status === "fixed")
+    return !confirmed.has(id) && submittedFixes.some((fix) => fix.id === id && fix.status === "fixed")
       && given.length > 0 && given.every(({ verdict }) => verdict !== "confirmed");
   });
-  const rerunNeeded = blockingLeft && unverifiedOnly;
-  const action: CrossReviewAction = !passable ? (stop ? "HOLD" : "RETRY") : blockingLeft && !unverifiedOnly ? "FIX" : "RESOLVE";
+  const action: CrossReviewAction = !passable ? (stop ? "HOLD" : "RETRY") : blockingLeft && !rerunNeeded ? "FIX" : "RESOLVE";
+  // A cap stops another review, not an ordinary resolve. Don't suggest taking over a verified fix.
+  const deltaBlocked = slot?.capped && action === "RESOLVE"
+    ? `This work unit used all ${MAX_WORK_UNIT_REVIEWS} code reviews. The cap is not a pass.` : slot?.reason;
   const duplicates = record.findings.filter((finding) => finding.duplicateOf).map(({ id, duplicateOf }) => `${id}=${duplicateOf}`);
   return {
     action,
@@ -6644,11 +6659,11 @@ async function reviewRound(input: ReviewInput, deps: ReviewDeps, signal: AbortSi
       ...(action === "RESOLVE" && checks.length && !acceptanceRuns.length && !rerunNeeded
         ? [`Before resolve, run one declared Bash check exactly as given and wait for exit 0. For example:\n    ${checks[0]}\n`] : []),
       withInputWarning(stop ?? describeNext({
-      canProbe: canProbe && !slot?.hold, deltaBlocked: slot?.next === "delta" ? undefined : slot?.reason, maker: input.maker === true,
+      canProbe: canProbe && !slot?.hold, deltaBlocked, maker: input.maker === true,
       limitFailures,
       passable, findings: blocking.length, runFindings: findings.filter((finding) => needsRun(finding) && potentialBlockerOf(allPaths, root)(finding)).map((finding) => finding.id), recipeFindings: round === 1 ? blocking.filter((finding) => finding.probe).length : 0, probeRound, verdicts,
       uncoveredFailures,
-      heldFindings: roundCap?.heldFindings ?? [],
+      heldFindings: rerunNeeded ? [] : roundCap?.heldFindings ?? [],
       chainFindings: chainBlocking.length,
     }), skippedInputs), ...(slot?.next === "verify" && blockingLeft
       ? ["For one final fixes-only verification, pass verifyFixes:true, previousReviewId and proposed resolutions after the declared check passes."] : []), ...(!stop ? retryTimes : []),
