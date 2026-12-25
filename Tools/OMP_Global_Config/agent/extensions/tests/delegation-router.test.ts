@@ -81,6 +81,65 @@ test('busy, abstaining, over-long and timed-out classification inject nothing in
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+// No model is installed here, so only the request's own structure can produce a hint.
+test('a long request is judged by the independent tracks it lists, and a user-set division is left alone', () => {
+  const pad = '각 항목은 기존 동작과 저장 형식을 유지하고 관련 시험을 추가한 뒤 실제 화면에서 확인한다.\n'.repeat(6);
+  const goals = '세 가지를 구현해줘\n## 구현 목표\n1. 로그인 화면 개편\n2. 백업 서버에 예약 기능 추가\n3. 문서 검색 색인 속도 개선\n';
+  const principle = '독립적인 병렬 작업이나 별도 검증이 유리하면 추가 에이전트를 적극 활용한다. 작업 분할은 자율적으로 판단한다.\n';
+  const cases: Record<string, [string, string | null]> = {
+    goals: [goals + pad, 'parallel'],
+    veryLong: [principle + goals + pad.repeat(8), 'parallel'],
+    labelled: ['트랙 A: 로그인 화면 개편\n트랙 B: 서버 백업\n' + pad, 'parallel'],
+    declared: ['설정 화면 개편과 서버 백업은 서로 독립된 작업이다. 둘 다 구현해줘.\n' + pad, 'parallel'],
+    english: ['Please do these:\n1. Add CSV export\n2. Rebuild the settings page\n3. Speed up the search index\n' + 'Keep existing behavior and add tests. '.repeat(8), 'parallel'],
+    quoted: ['`서브에이전트 쓰지 마` 문구도 바꾼다.\n' + goals + pad, 'parallel'],
+    described: ['지난번에는 Main이 서브에이전트 0명으로 혼자 처리하다 압축을 겪었고 에이전트 3명이 표시됐다.\n' + goals + pad, 'parallel'],
+    short: ['1. 오타 수정\n2. 버튼 색\n3. 버전', null],
+    principleOnly: [principle + '로그인 버그 하나를 고쳐줘.\n' + pad, null],
+    reproduction: ['버그를 고쳐줘\n## 재현 절차\n1. 앱을 연다\n2. 버튼을 누른다\n3. 화면이 하얘진다\n' + pad, null],
+    ordered: ['다음을 순서대로 해줘\n1. 스키마 변경\n2. 서버 수정\n3. 화면 연결\n' + pad, null],
+    reading: ['이 문서를 요약해줘\n1. 로그인\n2. 결제\n3. 백업\n' + pad, null],
+    solo: [goals + pad + '서브에이전트 쓰지 말고 혼자 처리해줘.', null],
+    conditionalBan: [goals + pad + '필요하면 물어보고 서브에이전트는 쓰지 마.', null],
+    count: [goals + pad + '메이커 2명한테 나눠서 맡겨줘.', null],
+    countFirst: [goals + pad + '3명의 에이전트로 진행해줘.', null],
+    englishBan: [goals + pad + "Don't use subagents.", null],
+    englishAgentBan: [goals + pad.repeat(8) + 'Do not use agents.', null],
+    englishAvoid: [goals + pad + 'Avoid agents.', null],
+    englishCount: [goals + pad + 'Use three agents.', null],
+    englishFeature: [goals + pad + 'Never show agents without a title in the list.', 'parallel'],
+    englishFeatureName: [goals + pad + 'Rename the No Agents Available banner.', 'parallel'],
+    englishWithout: [goals + pad + 'Finish this without agents.', null],
+  };
+  const script = `import {delegationHint} from './delegation-router';
+    const out = {};
+    for (const [name, [text]] of Object.entries(${JSON.stringify(cases)})) out[name] = (await delegationHint(text))?.details.route ?? null;
+    console.log(JSON.stringify(out));`;
+  const out = JSON.parse(run(lib, script, { ...cleanEnv(), OMP_DELEGATION_MODEL_DIR: join(tmpdir(), 'cuelo-no-model') }));
+  expect(out).toEqual(Object.fromEntries(Object.entries(cases).map(([name, [, route]]) => [name, route])));
+});
+
+test('features named after agents still reach the classifier, while instructions and "go on" do not', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'cuelo-router-words-'));
+  try {
+    const cache = join(dir, 'cache');
+    mkdirSync(cache);
+    for (const file of ['model_quantized.onnx', 'tokenizer.json']) writeFileSync(join(cache, file), 'x');
+    copyFileSync(join(lib, 'delegation-router.ts'), join(dir, 'delegation-router.ts'));
+    writeFileSync(join(dir, 'delegation-model.ts'), `
+      process.on('disconnect', () => process.exit(0));
+      process.on('message', () => process.send!('solo'));
+      process.send!('ready');`);
+    const seen = ['서브에이전트 카드 제목이 안 보이는 버그 고쳐줘', '병렬 처리 버그를 고쳐줘', '위임 라우터 문구를 바꿔줘', 'Fix the solo mode button'];
+    const skipped = ['혼자 처리해줘', '서브에이전트 없이 해줘', '병렬로 진행해줘', '메이커한테 맡겨줘', 'Do this alone', 'Use two makers for this', '계속해줘', '응 그렇게 해'];
+    const script = `import {delegationHint} from './delegation-router';
+      const out = [];
+      for (const text of ${JSON.stringify([...seen, ...skipped])}) out.push((await delegationHint(text))?.details.route ?? null);
+      console.log(JSON.stringify(out));`;
+    expect(JSON.parse(run(dir, script, { ...cleanEnv(), OMP_DELEGATION_MODEL_DIR: cache }))).toEqual([...seen.map(() => 'solo'), ...skipped.map(() => null)]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a cold turn abstains after 1.2s without killing warmup, and a later turn reuses the worker', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cuelo-router-cold-'));
   try {
@@ -199,4 +258,21 @@ test.skipIf(!existsSync(join(realModel, 'model_quantized.onnx')))('the real clas
   expect(out.warm).not.toBeNull();
   expect(out.chars).toBeLessThan(2048);
   expect(out.long).toBeNull();
+}, 25000);
+
+test.skipIf(!existsSync(join(realModel, 'model_quantized.onnx')))('the real classifier keeps clear requests and abstains on unclear ones', () => {
+  const expected = {
+    'README 오타 고쳐줘': 'solo',
+    '작은 버그 하나 고치고 테스트해줘': 'solo',
+    '설정 화면, 백업 서버, 문서 검색을 서로 독립적으로 개발해줘': 'parallel',
+    '세션 저장 구조를 전면 재설계해줘': null,
+    '결제 모듈과 알림 모듈을 각각 새로 만들어줘': null,
+    'Rename this function': null,
+  };
+  const script = `import {delegationHint} from './delegation-router';
+    for (let i = 0; i < 40 && !(await delegationHint('작은 버그 하나 고치고 테스트해줘')); i++) await Bun.sleep(250);
+    const out = {};
+    for (const text of ${JSON.stringify(Object.keys(expected))}) out[text] = (await delegationHint(text))?.details.route ?? null;
+    console.log(JSON.stringify(out));`;
+  expect(JSON.parse(run(lib, script, { ...cleanEnv(), OMP_DELEGATION_MODEL_DIR: realModel }, 20000))).toEqual(expected);
 }, 25000);

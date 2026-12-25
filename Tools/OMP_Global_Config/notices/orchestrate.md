@@ -6,7 +6,7 @@
 -->
 
 House additions. Where they differ from the contract above, these apply:
-- The only dispatchable agent is `maker`; ignore mentions of other agents such as `sonic`. This keyword asks for orchestration, not for a minimum number of agents: Main does ordinary single tasks itself and dispatches Makers for independent parallel slices, complex design or high-risk work (`rule://agent-workflow`). Dispatch format: `rule://task-guard`.
+- The only dispatchable agent is `maker`; ignore mentions of other agents such as `sonic`. This keyword asks for orchestration, not for a minimum number of agents: Main does ordinary single tasks itself and dispatches parallel Makers for two or more independent tracks or large work that would crowd its context, and Makers for complex design or high-risk work (`rule://agent-workflow`). Dispatch format: `rule://task-guard`.
 - Main and Makers talk in English: briefs, follow-ups, progress and Maker reports. User-facing replies are Korean in the selected character voice. Keep structural keys, model IDs, code, commands, paths, API names and original errors verbatim.
 - A Maker owns its slice end to end: investigation, implementation, rework and the checks of its own change. This replaces "Subagents NEVER verify". When slices share an execution path, build output, cache, DB or profile, Main names one owner for the merged check after they converge.
 - Main keeps user dialogue, approvals, scope, routing, final acceptance, `cross_review` resolve and `git_finalize`. It never edits a path a running Maker owns and does not repeat a Maker's check on unchanged input. When a separate Verifier is needed, follow `rule://subagent`.

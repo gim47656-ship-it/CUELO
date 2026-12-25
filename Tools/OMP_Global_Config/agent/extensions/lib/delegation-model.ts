@@ -128,14 +128,14 @@ async function load(dir: string) {
     }
     groups.push({ route, vectors });
   }
-  // Over-long input is not classified from a truncated prefix: abstain and keep the original Auto decision.
+  // Over-long input is not classified from a truncated prefix, and an unclear winner is not a solo request: both abstain.
   return async (text: string) => {
     const query = await embed(text);
     if (!query) return 'abstain';
     const scores = groups.map(({ route, vectors }) => ({ route, score: Math.max(...vectors.map(v => v.reduce((s, x, i) => s + x * query[i], 0))) }));
     scores.sort((a, b) => b.score - a.score);
     const [best, next] = scores;
-    return best.score >= 0.60 && best.score - next.score >= 0.08 ? best.route : 'solo';
+    return best.score >= 0.60 && best.score - next.score >= 0.08 ? best.route : 'abstain';
   };
 }
 

@@ -6,7 +6,7 @@
     "meaning": "two-role-types-never-a-mandatory-two-agent-dispatch",
     "autoThinkingCeilingConfigPath": "providers.autoThinkingMaxEffort",
     "main": {
-      "kind": "coordinator-does-ordinary-single-tasks-directly-whatever-their-size-per-agent-workflow-direct-criterion-and-dispatches-makers-only-for-independent-parallel-slices-complex-design-or-HIGH_RISK-yes",
+      "kind": "coordinator-does-ordinary-single-tasks-directly-per-agent-workflow-direct-criterion-and-dispatches-makers-in-parallel-for-two-or-more-independent-tracks-or-large-work-that-would-crowd-main-context-and-for-complex-design-or-HIGH_RISK-yes",
       "modelConfigPath": "modelRoles.default",
       "thinkingConfigPath": "defaultThinkingLevel",
       "thinkingMode": "auto",
@@ -90,7 +90,7 @@
     "ownershipScope": "ordinary-single-tasks-are-done-by-main-directly-investigate-implement-validate-and-finalize-only-delegated-slices-follow-the-maker-contract-see-routineExecution-and-rule-agent-workflow-direct-criterion-a-path-or-check-main-takes-over-from-a-live-maker-follows-implementationOwnership.reworkRouting.mainTakeover",
     "dispatchBehavior": "main-orchestrates-briefs-approves-adjudicates-resolves-finalizes-and-reports-see-routineExecution-and-rule-agent-workflow-direct-criterion-see-implementationOwnership.noOverlap",
     "directImplementation": "see-routineExecution-and-rule-agent-workflow-direct-criterion-see-implementationOwnership.mainDirectImplementation-and-noOverlap",
-    "routineExecution": "ordinary-single-tasks-are-done-by-main-directly-whatever-their-size-only-independent-parallel-slices-complex-design-or-high-risk-work-goes-to-makers-main-judges-the-reported-evidence-without-rereading-the-work",
+    "routineExecution": "ordinary-single-tasks-are-done-by-main-directly-two-or-more-independent-tracks-or-large-work-that-would-crowd-main-context-go-to-parallel-makers-complex-design-or-high-risk-work-goes-to-makers-main-judges-the-reported-evidence-without-rereading-the-work",
     "delegatedImplementation": "never-duplicate",
     "concurrencyScope": "subagent-slots-exclude-main-lane",
     "resultDelivery": "auto-delivered-no-polling",
@@ -559,11 +559,11 @@
       }
     },
     "swarmDefault": {
-      "decision": "2026-12-04-user-decision-ordinary-single-tasks-are-done-by-main-directly-whatever-their-size-makers-only-for-independent-parallel-slices-complex-design-or-high-risk-work-explicit-thin-main-strict-keeps-the-swarm-behavior-every-implementation-to-makers",
+      "decision": "2026-12-25-user-decision-actively-dispatch-parallel-makers-for-two-or-more-independent-tracks-or-large-work-that-would-crowd-main-context-ordinary-single-tasks-stay-with-main-since-2026-12-04-complex-design-or-high-risk-work-goes-to-makers-explicit-thin-main-strict-keeps-the-swarm-behavior-every-implementation-to-makers",
       "source": "agent/extensions/thin-main.ts-default-level-small-when-no-session-entry-and-no-env-OMP_THIN_MAIN-0-or-off-forces-off-strict-blocks-all",
       "mainMay": ["user-dialogue", "split-and-brief", "approve-pre-edit-checkpoints", "accept", "cross_review-resolve", "git_finalize", "git_integrate", "deploy-and-update-commands-that-write-no-repo-file", "routing_verdict", "report", "read-only-lookup"],
       "mainNever": "write-nothing-beyond-what-the-direct-criterion-allows-see-routineExecution-and-rule-agent-workflow-direct-criterion",
-      "parallelism": "prefer-one-maker-with-ordered-steps-parallel-only-for-genuinely-independent-slices-cost-evidence-multi-agent-about-15x-tokens-and-cuelo-measured-5.9x-see-doc/history/2026/12/01-main-orchestrator-survey",
+      "parallelism": "one-tasks-batch-with-one-maker-per-ready-independent-track-to-save-wall-time-and-main-context-one-maker-with-ordered-steps-for-a-coupled-flow-never-split-small-or-coupled-work-cuelo-measured-5.9x-tokens-see-doc/history/2026/12/01-main-orchestrator-survey",
       "tiers": {
         "explorer": "LIGHT_SONNET",
         "light": "LIGHT_SONNET",

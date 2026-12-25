@@ -79,15 +79,15 @@ function dispatchContract(task: string, lock: DispatchContractLock | undefined, 
 const GUARD_TEMPLATE =
   `복사한 뒤 <...>를 실제 판단값으로 채우세요(경로는 자동으로 정하지 않습니다):\nTASK_GUARD:\nOWNED_PATHS: <cwd 상대경로, 콤마 구분>\n\nWORK_CLASS는 생략 시 lock 또는 feature, PRIMARY_DELIVERABLE은 생략 시 lock 또는 TASK_TITLE과 task name입니다. TASK_TITLE과 TODO_TASKS는 guard 뒤에 둡니다. 정본 rule://task-guard.`;
 
-/** 계약을 완성하지 못한 이유를 필드 단위로 짚는다. 브리프 본문은 싣지 않는다. */
+/** 계약을 완성하지 못한 이유를 필드 단위로 짚는다. 브리프 본문은 싣지 않고, 채워 쓸 틀은 호출부가 한 번만 붙인다. */
 export function contractGapReason(task: string, lock: DispatchContractLock | undefined, name: string): string {
   const label = name.trim() ? `'${name.trim().slice(0, 60)}'` : "(이름 없음)";
   const field = guardFields(task);
-  if (!field) return `task ${label}: \`TASK_GUARD:\` 블록이 없습니다. ${GUARD_TEMPLATE}`;
+  if (!field) return `task ${label}: \`TASK_GUARD:\` 블록이 없습니다.`;
   const missing: string[] = [];
   const explicitWorkClass = field("WORK_CLASS").toLowerCase();
   if (explicitWorkClass && !normalizeWorkClass(explicitWorkClass)) {
-    return `task ${label}: WORK_CLASS는 ${WORK_CLASSES.join("|")} 중 하나여야 합니다(받은 값 '${explicitWorkClass.slice(0, 40)}'). ${GUARD_TEMPLATE}`;
+    return `task ${label}: WORK_CLASS는 ${WORK_CLASSES.join("|")} 중 하나여야 합니다(받은 값 '${explicitWorkClass.slice(0, 40)}').`;
   }
   if (parseOwnedPaths(field("OWNED_PATHS")).length === 0) missing.push("OWNED_PATHS(모든 child 필수)");
   if (!field("PRIMARY_DELIVERABLE") && !lock?.primaryDeliverable && !defaultPrimaryDeliverable(task, name)) {
@@ -96,7 +96,7 @@ export function contractGapReason(task: string, lock: DispatchContractLock | und
   const detail = missing.length > 0
     ? `빠진 필드: ${missing.join(", ")}.`
     : "필드가 블록 안에서 읽히지 않습니다(`TASK_GUARD:` 뒤 빈 줄이나 guard 필드 사이에 끼어든 줄이 있는지 확인).";
-  return `task ${label}: ${detail} ${GUARD_TEMPLATE}`;
+  return `task ${label}: ${detail}`;
 }
 
 /**
@@ -254,6 +254,8 @@ export function registerMakerRouting(deps: RoutingDeps) {
     const drafts: [number, DispatchDraft][] = [];
     const ready: { itemIndex: number; item: Record<string, unknown>; contract: DispatchContract }[] = [];
     const dropped: string[] = [];
+    const gaps: string[] = [];
+    let needsTemplate = false;
     for (const [itemIndex, item] of tasks.entries()) {
       const requested = typeof item.model === "string" ? item.model : "";
       if (isRetired(requested)) return { block: true, reason: "SWE-2 사용은 중단되었습니다. 다른 모델로 몰래 대체하지 않습니다." };
@@ -262,12 +264,18 @@ export function registerMakerRouting(deps: RoutingDeps) {
       if (isPhoneOperatorCall(item, input)) continue;
       // core schema는 solutionSpace를 필수 string으로 두지만 task 도구가 lenientArgValidation이라 누락·다른 타입도 원 인자 그대로
       // 실행에 넘어오고, 공백은 schema를 통과한다. child auto 분류기는 trim 뒤 빈 값이면 brief 전문으로 강도를 고른다.
-      if (typeof item.solutionSpace !== "string" || !item.solutionSpace.trim()) {
-        return { block: true, reason: `'${clipped(String(item.name ?? ""), 40)}'의 solutionSpace가 ${typeof item.solutionSpace === "string" ? "공백뿐" : "없거나 문자열이 아님"}입니다. child auto 강도는 이 설명으로 고르므로 해법이 정해졌는지, 열린 원인·설계가 무엇인지 한 줄로 적어 다시 발주하세요.` };
-      }
+      const spaceGap = typeof item.solutionSpace === "string" && item.solutionSpace.trim() ? ""
+        : `solutionSpace가 ${typeof item.solutionSpace === "string" ? "공백뿐" : "없거나 문자열이 아님"}입니다. child auto 강도는 이 설명으로 고르므로 해법이 정해졌는지, 열린 원인·설계가 무엇인지 한 줄로 적으세요.`;
       const contract = contracts[itemIndex];
-      if (!contract) return { block: true, reason: `task는 TaskGuard lock으로 완성 가능한 WORK_CLASS·PRIMARY_DELIVERABLE 및 명시 OWNED_PATHS가 필요합니다. ${contractGapReason(task, locksBefore[itemIndex], String(item.name ?? ""))}` };
-      ready.push({ itemIndex, item, contract });
+      if (!contract) {
+        gaps.push(`${contractGapReason(task, locksBefore[itemIndex], String(item.name ?? ""))} ${spaceGap}`.trimEnd());
+        needsTemplate = true;
+      } else if (spaceGap) gaps.push(`task '${clipped(String(item.name ?? ""), 40)}': ${spaceGap}`);
+      else ready.push({ itemIndex, item, contract });
+    }
+    // Report every incomplete item once, all together, so one corrected call is enough.
+    if (gaps.length > 0) {
+      return { block: true, reason: `task 배치를 발주하지 않았습니다. 아래를 모두 고쳐 한 번에 다시 발주하세요.\n${gaps.join("\n")}${needsTemplate ? `\n${GUARD_TEMPLATE}` : ""}` };
     }
     if (ready.length === 0) return;
 
@@ -306,7 +314,7 @@ export function registerMakerRouting(deps: RoutingDeps) {
         : profiles.find(candidate => requested === candidate.profileId)
           ?? (suffix ? profiles.find(candidate => sameModel(candidate) && candidate.profile.startEffort === suffix && candidate.profile.maxEffort === suffix) : undefined)
           ?? profiles.find(sameModel);
-      if (!selected) return { block: true, reason: `'${clipped(name, 40)}': task의 model에 Maker 후보 역할, 모델 또는 프로필 ID를 지정하세요(rule://agent-workflow).` };
+      if (!selected) return { block: true, reason: `'${clipped(name, 40)}': task의 model에 Maker 후보 역할, 모델 또는 프로필 ID를 지정하세요. 쓸 수 있는 프로필: ${profiles.map((candidate) => candidate.profileId).join(", ")}.` };
       const slash = selected.model.indexOf("/");
       const provider = selected.model.slice(0, slash), id = selected.model.slice(slash + 1);
       let model = slash > 0 ? ctx.modelRegistry.find(provider, id) : undefined;

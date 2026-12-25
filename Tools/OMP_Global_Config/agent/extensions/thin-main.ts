@@ -13,7 +13,8 @@ import { readCrossReviewRecords, type CrossReviewFile, type CrossReviewRecord } 
 const MODE = "thin-main-mode";
 const BASELINE = "thin-main-maker-baseline";
 const GUIDANCE = "Dispatch a Maker with task and a TASK_GUARD brief. Keep review resolution and git_finalize with Main.";
-const PROFILES = "Profiles: simple edits/docs and read-only research LIGHT_SONNET; routine code NORMAL_SONNET; coupled implementation HARD_CODE_OPUS; complex code HARD_CODE_ASTRA; architectural redesign REDESIGN_ASTRA; routine UI NORMAL_SONNET; complex or visual UI HARD_UI_OPUS. Give exact output and test paths. On legacy installs omit the model for routine code/UI; use LIGHT_ASTRA if Sonnet is missing. Verifier: NORMAL_FABLE (Opus 5.6) for OpenAI authors, NORMAL_ASTRA for Anthropic authors and DeepSeek authors. deep:true only for complex cross-source skim or demanding technical draft.";
+const TIERS = "Profiles: simple edits/docs and read-only research LIGHT_SONNET; routine code NORMAL_SONNET; coupled implementation HARD_CODE_OPUS; complex code HARD_CODE_ASTRA; architectural redesign REDESIGN_ASTRA; routine UI NORMAL_SONNET; complex or visual UI HARD_UI_OPUS.";
+const PROFILES = `${TIERS} Give exact output and test paths. On legacy installs omit the model for routine code/UI; use LIGHT_ASTRA if Sonnet is missing. Verifier: NORMAL_FABLE (Opus 5.6) for OpenAI authors, NORMAL_ASTRA for Anthropic authors and DeepSeek authors. deep:true only for complex cross-source skim or demanding technical draft.`;
 const SWARM_BODY = `Parallelize only independent slices.
 ${PROFILES}
 For a gate marker or HIGH_RISK: yes, the authoring Maker runs cross_review (review) with its own selector, acceptance and checks. Main resolves and finalizes.
@@ -24,7 +25,14 @@ const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine 
 const SMALL_GUIDANCE = `Thin Main: understand the whole problem, then solve it in the most effective way. Choose the implementation and any work split yourself; do ordinary single tasks yourself.
 Locate code with \`rg -n\`, then \`read\` only the ranges you need; don't dump several files with \`cat\`. Read a file whole when the change needs all of it.
 Verify with the provided tests and real execution results. Preserve existing behavior and compatibility.
-Use another agent only when independent parallel work or separate verification clearly helps, or when a large task has an independent investigation or implementation whose raw output would crowd out your own context. Read rule://subagent first and give the goal, constraints, ownership and acceptance, not a worked solution. Keep explicit user assignments and required reviews. Approvals, review resolution, publication and final acceptance stay with Main.
+Dispatch Makers in parallel when the work has two or more independent tracks or modules, or when doing a large investigation or implementation alone would crowd your context or run long work in series. Settle shared contracts, send every ready slice in one \`task\` call, and keep doing your own part. Give complex design or high-risk work to one Maker. Keep small fixes, one- or two-file edits and tightly coupled changes yourself.
+Each tasks[] item needs name, model (a profile below), solutionSpace (one line: what is still open) and steps. Start steps[0] with this block, then give the goal, constraints and acceptance, not a worked solution:
+TASK_GUARD:
+OWNED_PATHS: <cwd-relative paths, comma-separated, no overlap between Makers>
+
+TASK_TITLE: <one line in Korean>
+${TIERS}
+Open rule://subagent only for high-risk, isolated, competing or Verifier work. Keep explicit user assignments and required reviews. Approvals, review resolution, publication and final acceptance stay with Main.
 Don't repeat a passing check on unchanged inputs. Stop once the request and every required gate are met, and state what you could not verify.`;
 type Manager = ExtensionContext["sessionManager"];
 type Baseline = { root: string | null; files: [string, string][]; includesTests?: true; readOnly?: true; typedLinks?: true };

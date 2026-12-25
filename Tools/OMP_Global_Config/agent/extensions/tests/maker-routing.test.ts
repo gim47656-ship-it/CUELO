@@ -151,6 +151,28 @@ describe("task candidate and reservation admission", () => {
     expect(await h.beforeTask(good, "good")).toBeUndefined();
   });
 
+  test("one rejection names every incomplete item and shows the brief template once", async () => {
+    const h = harness();
+    const tasks = [
+      item("Good", "a.ts"),
+      { ...item("NoGuard", "b.ts"), task: "Just do it" },
+      { ...item("NoPaths", "c.ts"), task: "TASK_GUARD:\nWORK_CLASS: feature\n\nDo it", solutionSpace: " " },
+    ];
+    const { block, reason } = (await h.beforeTask({ tasks }, "gaps")) as { block: boolean; reason: string };
+    expect(block).toBe(true);
+    expect(reason).toContain("'NoGuard': `TASK_GUARD:` 블록이 없습니다");
+    // An item with two problems is still one entry.
+    expect(reason.split("'NoPaths'")).toHaveLength(2);
+    expect(reason).toMatch(/'NoPaths': 빠진 필드: OWNED_PATHS.*solutionSpace/);
+    expect(reason).not.toContain("'Good'");
+    expect(reason.split("OWNED_PATHS: <cwd")).toHaveLength(2);
+    expect(await h.beforeTask(item("Good", "a.ts"), "good")).toBeUndefined();
+  });
+
+  test("an unknown model is refused with the profiles that would be accepted", async () => {
+    expect(await harness().beforeTask(item("Unknown", "a.ts", "HARD_UNKNOWN_SOL"), "unknown")).toMatchObject({ block: true, reason: expect.stringContaining("NORMAL_SONNET") });
+  });
+
   test("registry discovery is limited to selected candidates, at most once per provider per call", async () => {
     const refreshed: string[] = [];
     const h = harness({

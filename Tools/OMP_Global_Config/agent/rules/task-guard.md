@@ -32,7 +32,7 @@ REPLAN_WHEN: <이 조각에서 Main의 가정이 깨졌다고 볼 조건 — 선
   `DONE_WHEN`에는 통과하면 끝인 조건을 적는다. 둘 다 timeout이나 취소 근거가 아니다.
 - 선택 `REVIEW: main`은 Main이 통합 뒤 검토를 맡는다는 표시다(`rule://cross-review-procedure`). guard 필드가 아니며 한 줄로 따로 적는다.
 - 선택 `REPLAN_WHEN`의 가정이 깨졌으면 Maker가 추가 편집 전에 근거를 보내고, Main이 범위를 조정해 같은 담당자에게 잇게 한다(2026-11-13 사용자 결정).
-- 선택적 위임은 발주 전에 `rule://subagent`의 기본 Auto 기준으로 시간과 모델별 환산액을 비교한다. 기본 발주에 계획 보류나 재발주 단계는 없다. 모델, 작업 계약, 소유권과 예산 검사는 그대로 적용한다.
+- 일반 발주는 Thin Main 안내의 형식만으로 충분하다. 계획 보류나 재발주 단계는 없다. 모델, 작업 계약, 소유권과 예산 검사는 그대로 적용한다. 빠진 값이 있으면 배치의 모든 항목을 한 번에 알려 준다.
 - Main이 정할 값은 완료물(`WORK_CLASS`, `PRIMARY_DELIVERABLE`)과 범위(`OWNED_PATHS`)다.
   기본값, lock 상속과 추가 완료물 advisory, enum 보정과 파생 값의 child 전달은 `extensions/command-guard/task-guard.ts`가 정본이다.
   다른 완료물을 명시해도 누적 budget은 유지된다. `USER_REQUEST` 인용은 선택이다.
@@ -44,7 +44,7 @@ REPLAN_WHEN: <이 조각에서 Main의 가정이 깨졌다고 볼 조건 — 선
 - child는 현재 `PRIMARY_DELIVERABLE`을 직접 진전시키거나 완료를 막는 일에만 쓴다. 아니면 `BLOCKS_PRIMARY:no`로 기록하고 backlog로 넘기며 spawn하지 않는다.
 - 첫 lock은 생략 값의 기본이며 사용자 steering으로 풀려도 누적 budget은 유지된다. 발주와 사용자 요구의 정합은 Main이 판단한다.
 - runtime hard budget은 사용자 입력당 `primary Maker 16`, `rework Maker 8`, `총 child 24`이다. `task.maxConcurrency:8`의 동시 실행 슬롯과 다른 누적 cap이다. 한도가 남았다는 이유로 불필요한 child를 만들거나 역할 별칭·side quest로 우회하지 않는다.
-- Maker 수는 Main이 판단해 정한다. 한도는 천장이지 목표가 아니고 남은 자리는 발주 근거가 아니다. 보통의 단일 작업은 크기와 관계없이 Main이 직접 하고(정본 `rule://agent-workflow` 「Main 직접 처리 기준」), 복잡한 설계나 `HIGH_RISK: yes`로 맡기는 한 흐름의 작업은 Maker 1명(`steps`로 순서를 나눈다), 서로 기다릴 필요가 없는 충분히 큰 조각이 여러 개면 동시 실행 상한까지 Maker를 병렬로 돌린다. 2명으로 좁히지 않는다. `task.maxConcurrency` = 8은 Maker 합산 child 슬롯 수이고 Main 레인은 여기에 포함되지 않는다. 같은 요청에서 두 번째 이후 primary Maker를 발주할 때는 각 child의 소유 경로가 겹치지 않는지, 서로의 산출물을 기다리지 않는지, 따로 실행해야 하는 이유가 무엇인지를 Main이 확인해 브리프에 적는다. `프론트/백엔드`처럼 범주가 다르다는 것만으로는 분리 근거가 아니다.
+- Maker 수는 독립 트랙 수로 정한다. 한도는 천장이지 목표가 아니고 남은 자리는 발주 근거가 아니다. 보통의 단일 작업은 Main이 직접 하고(정본 `rule://agent-workflow` 「Main 직접 처리 기준」), 복잡한 설계나 `HIGH_RISK: yes`로 맡기는 한 흐름의 작업은 Maker 1명(`steps`로 순서를 나눈다), 서로 기다릴 필요가 없는 조각이 여러 개면 동시 실행 상한까지 Maker를 병렬로 돌린다. 2명으로 좁히지 않는다. `task.maxConcurrency` = 8은 Maker 합산 child 슬롯 수이고 Main 레인은 여기에 포함되지 않는다. 여러 명을 발주할 때 Main은 소유 경로가 겹치지 않는지, 서로의 산출물을 기다리지 않는지 확인한다. `프론트/백엔드`처럼 범주가 다르다는 것만으로는 분리 근거가 아니다.
 - 새 발주와 재발주는 `task` 한 번으로 한다. Main은 `solutionSpace`와 `tasks[].model`을 명시한다.
   후보 역할·모델 또는 정확한 프로필 ID를 받아 `:auto`로 보정하고 coarse `effort`를 제거한다(`rule://subagent`).
 - 활성 owner, 같은 배치, 대기 중인 예약과 소유 경로가 겹치면 공유 작업공간 발주를 거절한다.

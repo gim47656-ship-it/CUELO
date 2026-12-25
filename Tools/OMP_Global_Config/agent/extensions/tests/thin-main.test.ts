@@ -518,6 +518,19 @@ test("environment strict opts in and injects bounded guidance only into strict M
     expect(small).toContain("do ordinary single tasks yourself");
     expect(small).toContain("publication and final acceptance stay with Main");
     expect(small).not.toContain("coordinate only");
+    expect(small).toContain("Dispatch Makers in parallel");
+    expect(small.length).toBeLessThan(3200);
+    // A brief that follows the shown block, with its placeholders filled, passes the real guard.
+    const block = /TASK_GUARD:\nOWNED_PATHS: <[^>]+>\n\nTASK_TITLE: <[^>]+>/.exec(small)?.[0] ?? "";
+    const brief = (path: string) => block.replace(/OWNED_PATHS: <[^>]+>/, `OWNED_PATHS: ${path}`).replace(/TASK_TITLE: <[^>]+>/, "TASK_TITLE: 내보내기 추가") + "\n\nAdd the export.";
+    expect(reserveTaskCall(createTaskGuardState(), "batch", {
+      tasks: ["src/a/", "src/b/"].map((path, index) => ({ name: `Track${index}`, model: "NORMAL_SONNET", solutionSpace: "Design is settled.", steps: [brief(path)] })),
+    })).toMatchObject({ ok: true });
+    // Every profile the guidance names must exist in the policy that admits a dispatch.
+    const { profiles } = JSON.parse(readFileSync(join(import.meta.dir, "../../rules/harness-policy.json"), "utf8")).routing.modelSelection;
+    const named = small.match(/\b(?:LIGHT|NORMAL|HARD|HARD_CODE|HARD_UI|REDESIGN|COUPLED)_[A-Z]+(?:_[A-Z]+)?\b/g) ?? [];
+    expect(named.length).toBeGreaterThanOrEqual(6);
+    for (const id of named) expect(profiles).toHaveProperty(id);
   } finally {
     if (prior === undefined) delete process.env.OMP_THIN_MAIN;
     else process.env.OMP_THIN_MAIN = prior;
