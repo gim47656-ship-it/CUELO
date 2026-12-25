@@ -9,17 +9,17 @@ export type Severity = (typeof SEVERITIES)[number];
 export const AUTH_METHODS = ["well_known", "dns_txt", "local_workspace", "manual"] as const;
 export type AuthMethod = (typeof AUTH_METHODS)[number];
 
-/** The checks in running order, with the least intrusive mode that includes each. */
+/** The checks in running order, with the least intrusive mode that includes each. Their names are in `guide.ts`. */
 export const CHECKS = [
-  { id: "headers", label: "응답 헤더와 쿠키", mode: "passive" },
-  { id: "tls", label: "HTTPS 인증서", mode: "passive" },
-  { id: "exposed_files", label: "공개된 민감 파일", mode: "passive" },
-  { id: "owasp_baseline", label: "CORS와 오류 화면", mode: "safe" },
-  { id: "pii_exposure", label: "로그인 없는 개인정보 응답", mode: "safe" },
-  { id: "secrets", label: "소스에 적힌 비밀키", mode: "safe" },
-  { id: "deps", label: "의존성 취약점", mode: "safe" },
-  { id: "access_control", label: "계정 간 접근 권한", mode: "active" },
-] as const satisfies ReadonlyArray<{ id: string; label: string; mode: AuditMode }>;
+  { id: "headers", mode: "passive" },
+  { id: "tls", mode: "passive" },
+  { id: "exposed_files", mode: "passive" },
+  { id: "owasp_baseline", mode: "safe" },
+  { id: "pii_exposure", mode: "safe" },
+  { id: "secrets", mode: "safe" },
+  { id: "deps", mode: "safe" },
+  { id: "access_control", mode: "active" },
+] as const satisfies ReadonlyArray<{ id: string; mode: AuditMode }>;
 export type CheckId = (typeof CHECKS)[number]["id"];
 
 export function checksForMode(mode: AuditMode): CheckId[] {
@@ -82,13 +82,80 @@ export interface AuditRecord {
   findings: Finding[];
   error?: string;
   /** Against the last completed audit, only for checks both of them finished. */
-  comparison?: { previousId: string; resolved: Array<Pick<Finding, "id" | "severity" | "title" | "target">> };
+  comparison?: { previousId: string; resolved: ResolvedFinding[] };
+}
+
+/** `ruleId` is absent in records saved before 0.10.657. */
+export type ResolvedFinding = Pick<Finding, "id" | "severity" | "title" | "target"> & { ruleId?: string };
+
+/** How soon a finding needs attention, in place of the five severities. */
+export type RiskLevel = "fix_now" | "review" | "note";
+
+export interface FindingGuide {
+  risk: RiskLevel;
+  riskLabel: string;
+  /** Plain title, without security terms. */
+  title: string;
+  why: string;
+  fix: string;
+}
+
+export type SafetyLevel = "danger" | "caution" | "safe" | "unknown" | "running";
+
+export interface AuditOverview {
+  level: SafetyLevel;
+  levelLabel: string;
+  headline: string;
+  /** The one thing to do first. */
+  nextStep: string;
+  topFindingId: string | null;
+  /** `fixNow` and `later` count findings; `safe` and `unfinished` count checks. */
+  counts: { fixNow: number; later: number; safe: number; unfinished: number };
+  /** Null when no earlier audit of the same scope exists. `notCompared` findings are in none of the other three. */
+  changes: { previousId: string; resolved: number; added: number; unchanged: number; notCompared: number } | null;
+}
+
+/** An `AuditRecord` as the API returns it. */
+export type AuditView = Omit<AuditRecord, "findings" | "comparison"> & {
+  overview: AuditOverview;
+  findings: Array<Finding & { guide: FindingGuide }>;
+  comparison?: { previousId: string; resolved: Array<ResolvedFinding & { easyTitle: string }> };
+};
+
+export interface SecurityGuide {
+  recommendedMode: AuditMode;
+  modes: Array<{ id: AuditMode; label: string; summary: string; detail: string; needsApproval: boolean; recommended: boolean }>;
+  risks: Array<{ id: RiskLevel; label: string }>;
+  levels: Array<{ id: SafetyLevel; label: string }>;
+  checks: Array<{ id: CheckId; label: string; mode: AuditMode }>;
+}
+
+/** An address found in the project or on this computer. A suggestion only: nothing is audited until it is saved. */
+export interface TargetCandidate {
+  url: string;
+  /** `local` is a server on this computer; a `public` address still needs proof of ownership. */
+  kind: "local" | "public";
+  source: "dev_server" | "package_json" | "cname" | "env";
+  label: string;
+}
+
+export interface TargetsResponse {
+  cwd: string;
+  candidates: TargetCandidate[];
+}
+
+export interface FixPromptResponse {
+  cwd: string;
+  auditId: string;
+  findingIds: string[];
+  prompt: string;
 }
 
 export type AuditSummary = Pick<AuditRecord, "id" | "mode" | "status" | "startedAt" | "finishedAt"> & {
   counts: Record<Severity, number>;
   /** Checks that could not finish. */
   unfinished: number;
+  overview: AuditOverview;
 };
 
 /** The two test accounts' sign-in headers. Held in memory for one run, never written to disk. */

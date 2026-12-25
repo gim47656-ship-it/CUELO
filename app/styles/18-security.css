@@ -230,6 +230,144 @@
   margin-block-start: var(--seed-dimension-x3);
 }
 
+/* 방식 이름 옆의 짧은 표시(추천, 승인 필요). */
+.security-tag {
+  margin-inline-start: 6px;
+  padding: 1px 6px;
+  border-radius: var(--radius-control);
+  background: var(--bg-panel);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.security-tag[data-tone="ok"] {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.security-mode-summary {
+  display: block;
+  margin-block-end: 2px;
+}
+
+.security-detect {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.security-start {
+  min-block-size: 40px;
+  padding-inline: 20px;
+  font-size: 14px;
+}
+
+/* 결론 배너: 바탕색이 신호등의 켜진 색을 따른다. */
+.security-overview {
+  display: flex;
+  flex-direction: column;
+  gap: var(--seed-dimension-x3);
+  padding: var(--seed-dimension-x4);
+  border-radius: var(--radius-surface);
+  background: var(--bg-panel);
+}
+
+.security-overview[data-level="danger"] { background: var(--danger-soft); }
+.security-overview[data-level="caution"] { background: var(--warning-soft); }
+.security-overview[data-level="safe"] { background: var(--success-soft); }
+
+.security-overview-head {
+  display: flex;
+  align-items: center;
+  gap: var(--seed-dimension-x3);
+}
+
+.security-overview h4 {
+  margin: 2px 0 0;
+  font-size: 18px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+
+.security-lights {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 999px;
+  background: var(--bg);
+}
+
+.security-lights i {
+  inline-size: 12px;
+  block-size: 12px;
+  border-radius: 50%;
+  background: var(--bg-selected);
+}
+
+.security-lights i[data-on][data-light="danger"] { background: var(--danger); }
+.security-lights i[data-on][data-light="caution"] { background: var(--warning); }
+.security-lights i[data-on][data-light="safe"] { background: var(--success); }
+
+.security-tally {
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  padding: 0;
+  background: transparent;
+}
+
+.security-tally dt {
+  font-size: 12px;
+}
+
+.security-tally dd {
+  font-family: inherit;
+  font-size: 20px;
+}
+
+.security-next {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.security-next strong {
+  display: block;
+  font-size: 12px;
+}
+
+.security-changes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.security-changes > p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px var(--seed-dimension-x3);
+  margin: 0;
+}
+
+.security-changes strong[data-tone="ok"] { color: var(--success); }
+.security-changes strong[data-tone="problem"] { color: var(--danger); }
+
+.security-explain h4 {
+  font-size: 13px;
+}
+
+.security-explain p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.security-technical {
+  margin-block-start: var(--seed-dimension-x3);
+}
+
 @media (max-width: 1231px) {
   .security-view {
     grid-template-rows: auto auto 1fr;

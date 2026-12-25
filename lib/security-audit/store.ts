@@ -4,6 +4,7 @@ import { lstat, mkdir, open, readdir, realpath, writeFile } from "node:fs/promis
 import path from "node:path";
 import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
 import { writePrivateFileAtomic } from "../atomic-file";
+import { overviewOf } from "./guide";
 import { ScopeError, parseScope } from "./scope";
 import { countSeverities, checksForMode, type AuditRecord, type AuditSummary, type ScopeResponse, type SecurityScope } from "./types";
 
@@ -156,5 +157,5 @@ export async function listAuditIds(cwd: string): Promise<string[]> {
 
 export function summarize(record: AuditRecord): AuditSummary {
   const { id, mode, status, startedAt, finishedAt } = record;
-  return { id, mode, status, startedAt, finishedAt, counts: countSeverities(record.findings), unfinished: record.checks.filter((check) => check.state === "error").length };
+  return { id, mode, status, startedAt, finishedAt, counts: countSeverities(record.findings), unfinished: record.checks.filter((check) => check.state === "error").length, overview: overviewOf(record) };
 }

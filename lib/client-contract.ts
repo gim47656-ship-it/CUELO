@@ -12,7 +12,7 @@ import { getUpdateMutationBlock, type UpdateMaintenancePhase } from "./update-ma
 export const PROTOCOL_VERSION = 1;
 /** The oldest client protocol this server still answers. */
 export const MIN_CLIENT_PROTOCOL = 1;
-export const CAPABILITIES = ["device-auth", "pair-qr", "inbox-v1", "global-sse-v1", "video-stream", "worktrees", "fcm-wake-v1"] as const;
+export const CAPABILITIES = ["device-auth", "pair-qr", "inbox-v1", "global-sse-v1", "video-stream", "worktrees", "fcm-wake-v1", "security-audit-v1"] as const;
 
 export interface ClientContract {
   protocolVersion: number;

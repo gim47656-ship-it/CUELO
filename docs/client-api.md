@@ -44,6 +44,43 @@
 
 `RESTARTING`은 서버가 정상 종료하면서 연결을 닫기 직전에 보냅니다. 앱은 `maintenance.active`가 `true`인 동안 끊긴 연결을 오류로 보이지 말고 다시 연결하세요. 끊긴 동안의 이벤트는 다시 보내지 않습니다. 새 `snapshot`이 현재 상태 전체이므로 그것으로 바꾸고, 목록이 필요하면 `GET /api/inbox`를 다시 부르세요.
 
+## 보안점검
+
+`capabilities`에 `security-audit-v1`이 있으면 웹 화면의 「보안점검」과 같은 기능을 쓸 수 있습니다. 화면에 보일 이름과 설명을 서버가 함께 보내므로 앱에 따로 적어 둘 필요가 없습니다. `cwd`는 CUELO에서 연 적이 있는 프로젝트 폴더의 절대 경로입니다.
+
+| 요청 | 보내는 값 | 돌려주는 값 |
+|---|---|---|
+| `GET /api/security/guide` | 없음 | `recommendedMode`, `modes[]`, `risks[]`, `levels[]`, `checks[]`. 모두 `id`와 `label`이 있고 `modes[]`에는 `summary`, `detail`, `needsApproval`, `recommended`도 있습니다 |
+| `GET /api/security/targets` | `?cwd=` | `candidates[]`: `url`, `kind`(`local`, `public`), `source`, `label`. 실행 중인 개발 서버가 앞에 옵니다. 찾기까지 몇 초 걸릴 수 있습니다 |
+| `GET /api/security/scope` | `?cwd=` | `exists`, `revision`, `scope`, 파일이 잘못됐으면 `error`. 저장한 설정이 없으면 초안을 줍니다 |
+| `PUT /api/security/scope` | `{ cwd, scope, revision, attested }` | 저장한 결과. `revision`은 `GET`에서 받은 값입니다 |
+| `GET /api/security/audits` | `?cwd=` | `audits[]`: 최근 30건의 `id`, `mode`, `status`, `startedAt`, `finishedAt`, `counts`, `unfinished`, `overview` |
+| `POST /api/security/audits` | `{ cwd, mode, approved?, accessControl?, rerunOf? }` | `202`와 `{ audit }`. 저장한 설정으로 점검을 시작합니다 |
+| `GET /api/security/audits/<id>` | `?cwd=` | `{ audit, report }`. `report`는 끝난 뒤의 마크다운 보고서이고 그 전에는 `null`입니다 |
+| `DELETE /api/security/audits/<id>` | `?cwd=` | `{ ok: true }`. 진행 중인 점검을 멈춥니다 |
+| `GET /api/security/audits/<id>/fix-prompt` | `?cwd=&finding=<id>` | `cwd`, `auditId`, `findingIds`, `prompt`. `finding`은 20개까지 되풀이할 수 있고, 없으면 가장 급한 묶음입니다 |
+
+점검은 다음 순서로 합니다.
+
+1. `targets`에서 고른 주소를 `scope.targets`에 넣고 저장합니다. 이 서버의 개발 서버만 점검하면 `scope.authorization.method`를 `local_workspace`로, `scope.allow_private`를 `true`로 둡니다. 다른 사이트는 `manual`로 두고, 사용자가 자기 사이트라고 직접 표시했을 때만 `attested: true`를 보냅니다.
+2. `mode`를 골라 시작합니다. `active`는 사용자가 보낼 요청을 확인한 뒤 `approved: true`와 `accessControl: { headerA, headerB, urls }`를 보내야 합니다. 로그인 헤더는 서버가 저장하지 않습니다.
+3. `audit.status`가 `running`인 동안 1초 간격으로 다시 읽습니다. 끝나면 `completed`, `failed`, `cancelled`, `interrupted` 중 하나입니다.
+4. 같은 설정으로 되풀이할 때는 `rerunOf`에 이전 점검의 `id`를 넣습니다. 그사이 설정이 바뀌었으면 거절합니다.
+5. 고치기를 맡길 때는 `prompt`를 사용자에게 보여 준 뒤 새 세션에 보냅니다. 이 요청만으로 세션이 시작되지는 않습니다.
+
+`audit.overview`는 결과 요약입니다.
+
+| 필드 | 뜻 |
+|---|---|
+| `level`, `levelLabel` | `danger`(위험), `caution`(주의), `safe`(양호), `unknown`(판단 보류), `running`(점검 중) |
+| `headline`, `nextStep`, `topFindingId` | 한 줄 결론, 가장 먼저 할 일, 그 문제의 `id` |
+| `counts` | `fixNow`와 `later`는 문제 수, `safe`와 `unfinished`는 점검 항목 수 |
+| `changes` | `previousId`, `resolved`, `added`, `unchanged`, `notCompared`. 비교할 점검이 없으면 `null`입니다 |
+
+`audit.findings[].guide`에는 `risk`(`fix_now`, `review`, `note`), `riskLabel`, `title`, `why`, `fix`가 있습니다. 같은 문제의 `severity`, `title`, `target`, `evidence`, `remediation`, `ruleId`, `cwe`는 기술 정보이므로 접어 두는 편이 좋습니다. 해결된 문제는 `audit.comparison.resolved[]`에 있고 `easyTitle`이 쉬운 제목입니다. 이 설명은 읽을 때 붙이므로 예전 점검 기록에도 나옵니다.
+
+오류 응답의 `error`는 사용자에게 보일 문장입니다. 이 경로의 오류에는 대부분 `code`도 있습니다: `invalid_request`, `invalid_scope`, `approval_required`(이상 `400`), `access_denied`(`403`), `project_not_found`, `audit_not_found`, `finding_not_found`(이상 `404`), `scope_conflict`, `audit_busy`, `audit_not_running`(이상 `409`), `internal`(`500`).
+
 ## 휴대폰 깨우기
 
 `capabilities`에 `fcm-wake-v1`이 있으면 연결이 끊긴 Android 앱을 FCM(Firebase Cloud Messaging)으로 깨울 수 있습니다.

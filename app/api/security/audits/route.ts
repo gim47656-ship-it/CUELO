@@ -1,5 +1,6 @@
 import { isApiRequestAllowed, readJsonObject, rejectUntrustedJsonRequest } from "@/lib/request-security";
-import { withProject } from "@/lib/security-audit/request";
+import { presentAudit } from "@/lib/security-audit/guide";
+import { fail, withProject } from "@/lib/security-audit/request";
 import { listAudits, startAudit } from "@/lib/security-audit/runner";
 import { AUDIT_MODES, type AccessControlInput, type AuditMode } from "@/lib/security-audit/types";
 
@@ -7,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 /** GET /api/security/audits?cwd= lists the project's audits, newest first. */
 export async function GET(req: Request) {
-  if (!isApiRequestAllowed(req)) return Response.json({ error: "Untrusted API request" }, { status: 403 });
+  if (!isApiRequestAllowed(req)) return fail("Untrusted API request", 403, "access_denied");
   return withProject(new URL(req.url).searchParams.get("cwd"), async (cwd) => Response.json({ audits: await listAudits(cwd) }));
 }
 
@@ -28,8 +29,11 @@ export async function POST(req: Request) {
   if (rejected) return rejected;
   const body = await readJsonObject(req);
   const mode = body?.mode as AuditMode;
-  if (!body || !AUDIT_MODES.includes(mode)) return Response.json({ error: "점검 모드를 골라 주세요." }, { status: 400 });
-  if (mode === "active" && body.approved !== true) return Response.json({ error: "active 점검은 보낼 요청을 확인하고 승인해야 시작합니다." }, { status: 400 });
+  if (!body || !AUDIT_MODES.includes(mode)) return fail("점검 방식을 골라 주세요.", 400, "invalid_request");
+  if (mode === "active" && body.approved !== true) return fail("심층 점검은 보낼 요청을 확인하고 승인해야 시작합니다.", 400, "approval_required");
   const rerunOf = typeof body.rerunOf === "string" ? body.rerunOf : null;
-  return withProject(body.cwd, async (cwd) => Response.json({ audit: await startAudit(cwd, mode, readAccessControl(body.accessControl), rerunOf) }, { status: 202 }));
+  return withProject(body.cwd, async (cwd) => {
+    const record = await startAudit(cwd, mode, readAccessControl(body.accessControl), rerunOf);
+    return Response.json({ audit: presentAudit(record) }, { status: 202 });
+  });
 }

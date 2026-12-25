@@ -104,7 +104,7 @@ test("GET /api/client-contract", async () => {
   const body = await first.json();
   expect(shape(body)).toEqual(CONTRACT);
   expect(body).toMatchObject({ protocolVersion: 1, minClientProtocol: 1 });
-  expect(body.capabilities).toEqual(expect.arrayContaining(["device-auth", "pair-qr", "inbox-v1", "global-sse-v1", "video-stream", "worktrees", "fcm-wake-v1"]));
+  expect(body.capabilities).toEqual(expect.arrayContaining(["device-auth", "pair-qr", "inbox-v1", "global-sse-v1", "video-stream", "worktrees", "fcm-wake-v1", "security-audit-v1"]));
 
   await Bun.sleep(5); // The release lookup finishes in the background.
   const later = await (await getContract(req("/api/client-contract"))).json();

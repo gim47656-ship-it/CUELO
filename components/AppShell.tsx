@@ -446,7 +446,16 @@ export function AppShell({
     requestComposerFocus,
     setCompactDrawerOpen,
     setUpkeepNotice,
-    setUpkeepOpen,
+    setPlaceOpen: setUpkeepOpen,
+    autoWorktree: true,
+  });
+  const startSecurityFix = useStartUpkeepSession({
+    handleNewSession,
+    isCompactWorkspace,
+    requestComposerFocus,
+    setCompactDrawerOpen,
+    setUpkeepNotice,
+    setPlaceOpen: setSecurityActive,
   });
 
   const navigateProjectSession = useCallback((direction: -1 | 1) => {
@@ -1112,6 +1121,7 @@ export function AppShell({
         onClose={() => setSecurityActive(false)}
         sessions={fullSessions}
         currentCwd={selectedSession?.projectRoot ?? projectCwd}
+        onStartFix={startSecurityFix}
       />
     ) : null}
     {upkeepVisited ? (

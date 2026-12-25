@@ -84,7 +84,7 @@ export async function startAudit(cwd: string, mode: AuditMode, accessControl: Ac
     const available = checksForMode(mode);
     const chosen = scope.allowed_checks.length ? available.filter((id) => scope.allowed_checks.includes(id)) : available;
     if (!chosen.length) throw new ScopeError("이 모드에서 실행할 점검 항목이 없습니다.");
-    if (chosen.includes("access_control") && !accounts) throw new ScopeError("active 모드에는 테스트 계정 두 개의 로그인 헤더와 B 계정 자료 주소가 필요합니다.");
+    if (chosen.includes("access_control") && !accounts) throw new ScopeError("심층 점검에는 테스트 계정 두 개의 로그인 헤더와 B 계정 자료 주소가 필요합니다.");
 
     const now = new Date();
     const { id, dir } = await createAuditDir(cwd, now);
@@ -195,7 +195,7 @@ async function compare(cwd: string, record: AuditRecord) {
     record.comparison = {
       previousId: id,
       resolved: previous.findings.filter((finding) => comparable.has(finding.check) && !current.has(finding.id))
-        .map(({ id: findingId, severity, title, target }) => ({ id: findingId, severity, title, target })),
+        .map(({ id: findingId, ruleId, severity, title, target }) => ({ id: findingId, ruleId, severity, title, target })),
     };
     return;
   }
