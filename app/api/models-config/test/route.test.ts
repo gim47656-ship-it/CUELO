@@ -9,12 +9,13 @@ import { POST } from "./route";
 const root = mkdtempSync(join(tmpdir(), "cuelo-model-test-route-"));
 const previousAgentDir = getAgentDir();
 const previousTmpdir = process.env.TMPDIR;
+const previousRuntime = globalThis.__ompRuntimePromise;
 const savedCommandMarker = join(root, "saved-command-ran");
 beforeAll(() => {
   process.env.TMPDIR = root;
   const agentDir = join(root, "agent");
   mkdirSync(agentDir, { recursive: true });
-  // Written before the first runtime load; `origin` is the fixture server below.
+  // `origin` is the fixture server below.
   writeFileSync(join(agentDir, "models.yml"), [
     "providers:",
     "  saved-key:",
@@ -29,11 +30,14 @@ beforeAll(() => {
     "",
   ].join("\n"));
   setAgentDir(agentDir);
+  // An earlier test file in this process may have loaded the runtime for another agent folder.
+  globalThis.__ompRuntimePromise = undefined;
 });
 afterAll(() => {
   if (previousTmpdir === undefined) delete process.env.TMPDIR;
   else process.env.TMPDIR = previousTmpdir;
   setAgentDir(previousAgentDir);
+  globalThis.__ompRuntimePromise = previousRuntime;
   rmSync(root, { recursive: true, force: true });
 });
 
