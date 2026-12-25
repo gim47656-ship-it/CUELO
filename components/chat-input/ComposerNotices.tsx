@@ -2,7 +2,7 @@ import { useI18n } from "@/hooks/useI18n";
 import type { CompactResultInfo } from "@/hooks/useAgentSession";
 import type { DeliveryRow } from "@/lib/answer-status/delivery";
 import { formatTokenCount } from "@/lib/format-tokens";
-import { DeliveryRows } from "../answer-status/DeliveryRows";
+import { DeliveryRows, DeliverySummary } from "../answer-status/DeliveryRows";
 import { useAnswerStatusText } from "../answer-status/i18n";
 
 function ModelNoticeBanner({ tone, title, body }: { tone: "error" | "warning"; title: string; body: string }) {
@@ -71,9 +71,10 @@ export function ModelScopeWarningBanner({ warnings }: { warnings?: string[] }) {
 
 /** What stacks above the attachments: model notices, the delivery queue, retry, compaction and attachment errors. */
 export function ComposerNotices({
-  modelError, modelScopeWarnings, deliveryRows, onRecallQueue, onRemoveQueuedMessage, retryInfo,
+  mobile, modelError, modelScopeWarnings, deliveryRows, onRecallQueue, onRemoveQueuedMessage, retryInfo,
   compactResult, compactError, attachmentError, setAttachmentError,
 }: {
+  mobile: boolean;
   modelError?: string | null;
   modelScopeWarnings?: string[];
   deliveryRows: readonly DeliveryRow[];
@@ -94,73 +95,37 @@ export function ComposerNotices({
   const compactResultText = compactResult
     ? `${compactResult.reason && compactResult.reason !== "manual" ? `${compactResult.reason[0].toUpperCase()}${compactResult.reason.slice(1)} ` : t("chat.compacted")} ${formatTokenCount(compactResult.tokensBefore)} -> ${formatTokenCount(compactResult.estimatedTokensAfter)} tokens (${t("chat.tokensSaved", { saved: formatTokenCount(compactSavedTokens) })})`
     : null;
+  const queue = deliveryRows.length > 0 && (
+    <div className="composer-delivery">
+      <div className="composer-delivery-heading">
+        {!mobile && <span>{st("delivery.title", { count: deliveryRows.length })}</span>}
+        {onRecallQueue && hasQueuedDelivery && (
+          <button type="button" onClick={onRecallQueue} title={t("chat.recallTitle")}>
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <polyline points="9 14 4 9 9 4" />
+              <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+            </svg>
+            {t(mobile ? "chat.mobileRecall" : "chat.recall")}
+          </button>
+        )}
+      </div>
+      <DeliveryRows
+        rows={deliveryRows}
+        removeLabel={t("chat.queueRemove")}
+        onRemove={onRemoveQueuedMessage ? (kind, text) => onRemoveQueuedMessage(kind === "steer" ? "steering" : "followUp", text) : undefined}
+      />
+    </div>
+  );
   return (
     <>
         <ModelErrorBanner error={modelError} />
         <ModelScopeWarningBanner warnings={modelScopeWarnings} />
-        {/* Inputs sent while busy: queued (server queue) and their observed delivery stage */}
-        {deliveryRows.length > 0 && (
-          <div style={{
-            marginBottom: 8,
-            border: 0,
-            borderRadius: "var(--radius-control)",
-            background: "var(--bg-subtle)",
-            padding: "5px 0",
-          }}>
-            <div style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              padding: "2px 8px 4px 10px",
-            }}>
-              <span style={{
-                fontSize: 12,
-                fontWeight: 600,
-                color: "var(--text-muted)",
-              }}>
-                {st("delivery.title", { count: deliveryRows.length })}
-              </span>
-              {onRecallQueue && hasQueuedDelivery && (
-                <button
-                  onClick={onRecallQueue}
-                   title={t("chat.recallTitle")}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                    padding: "4px 12px",
-                    fontSize: 12,
-                    color: "var(--text)",
-                    background: "var(--bg-hover)",
-                    border: 0,
-                    borderRadius: "var(--radius-control)",
-                    cursor: "pointer",
-                    transition: "background 0.12s",
-                    whiteSpace: "nowrap",
-                  }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.background = "var(--bg-selected)";
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.background = "var(--bg-hover)";
-                  }}
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <polyline points="9 14 4 9 9 4" />
-                    <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
-                  </svg>
-                   {t("chat.recall")}
-                </button>
-              )}
-            </div>
-            <DeliveryRows
-              rows={deliveryRows}
-              removeLabel={t("chat.queueRemove")}
-              onRemove={onRemoveQueuedMessage ? (kind, text) => onRemoveQueuedMessage(kind === "steer" ? "steering" : "followUp", text) : undefined}
-            />
-          </div>
-        )}
+        {mobile && queue ? (
+          <details className="composer-delivery-tray">
+            <DeliverySummary rows={deliveryRows} />
+            {queue}
+          </details>
+        ) : queue}
         {/* Retry banner */}
         {retryInfo && (
           <div style={{

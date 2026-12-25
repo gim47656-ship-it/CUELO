@@ -21,8 +21,8 @@ function readAccessControl(value: unknown): AccessControlInput | null {
 }
 
 /**
- * POST { cwd, mode, approved?, accessControl?, rerunOf? } starts an audit of the saved scope. Active needs
- * `approved`; `rerunOf` names the audit to repeat and is refused when the scope has changed since.
+ * POST { cwd, mode, revision?, approved?, accessControl?, rerunOf? } starts an audit of the saved scope.
+ * `revision` pins a fresh save. Active needs `approved`; `rerunOf` names the audit to repeat.
  */
 export async function POST(req: Request) {
   const rejected = rejectUntrustedJsonRequest(req);
@@ -31,9 +31,11 @@ export async function POST(req: Request) {
   const mode = body?.mode as AuditMode;
   if (!body || !AUDIT_MODES.includes(mode)) return fail("점검 방식을 골라 주세요.", 400, "invalid_request");
   if (mode === "active" && body.approved !== true) return fail("심층 점검은 보낼 요청을 확인하고 승인해야 시작합니다.", 400, "approval_required");
+  if (body.revision !== undefined && typeof body.revision !== "string") return fail("설정 버전을 확인해 주세요.", 400, "invalid_request");
+  const revision = body.revision;
   const rerunOf = typeof body.rerunOf === "string" ? body.rerunOf : null;
   return withProject(body.cwd, async (cwd) => {
-    const record = await startAudit(cwd, mode, readAccessControl(body.accessControl), rerunOf);
+    const record = await startAudit(cwd, mode, readAccessControl(body.accessControl), rerunOf, revision);
     return Response.json({ audit: presentAudit(record) }, { status: 202 });
   });
 }

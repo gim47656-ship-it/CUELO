@@ -57,7 +57,7 @@
 | `GET /api/security/scope` | `?cwd=` | `exists`, `revision`, `scope`, 파일이 잘못됐으면 `error`. 저장한 설정이 없으면 초안을 줍니다 |
 | `PUT /api/security/scope` | `{ cwd, scope, revision, attested }` | 저장한 결과. `revision`은 `GET`에서 받은 값입니다 |
 | `GET /api/security/audits` | `?cwd=` | `audits[]`: 최근 30건의 `id`, `mode`, `status`, `startedAt`, `finishedAt`, `counts`, `unfinished`, `overview` |
-| `POST /api/security/audits` | `{ cwd, mode, approved?, accessControl?, rerunOf? }` | `202`와 `{ audit }`. 저장한 설정으로 점검을 시작합니다 |
+| `POST /api/security/audits` | `{ cwd, mode, revision?, approved?, accessControl?, rerunOf? }` | `202`와 `{ audit }`. 저장한 설정으로 점검을 시작합니다 |
 | `GET /api/security/audits/<id>` | `?cwd=` | `{ audit, report }`. `report`는 끝난 뒤의 마크다운 보고서이고 그 전에는 `null`입니다 |
 | `DELETE /api/security/audits/<id>` | `?cwd=` | `{ ok: true }`. 진행 중인 점검을 멈춥니다 |
 | `GET /api/security/audits/<id>/fix-prompt` | `?cwd=&finding=<id>` | `cwd`, `auditId`, `findingIds`, `prompt`. `finding`은 20개까지 되풀이할 수 있고, 없으면 가장 급한 묶음입니다 |
@@ -65,7 +65,7 @@
 점검은 다음 순서로 합니다.
 
 1. `targets`에서 고른 주소를 `scope.targets`에 넣고 저장합니다. 이 서버의 개발 서버만 점검하면 `scope.authorization.method`를 `local_workspace`로, `scope.allow_private`를 `true`로 둡니다. 다른 사이트는 `manual`로 두고, 사용자가 자기 사이트라고 직접 표시했을 때만 `attested: true`를 보냅니다.
-2. `mode`를 골라 시작합니다. `active`는 사용자가 보낼 요청을 확인한 뒤 `approved: true`와 `accessControl: { headerA, headerB, urls }`를 보내야 합니다. 로그인 헤더는 서버가 저장하지 않습니다.
+2. `mode`를 고르고 저장 응답의 `revision`을 함께 보냅니다. 그사이 파일이 바뀌었다면 `409 scope_conflict`를 받습니다. `active`는 이번 요청을 사용자가 승인한 뒤에만 `approved: true`를 보냅니다. `access_control`을 선택한 경우에만 `accessControl: { headerA, headerB, urls }`를 추가합니다. 로그인 헤더는 서버가 저장하지 않습니다.
 3. `audit.status`가 `running`인 동안 1초 간격으로 다시 읽습니다. 끝나면 `completed`, `failed`, `cancelled`, `interrupted` 중 하나입니다.
 4. 같은 설정으로 되풀이할 때는 `rerunOf`에 이전 점검의 `id`를 넣습니다. 그사이 설정이 바뀌었으면 거절합니다.
 5. 고치기를 맡길 때는 `prompt`를 사용자에게 보여 준 뒤 새 세션에 보냅니다. 이 요청만으로 세션이 시작되지는 않습니다.
@@ -76,7 +76,7 @@
 |---|---|
 | `level`, `levelLabel` | `danger`(위험), `caution`(주의), `safe`(양호), `unknown`(판단 보류), `running`(점검 중) |
 | `headline`, `nextStep`, `topFindingId` | 한 줄 결론, 가장 먼저 할 일, 그 문제의 `id` |
-| `counts` | `fixNow`와 `later`는 문제 수, `safe`와 `unfinished`는 점검 항목 수 |
+| `counts` | `fixNow`와 `later`는 문제 수입니다. `safe`는 끝낸 항목 중 문제가 없었던 수, `unfinished`는 오류·건너뜀·중단으로 확인하지 못한 항목 수입니다. 하나라도 미확인이면 양호로 표시하지 않습니다. |
 | `changes` | `previousId`, `resolved`, `added`, `unchanged`, `notCompared`. 비교할 점검이 없으면 `null`입니다 |
 
 `audit.findings[].guide`에는 `risk`(`fix_now`, `review`, `note`), `riskLabel`, `title`, `why`, `fix`가 있습니다. 같은 문제의 `severity`, `title`, `target`, `evidence`, `remediation`, `ruleId`, `cwe`는 기술 정보이므로 접어 두는 편이 좋습니다. 해결된 문제는 `audit.comparison.resolved[]`에 있고 `easyTitle`이 쉬운 제목입니다. 이 설명은 읽을 때 붙이므로 예전 점검 기록에도 나옵니다.

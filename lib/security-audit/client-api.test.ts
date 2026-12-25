@@ -85,11 +85,14 @@ test("a paired device runs the whole flow: guide, addresses, scope, audit, resul
   expect(draft).toMatchObject({ exists: false, revision: null });
   expect((await call(startAudit, "/api/security/audits", { method: "POST", body: { cwd: project, mode: "passive" } }))).toMatchObject({ status: 400, body: { code: "invalid_scope" } });
   const scope = { ...draft.scope, targets: [siteUrl], allow_private: true, rate_limit_rps: 20, authorization: { ...draft.scope.authorization, method: "local_workspace" } };
-  expect((await call(putScope, "/api/security/scope", { method: "PUT", body: { cwd: project, scope, revision: null } })).status).toBe(200);
+  const scopeResponse = await call(putScope, "/api/security/scope", { method: "PUT", body: { cwd: project, scope, revision: null } });
+  expect(scopeResponse.status).toBe(200);
   expect(await call(putScope, "/api/security/scope", { method: "PUT", body: { cwd: project, scope, revision: "stale" } })).toMatchObject({ status: 409, body: { code: "scope_conflict" } });
   expect(await call(startAudit, "/api/security/audits", { method: "POST", body: { cwd: project, mode: "active" } })).toMatchObject({ status: 400, body: { code: "approval_required" } });
+  expect(await call(startAudit, "/api/security/audits", { method: "POST", body: { cwd: project, mode: "active", approved: true, revision: "stale" } })).toMatchObject({ status: 409, body: { code: "scope_conflict" } });
+  expect(await call(startAudit, "/api/security/audits", { method: "POST", body: { cwd: project, mode: "safe", revision: null } })).toMatchObject({ status: 400, body: { code: "invalid_request" } });
 
-  const started = await call(startAudit, "/api/security/audits", { method: "POST", body: { cwd: project, mode: "passive" } });
+  const started = await call(startAudit, "/api/security/audits", { method: "POST", body: { cwd: project, mode: "passive", revision: scopeResponse.body.revision } });
   expect(started.status).toBe(202);
   expect(started.body.audit.overview.level).toBe("running");
   const { id } = started.body.audit;
@@ -155,6 +158,12 @@ test("only finished checks can say a site is safe", () => {
   expect(level({ findings: [finding("https-missing", "high")], status: "cancelled" })).toBe("danger");
   expect(level({ checks: [{ id: "headers", state: "done" }, { id: "tls", state: "error" }] })).toBe("unknown");
   expect(level({ checks: [{ id: "tls", state: "skipped" }] })).toBe("unknown");
+  const partial = record({ checks: [{ id: "headers", state: "done" }, { id: "deps", state: "skipped" }] });
+  expect(overviewOf(partial)).toMatchObject({ level: "unknown", counts: { safe: 1, unfinished: 1 } });
+  expect(level({ ...partial, findings: [finding("csp-missing", "medium")], status: "interrupted" })).toBe("caution");
+  expect(level({ ...partial, findings: [finding("https-missing", "high")] })).toBe("danger");
+  expect(level({ checks: [{ id: "headers", state: "done" }, { id: "tls", state: "running" }] })).toBe("unknown");
+  expect(level({ checks: [] })).toBe("unknown");
   for (const status of ["failed", "cancelled", "interrupted"] as const) expect(level({ status })).toBe("unknown");
   expect(overviewOf(record({ findings: [finding("csp-missing", "medium")] })).counts).toEqual({ fixNow: 0, later: 1, safe: 1, unfinished: 0 });
 });

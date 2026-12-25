@@ -18,6 +18,19 @@ const STAGE_LABEL: Record<DeliveryStage, AnswerStatusMessageKey> = {
   failed: "delivery.stage.failed",
 };
 
+/** Keep the latest delivery status visible even with the phone's queue folded. */
+export function DeliverySummary({ rows }: { rows: readonly DeliveryRow[] }) {
+  const { st } = useAnswerStatusText();
+  const latest = rows.at(-1);
+  if (!latest) return null;
+  return (
+    <summary className="composer-delivery-summary">
+      <span>{st("delivery.title", { count: rows.length })}</span>
+      <span role="status" data-stage={latest.stage}>{st(KIND_LABEL[latest.kind])}: {st(STAGE_LABEL[latest.stage])}</span>
+    </summary>
+  );
+}
+
 /**
  * 입력창 위 큐 패널의 행들. 종류(지금 지시·완료 후 요청)와 관측된 전달 단계를 글로 보여 준다.
  * 서버 큐에 있는 글만 거둘 수 있다. 기본으로 최근 행만 보이고, 이전 행은 펼쳐서 볼 수 있다.

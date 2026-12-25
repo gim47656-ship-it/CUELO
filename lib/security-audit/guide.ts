@@ -258,19 +258,22 @@ function describeOutcome(record: AuditRecord, counts: AuditOverview["counts"], t
     level: "danger", nextStep: act,
     headline: stopped ? `점검이 중간에 멈췄지만, 지금 바로 고칠 문제 ${counts.fixNow}건을 찾았습니다` : `지금 바로 고칠 문제가 ${counts.fixNow}건 있습니다`,
   };
+  if (first?.risk === "review") return {
+    level: "caution", nextStep: act,
+    headline: stopped ? `점검이 중간에 멈췄지만, 살펴볼 항목 ${counts.later}건을 찾았습니다` : `살펴볼 항목이 ${counts.later}건 있습니다`,
+  };
   if (stopped) return {
     level: "unknown", headline: "점검을 끝내지 못해 안전한지 판단할 수 없습니다",
     nextStep: record.status === "failed" ? "아래에 나온 이유를 해결한 뒤 다시 점검하세요." : "「다시 점검」을 눌러 끝까지 확인하세요.",
   };
-  if (first?.risk === "review") return { level: "caution", headline: `급한 문제는 없고, 살펴볼 항목이 ${counts.later}건 있습니다`, nextStep: act };
   // Nothing serious was found, but only finished checks can say so.
-  if (counts.unfinished || !counts.safe && !counts.later) return {
-    level: "unknown", headline: "확인하지 못한 항목이 있어 안전하다고 말할 수 없습니다",
-    nextStep: "사이트가 켜져 있는지 확인하고 다시 점검하세요.",
+  if (counts.unfinished || !record.checks.length || record.error) return {
+    level: "unknown", headline: counts.unfinished ? `${record.checks.length}개 중 ${counts.unfinished}개 항목을 확인하지 못했습니다` : "점검 결과가 불완전합니다",
+    nextStep: "확인하지 못한 항목과 이유를 살펴보고 다시 점검하세요.",
   };
   return {
     level: "safe", headline: "점검한 항목에서 급한 문제를 찾지 못했습니다",
-    nextStep: first ? `지금 꼭 할 일은 없습니다. 여유가 있을 때 참고 항목 ${counts.later}건을 살펴보세요.` : "지금 할 일은 없습니다. 사이트를 크게 바꾼 뒤 다시 점검하세요.",
+    nextStep: first ? `여유가 있을 때 참고 항목 ${counts.later}건을 살펴보세요.` : "관리자 권한 등 자동으로 알 수 없는 운영 설정도 직접 확인하세요.",
   };
 }
 
@@ -281,7 +284,7 @@ export function overviewOf(record: AuditRecord): AuditOverview {
   const counts = {
     fixNow, later: risks.length - fixNow,
     safe: record.checks.filter((check) => check.state === "done" && !found.has(check.id)).length,
-    unfinished: record.checks.filter((check) => check.state === "error" || (check.state === "pending" && record.status !== "running")).length,
+    unfinished: record.checks.filter((check) => check.state !== "done" && (record.status !== "running" || check.state === "error" || check.state === "skipped")).length,
   };
   // Findings are saved worst first.
   const top = record.findings[0];

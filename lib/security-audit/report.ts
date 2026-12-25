@@ -10,11 +10,11 @@ const code = (value: string) => `\`\`\`text\n${value.replaceAll("```", "'''")}\n
 export function buildReport(record: AuditRecord): string {
   const counts = countSeverities(record.findings);
   const overview = overviewOf(record);
-  const unfinished = record.checks.filter((check) => check.state === "error");
+  const { unfinished } = overview.counts;
   const lines = [
     `# 보안점검 보고서: ${inline(record.project)}`, "",
     `**${overview.levelLabel}: ${inline(overview.headline)}**`, "",
-    `지금 바로 고칠 문제 ${overview.counts.fixNow}건, 여유 있을 때 볼 항목 ${overview.counts.later}건, 안전 확인 ${overview.counts.safe}건`, "",
+    `지금 바로 고칠 문제 ${overview.counts.fixNow}건, 여유 있을 때 볼 항목 ${overview.counts.later}건, 이상 없는 항목 ${overview.counts.safe}개`, "",
     `먼저 할 일: ${inline(overview.nextStep)}`, "",
     `- 점검 번호: ${record.id}`,
     `- 상태: ${STATUS_LABELS[record.status]}`,
@@ -26,15 +26,15 @@ export function buildReport(record: AuditRecord): string {
   ];
   if (record.error) lines.push(`점검을 끝내지 못한 이유: ${inline(record.error)}`, "");
   lines.push("## 요약", "", "| 심각도 | 개수 |", "| --- | ---: |", ...SEVERITIES.map((severity) => `| ${SEVERITY_LABELS[severity]} | ${counts[severity]} |`), "");
-  if (unfinished.length) lines.push(`끝내지 못한 항목이 ${unfinished.length}개 있어, 발견 사항이 없는 부분도 안전하다고 볼 수 없습니다.`, "");
+  if (unfinished) lines.push(`확인하지 못한 항목이 ${unfinished}개 있습니다. 그 부분은 안전한지 알 수 없습니다.`, "");
   if (record.comparison) lines.push(
-    `지난 점검(${record.comparison.previousId})과 비교: 해결됨 ${overview.changes?.resolved}건, 새로 발견됨 ${overview.changes?.added}건, 그대로 ${overview.changes?.unchanged}건`, "",
+    `지난 점검(${record.comparison.previousId})과 비교: 해결됨 ${overview.changes?.resolved}건, 새로 발견됨 ${overview.changes?.added}건, 그대로 ${overview.changes?.unchanged}건, 비교 못 함 ${overview.changes?.notCompared}건`, "",
     ...record.comparison.resolved.map((finding) => `- 해결: ${inline(finding.title)} (${inline(finding.target)})`), "",
   );
   lines.push("## 점검 항목", "", "| 항목 | 결과 | 비고 |", "| --- | --- | --- |",
     ...record.checks.map((check) => `| ${CHECK_LABELS[check.id] ?? check.id} | ${STATE_LABELS[check.state]} | ${inline(check.note ?? "")} |`), "");
   lines.push("## 발견 사항", "");
-  if (!record.findings.length) lines.push("끝낸 점검 항목에서 발견한 문제가 없습니다.", "");
+  if (!record.findings.length) lines.push(overview.level === "safe" ? "끝낸 점검 항목에서 발견한 문제가 없습니다." : "확인하지 못한 부분은 판단을 보류합니다.", "");
   for (const [index, finding] of record.findings.entries()) {
     const guide = explainFinding(finding);
     lines.push(

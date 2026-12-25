@@ -83,3 +83,32 @@ test("Enter sends the typed text and clears the field; Shift+Enter and Enter dur
     await view.cleanup();
   }
 });
+
+test("phone Return does not interrupt a run; the two actions send separate messages with the chosen timing", async () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const sent: string[][] = [];
+  try {
+    await settle(() => dom.window.happyDOM.setViewport({ width: 360 }));
+    await settle(() => root.render(
+      <I18nProvider>
+        <ChatInput onSend={unexpected} onAbort={unexpected} isStreaming
+          onSteer={(text) => { sent.push(["now", text]); }} onFollowUp={(text) => { sent.push(["later", text]); }} />
+      </I18nProvider>,
+    ));
+    const field = document.querySelector<HTMLTextAreaElement>("textarea.chat-composer-textarea")!;
+    await settle(() => typeInto(field, "첫 줄"));
+    await settle(() => pressKey(field, "Enter"));
+    assert.deepEqual(sent, []);
+    assert.equal(field.value, "첫 줄");
+    await settle(() => typeInto(field, "첫 줄\n다음 줄"));
+    await settle(() => document.querySelector<HTMLButtonElement>(".composer-stream-action.is-followup")!.click());
+    assert.equal(field.value, "");
+    await settle(() => typeInto(field, "새 지시"));
+    await settle(() => document.querySelector<HTMLButtonElement>(".composer-stream-action.is-warning")!.click());
+    assert.deepEqual(sent, [["later", "첫 줄\n다음 줄"], ["now", "새 지시"]]);
+  } finally {
+    await settle(() => root.unmount());
+    document.body.replaceChildren();
+    await settle(() => dom.window.happyDOM.setViewport({ width: 1440 }));
+  }
+});

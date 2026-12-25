@@ -157,5 +157,6 @@ export async function listAuditIds(cwd: string): Promise<string[]> {
 
 export function summarize(record: AuditRecord): AuditSummary {
   const { id, mode, status, startedAt, finishedAt } = record;
-  return { id, mode, status, startedAt, finishedAt, counts: countSeverities(record.findings), unfinished: record.checks.filter((check) => check.state === "error").length, overview: overviewOf(record) };
+  const overview = overviewOf(record);
+  return { id, mode, status, startedAt, finishedAt, counts: countSeverities(record.findings), unfinished: overview.counts.unfinished, overview };
 }

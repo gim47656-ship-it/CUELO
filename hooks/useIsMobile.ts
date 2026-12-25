@@ -24,6 +24,8 @@ function createMediaStore(query: string) {
 }
 
 const mobileStore = createMediaStore(MOBILE_QUERY);
+// A rotated phone still needs the touch composer. Do not change the workspace's panel breakpoints.
+const landscapeTouch = createMediaStore("(pointer: coarse) and (max-width: 1024px) and (max-height: 560px)");
 const compactWorkspaceStore = createMediaStore(COMPACT_WORKSPACE_QUERY);
 
 function getServerSnapshot(): boolean {
@@ -40,6 +42,12 @@ export function useIsMobile(): boolean {
     mobileStore.getSnapshot,
     getServerSnapshot,
   );
+}
+
+export function usePhoneComposer(): boolean {
+  const narrow = useIsMobile();
+  const landscape = useSyncExternalStore(landscapeTouch.subscribe, landscapeTouch.getSnapshot, getServerSnapshot);
+  return narrow || landscape;
 }
 
 /**

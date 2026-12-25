@@ -11,7 +11,7 @@ import type { SlashCommandInfo } from "@/lib/omp-types";
 import { clearDraft, getDraft, holdSubmittedAttachments, type SubmissionOutcome } from "@/lib/draft-store";
 import { getClipboardFiles, type AttachedDocument } from "@/lib/document-attachments";
 import type { AtQueryMatch } from "@/lib/file-fuzzy";
-import { useIsMobile } from "@/hooks/useIsMobile";
+import { usePhoneComposer } from "@/hooks/useIsMobile";
 import { useI18n } from "@/hooks/useI18n";
 import type { ThinkingCeiling } from "@/lib/thinking-ceiling";
 import { MAIN_PRESETS, type MainPresetSelection } from "@/lib/hanse-resource-client";
@@ -151,7 +151,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   usageBand,
 }: Props, ref) {
   const { t } = useI18n();
-  const isMobile = useIsMobile();
+  const isMobile = usePhoneComposer();
   const [value, setValue] = useState(() => (draftKey ? getDraft(draftKey)?.value ?? "" : ""));
   const picker = useModelPickerState();
   const { setModelDropdownOpen, setModelFilter } = picker;
@@ -480,16 +480,17 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       }
 
       if (e.key === "Enter" && !e.shiftKey) {
+        // On a phone, Return in a follow-up means a new line, not an interruption.
+        if (isMobile && isStreaming && !e.ctrlKey && !e.metaKey) return;
         e.preventDefault();
         if (isStreaming && (onSteer || onFollowUp)) {
-          // Default Enter sends as steer if available, else followup
-          sendQueued(onSteer ? "steer" : "followup");
+          sendQueued(onSteer && (!isMobile || !onFollowUp) ? "steer" : "followup");
         } else {
           handleSend();
         }
       }
     },
-    [isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atMatches, atActiveIndex, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, savedPromptOpen, savedPromptToken, savedPromptMenuRef, setAtActiveIndex, setAtMenuOpen, setHistoryActiveIndex, setSlashActiveIndex, setSlashMenuOpen, superMode]
+    [isMobile, isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atActiveIndex, atMatches, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, savedPromptOpen, savedPromptToken, savedPromptMenuRef, setAtActiveIndex, setAtMenuOpen, setHistoryActiveIndex, setSlashActiveIndex, setSlashMenuOpen, superMode]
   );
 
   const handleInput = useCallback(() => {
@@ -588,8 +589,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     }
   }
 
-  // 휴대폰에서는 액션 줄을 한 줄로 둔다. 아래 컨트롤은 그때 실행 옵션 안으로 옮겨 가고,
-  // 실행 중에는 지시·후속 메시지가 비활성 모델 칩 자리로 내려가 입력란이 한 줄을 다 쓴다.
+  // Keep both timing choices below the field and the attachment button beside it on a busy phone.
   const attachButton = <AttachButton hasAttachments={Boolean(attachedImages.length || attachedDocuments.length)} fileInputRef={fileInputRef} />;
   const presetControl = onMainPresetChange && MAIN_PRESETS.length > 0 ? (
     <PresetChip
@@ -636,6 +636,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const superModeApplies = superMode && !isStreaming && isSuperModeEligible(commandValue);
   const streamActions = (
     <StreamActions
+      mobile={isMobile}
       onSteer={onSteer}
       onFollowUp={onFollowUp}
       sendQueued={sendQueued}
@@ -670,6 +671,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       />
       <div className="chat-column-cap" style={{ maxWidth: "var(--reading-measure)", margin: "0 auto" }}>
         <ComposerNotices
+          mobile={isMobile}
           modelError={modelError}
           modelScopeWarnings={modelScopeWarnings}
           deliveryRows={deliveryRows}
@@ -718,9 +720,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
               transition: "background 0.15s",
             } as React.CSSProperties}
           >
+          {isMobile && isStreaming && attachButton}
           <textarea
             className="chat-composer-textarea"
             ref={textareaRef}
+            enterKeyHint={isMobile && isStreaming ? "enter" : undefined}
             aria-controls={savedPromptOpen ? "saved-prompt-menu" : undefined}
             aria-describedby={superMode ? superModeNoticeId : undefined}
             value={value}
@@ -748,7 +752,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
             onPaste={handlePaste}
             placeholder={
               isStreaming && (onSteer || onFollowUp)
-                ? t("chat.steerPlaceholder")
+                ? t(isMobile ? "chat.mobileQueuePlaceholder" : "chat.steerPlaceholder")
                 : isStreaming ? t("chat.agentPlaceholder")
                 : t("chat.messagePlaceholder")
             }
@@ -912,7 +916,10 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 />
             )}
             {isMobile && isStreaming && (
-              <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+              <div className="composer-mobile-actions" onMouseDown={(event) => {
+                // Do not hide the soft keyboard between consecutive messages.
+                if (event.button === 0 && document.activeElement === textareaRef.current) event.preventDefault();
+              }}>
                 {streamActions}
               </div>
             )}
@@ -1008,10 +1015,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
                 boxShadow: "var(--seed-shadow-s2)",
               }}
             >
-            {/* 휴대폰: 액션 줄을 한 줄로 두려고 프리셋·추론·빠른 모드(실행 중이면 첨부까지)가 여기로 온다. */}
+            {/* 휴대폰에서 실행 옵션 안에 두는 모델 설정. */}
             {isMobile && (
               <>
-                {isStreaming && attachButton}
                 {presetControl}
                 {thinkingControl}
                 {fastControl}

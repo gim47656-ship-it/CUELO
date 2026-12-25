@@ -61,7 +61,7 @@ import {
 } from "@/hooks/useAgentSession";
 import { useSyncedDisplaySettings } from "@/hooks/useDisplaySettings";
 import { useDragDrop } from "@/hooks/useDragDrop";
-import { useIsMobile } from "@/hooks/useIsMobile";
+import { usePhoneComposer } from "@/hooks/useIsMobile";
 import { useSoftKeyboardOpen } from "@/hooks/useViewportHeight";
 import type { SessionStatsInfo } from "@/lib/omp-types";
 import type { OpenFileHandler } from "@/lib/file-links";
@@ -69,7 +69,8 @@ import type { UsageSnapshotController } from "@/hooks/useUsageSnapshot";
 import { latestAnswerCredential } from "@/lib/composer-usage";
 import { ComposerUsageBand } from "./ComposerUsageBand";
 import { parseDocumentPrompt } from "@/lib/document-attachments";
-import { ExtensionCustomPanel, ExtensionDialog, InboxQuestion } from "./chat-window/ExtensionDialog";
+import { ExtensionCustomPanel, ExtensionDialog } from "./chat-window/ExtensionDialog";
+import { QuestionInbox } from "./chat-window/QuestionInbox";
 import { WorkHandoff } from "./chat-window/WorkHandoff";
 import { ExtensionWidgets, GoalBar, NoticeShelf } from "./chat-window/DockBands";
 import { HistoricalTranscript } from "./chat-window/HistoricalTranscript";
@@ -191,7 +192,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   const { st } = useAnswerStatusText();
   // 휴대폰 키보드가 올라와 있으면 dock의 할 일 줄을 잠시 접어 대화가 보이게 한다.
   const softKeyboardOpen = useSoftKeyboardOpen();
-  const isMobile = useIsMobile();
+  const isMobile = usePhoneComposer();
   const keyboardCompact = softKeyboardOpen && isMobile;
 
   const cancelEndToneRef = useRef<(() => void) | undefined>(undefined);
@@ -1043,13 +1044,8 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
         >
           <div className="chat-column-cap" style={{ maxWidth: "var(--reading-measure)", margin: "0 auto" }}>
             {inboxQuestions.length > 0 && (
-              <details style={{ maxHeight: "35dvh", overflowY: "auto", background: "var(--bg-panel)", borderRadius: "var(--radius-control)" }}>
-                <summary style={{ cursor: "pointer", minHeight: 44, padding: "10px 16px", fontWeight: 600 }}>
-                  {t("chat.inboxQuestions", { count: inboxQuestions.length })}
-                </summary>
-                <p style={{ margin: "0 16px 8px", color: "var(--text-muted)", wordBreak: "keep-all", overflowWrap: "break-word" }}>{t("chat.inboxLifetime")}</p>
-                {inboxQuestions.map(request => <InboxQuestion key={request.id} request={request} onRespond={respondToInbox} />)}
-              </details>
+              <QuestionInbox key={session?.id} questions={inboxQuestions} onRespond={respondToInbox}
+                mobile={isMobile} keyboardOpen={keyboardCompact} />
             )}
             <GoalBar goal={goalStatus} t={t} />
             <ExtensionWidgets widgets={belowEditorWidgets} />

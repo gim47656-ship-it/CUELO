@@ -7,7 +7,7 @@ import { maskSensitive } from "./patterns";
 import { buildReport } from "./report";
 import { ScopeError, ScopeGuard, parseTarget } from "./scope";
 import { checkDependencies, checkSourceSecrets } from "./source-checks";
-import { auditDir, createAuditDir, listAuditIds, loadScope, readRecord, readRegularFile, summarize } from "./store";
+import { ScopeConflictError, auditDir, createAuditDir, listAuditIds, loadScope, readRecord, readRegularFile, summarize } from "./store";
 import { SEVERITIES, checksForMode, type AccessControlInput, type AuditMode, type AuditRecord, type AuditSummary, type CheckId, type SecurityScope } from "./types";
 import {
   SkipCheck, checkAccessControl, checkBaseline, checkClientSecrets, checkExposedFiles, checkHeaders, checkPii, checkTls,
@@ -68,13 +68,16 @@ const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(va
 const coverageOf = (scope: SecurityScope) => digest([scope.targets, scope.out_of_scope, scope.pii_paths]);
 
 /** `rerunOf` names the audit being repeated; it is refused when the saved scope has changed since. */
-export async function startAudit(cwd: string, mode: AuditMode, accessControl: AccessControlInput | null, rerunOf: string | null = null): Promise<AuditRecord> {
+export async function startAudit(cwd: string, mode: AuditMode, accessControl: AccessControlInput | null, rerunOf: string | null = null, revision?: string): Promise<AuditRecord> {
   if (live().has(cwd) || starting().has(cwd)) throw new AuditBusyError("이 프로젝트의 점검이 이미 진행 중입니다.");
   starting().add(cwd);
   try {
     const saved = await loadScope(cwd);
     if (!saved.exists) throw new ScopeError("점검 범위를 먼저 저장해 주세요.");
     if (saved.error) throw new ScopeError(saved.error);
+    if (revision !== undefined && revision !== saved.revision) {
+      throw new ScopeConflictError("저장한 뒤 점검 설정이 바뀌었습니다. 파일을 다시 불러와 확인한 뒤 시작해 주세요.");
+    }
     const scope = { ...saved.scope, mode };
     if (rerunOf !== null && (await getAudit(cwd, rerunOf))?.audit.coverage.scope !== coverageOf(scope)) {
       throw new ScopeError("이 점검 뒤에 점검 범위가 바뀌었습니다. 「새 점검」에서 지금 범위를 확인하고 시작해 주세요.");

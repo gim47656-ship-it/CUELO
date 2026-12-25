@@ -7,6 +7,7 @@ import { computePopupPlacement, preferredPopupHeight } from "@/lib/popup-placeme
 import type { ThinkingCeiling } from "@/lib/thinking-ceiling";
 import { PRESET_DEFAULT, PRESET_FULL } from "@/lib/tool-presets";
 import { ProviderIcon } from "../models-config/LazyProviderIcon";
+import { useAnswerStatusText } from "../answer-status/i18n";
 import type { AttachedImage } from "./attachments";
 import { MODEL_DROPDOWN_MAX_HEIGHT_PX } from "./ModelPicker";
 
@@ -506,7 +507,8 @@ export function SuperModeChip({ superMode, onToggle }: { superMode: boolean; onT
 }
 
 /** Steer and follow-up buttons that queue the typed message while a run is busy. */
-export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreamingMessage, isExtractingDocument }: {
+export function StreamActions({ mobile, onSteer, onFollowUp, sendQueued, canQueueStreamingMessage, isExtractingDocument }: {
+  mobile: boolean;
   onSteer?: QueuedSend;
   onFollowUp?: QueuedSend;
   sendQueued: (mode: "steer" | "followup") => Promise<void>;
@@ -514,10 +516,12 @@ export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreami
   isExtractingDocument: boolean;
 }) {
   const { t } = useI18n();
+  const { st } = useAnswerStatusText();
   return (
     <>
               {onSteer && (
                 <button
+                  type="button"
                   className="composer-stream-action is-warning"
                   onClick={() => sendQueued("steer")}
                   disabled={!canQueueStreamingMessage}
@@ -539,11 +543,12 @@ export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreami
                   <svg width="12" height="12" viewBox="0 0 10 10" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                     <path d="M5 1 L9 5 L5 9" /><line x1="1" y1="5" x2="9" y2="5" />
                   </svg>
-                  {t("chat.steer")}
+                  {mobile ? st("delivery.kind.steer") : t("chat.steer")}
                 </button>
               )}
               {onFollowUp && (
                 <button
+                  type="button"
                   className="composer-stream-action is-followup"
                   onClick={() => sendQueued("followup")}
                   disabled={!canQueueStreamingMessage}
@@ -566,7 +571,7 @@ export function StreamActions({ onSteer, onFollowUp, sendQueued, canQueueStreami
                     <line x1="5" y1="1" x2="5" y2="6" /><polyline points="2.5 3.5 5 1 7.5 3.5" />
                     <line x1="2" y1="9" x2="8" y2="9" />
                   </svg>
-                  {t("chat.followUp")}
+                  {mobile ? st("delivery.kind.followUp") : t("chat.followUp")}
                 </button>
               )}
     </>
