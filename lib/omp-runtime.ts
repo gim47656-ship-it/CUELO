@@ -1,10 +1,10 @@
 import {
   discoverAuthStorage,
   getAgentDir,
-  ModelRegistry,
   Settings,
 } from "@oh-my-pi/pi-coding-agent";
-import type { AuthStorage } from "@oh-my-pi/pi-coding-agent";
+import type { AuthStorage, ModelRegistry } from "@oh-my-pi/pi-coding-agent";
+import { OAuthRecoveryRegistry } from "./oauth-auth-recovery";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import { coverProviders } from "./harness-contracts/company-mask";
 import {
@@ -43,7 +43,7 @@ async function createRuntime(): Promise<OmpRuntime> {
   const authStorage = await discoverAuthStorage(agentDir);
   // Pinning the registry to this exact AuthStorage keeps credential_disabled
   // events flowing to the same instance the routes read from.
-  const modelRegistry = new ModelRegistry(authStorage);
+  const modelRegistry = new OAuthRecoveryRegistry(authStorage);
   await modelRegistry.refresh("online-if-uncached");
   coverProviders(modelRegistry);
   return { agentDir, settings, authStorage, modelRegistry };
