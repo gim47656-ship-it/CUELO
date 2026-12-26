@@ -287,6 +287,26 @@ test("phone_agent gets the exact arguments of the contract and a longer limit th
   }
 });
 
+test("ending the talk is never worked on in the phone's call app", async () => {
+  const run = (goal: string, request = "부탁") => delegate([[toolUse("phone_agent", { goal, readOnly: false, finished: true })]], { ok: true, text: "했다" }, undefined, undefined, request, [], undefined, ["phone_agent"]);
+  for (const goal of ["통화 종료", "현재 통화를 종료해 줘", "지금 진행 중인 통화 끊기", "현재 진행 중인 통화를 종료해 주세요.", "End the current call."]) {
+    for (const ended of [await run(goal), await run("알람 앱 열기", goal)]) {
+      expect([goal, ended.phone]).toEqual([goal, []]);
+      expect(ended.voice).toContain("네, 통화를 끊을게요.");
+    }
+  }
+  for (const goal of ["전화 앱에서 최근 통화 기록 보기", "카카오톡 대화방에서 마지막 메시지 읽기", "통화 녹음 앱 종료", "엄마와의 통화 종료"]) expect((await run(goal)).phone).toHaveLength(1);
+});
+
+test("a named sender's chat is read, not whatever came last", async () => {
+  const run = (from: string, phone: Parameters<typeof delegate>[7]) => delegate([[toolUse("read_messages", { from, finished: true })]], { ok: true, text: "저녁 먹자" }, undefined, undefined, "부탁", [], undefined, phone);
+  expect((await run("", ["read_messages", "phone_agent"])).phone).toEqual([["read_messages", {}]]);
+  const named = await run("엄마", ["read_messages", "phone_agent"]);
+  expect(named.phone).toEqual([["phone_agent", expect.objectContaining({ goal: expect.stringContaining("엄마"), readOnly: true })]]);
+  expect([named.voice, named.sawScreen]).toEqual(["<result>\n저녁 먹자\n</result>", true]);
+  expect((await run("엄마", ["read_messages"])).phone).toEqual([]);
+});
+
 test("phone_agent is offered only to an app that has it, and neither it nor what it read reaches the quick helper", async () => {
   const memory = await readGlassesMemory();
   expect(glassesInstructions(memory, ["open_app"])).not.toContain("phone_agent");
