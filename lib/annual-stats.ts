@@ -62,18 +62,28 @@ export async function summarize(now: number) {
 
     const models = new Map<string, { name: string; months: number[]; total: number }>();
     // Scan in batches so a year of replies doesn't stall interactive requests.
-    const replies = db.query<{ session_file: string; timestamp: number; model: string }, [number, number]>(
-      `SELECT session_file, timestamp, model FROM messages NOT INDEXED
-       WHERE timestamp BETWEEN ? AND ? AND purpose IS NULL AND model <> '' AND stop_reason NOT IN ('error', 'aborted')`,
+    const agents = new Set<string>();
+    let tokens = 0, agentTokens = 0;
+    type Row = { session_file: string; timestamp: number; model: string | null; agent_type: string; total_tokens: number };
+    const replies = db.query<Row, [number, number]>(
+      `SELECT session_file, timestamp, agent_type, total_tokens,
+              CASE WHEN purpose IS NULL AND stop_reason NOT IN ('error', 'aborted') THEN model END AS model
+       FROM messages NOT INDEXED WHERE timestamp BETWEEN ? AND ?`,
     );
     let rows = 0;
     let yieldAt = performance.now() + 45;
-    for (const { session_file, timestamp, model } of replies.iterate(start, now)) {
+    for (const { session_file, timestamp, model, agent_type, total_tokens } of replies.iterate(start, now)) {
       if (++rows % 2048 === 0 && performance.now() >= yieldAt) {
         await yieldLoop();
         yieldAt = performance.now() + 45;
       }
-      if (!PARENT_TRANSCRIPT_RE.test(session_file)) continue;
+      // The usage total already includes cache reads and writes. Also count billed auxiliary calls.
+      tokens += total_tokens;
+      if (agent_type === "subagent") {
+        agents.add(session_file);
+        agentTokens += total_tokens;
+      }
+      if (!model) continue;
       let data = models.get(model);
       if (!data) {
         data = { name: model, months: Array<number>(12).fill(0), total: 0 };
@@ -83,6 +93,7 @@ export async function summarize(now: number) {
       data.total++;
     }
     return { source: hostname(), at: now, prompts, sessions: sessions.size, maxPrompts, hours, days,
+      agents: agents.size, tokens, agentTokens,
       models: [...models.values()].sort((a, b) => b.total - a.total).map(({ name, months }) => ({ name, months })) };
   } finally {
     db.close();

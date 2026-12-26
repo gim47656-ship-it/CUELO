@@ -4,6 +4,9 @@ type Recap = {
   prompts: number;
   sessions: number;
   maxPrompts: number;
+  agents: number;
+  tokens: number;
+  agentTokens: number;
   hours: number[];
   days: Record<string, number>;
   models: { name: string; months: number[] }[];
@@ -56,7 +59,10 @@ h3 { font-size: 14px; font-weight: 650; }
 .top { margin: 14px 0 0; padding-bottom: .2em; color: #4b86ff; font-size: clamp(32px, calc(158cqi / var(--chars)), 96px); font-weight: 850; line-height: .98; letter-spacing: -.045em; overflow-wrap: anywhere; }
 .top span { display: block; }
 .note { color: #b4b4bc; }
-.chart { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; flex: 1; min-height: 190px; margin-top: 24px; }
+.usage { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 16px; padding-top: 12px; border-top: 1px solid #ffffff26; font-size: 13px; color: #c7c7ce; }
+.usage b { display: block; color: #fff; font-size: clamp(20px, 5.6cqi, 32px); letter-spacing: -.035em; }
+.usage small { font-size: 12px; }
+.chart { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; flex: 1; min-height: 130px; margin-top: 18px; }
 .month { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .track { display: flex; flex-direction: column; justify-content: flex-end; flex: 1; border-bottom: 1px solid #4a4a51; }
 .stack { display: flex; flex-direction: column-reverse; gap: 1px; border-radius: 4px 4px 0 0; overflow: hidden; }
@@ -154,11 +160,12 @@ const isCounts = (value: unknown, length: number): value is number[] => Array.is
 
 function parse(value: unknown): Recap {
   if (isObject(value)) {
-    const { prompts, sessions, maxPrompts, hours, days, models } = value;
+    const { prompts, sessions, maxPrompts, agents, tokens, agentTokens, hours, days, models } = value;
     if (isCount(prompts) && isCount(sessions) && isCount(maxPrompts) && isCounts(hours, 24)
+      && isCount(agents) && isCount(tokens) && isCount(agentTokens) && agentTokens <= tokens
       && isObject(days) && Object.values(days).every(isCount)
       && Array.isArray(models) && models.every((model: unknown) => isObject(model) && typeof model.name === "string" && isCounts(model.months, 12)))
-      return { prompts, sessions, maxPrompts, hours, days: days as Recap["days"], models: models as Recap["models"] };
+      return { prompts, sessions, maxPrompts, agents, tokens, agentTokens, hours, days: days as Recap["days"], models: models as Recap["models"] };
   }
   throw new Error("리캡 응답 형식이 올바르지 않습니다.");
 }
@@ -195,7 +202,8 @@ export async function collectRecap(sources: Source[]) {
     }
   });
   if (!hosts.size) throw new Error("연결된 호스트의 기록이 없습니다.");
-  const recap: Recap = { prompts: 0, sessions: 0, maxPrompts: 0, days: Object.create(null), hours: Array(24).fill(0), models: [] };
+  const recap: Recap = { prompts: 0, sessions: 0, maxPrompts: 0, agents: 0, tokens: 0, agentTokens: 0,
+    days: Object.create(null), hours: Array(24).fill(0), models: [] };
   const models = new Map<string, number[]>();
   const labels: string[] = [];
   for (const item of hosts.values()) {
@@ -205,6 +213,9 @@ export async function collectRecap(sources: Source[]) {
     labels.push(`${label} ${format(item.prompts)}개${saved}`);
     recap.prompts += item.prompts;
     recap.sessions += item.sessions;
+    recap.agents += item.agents;
+    recap.tokens += item.tokens;
+    recap.agentTokens += item.agentTokens;
     recap.maxPrompts = Math.max(recap.maxPrompts, item.maxPrompts);
     for (const [day, count] of Object.entries(item.days)) recap.days[day] = (recap.days[day] ?? 0) + count;
     recap.hours = recap.hours.map((count, i) => count + item.hours[i]!);
@@ -234,7 +245,10 @@ function splitName(name: string): string[] {
   return lines;
 }
 
-function modelPanel(models: Recap["models"]): HTMLElement {
+function modelPanel({ models, agents, tokens, agentTokens }: Recap): HTMLElement {
+  const usage = el("div", "usage",
+    el("div", "", "전체 토큰", el("b", "", format(tokens)), el("small", "", "캐시·서브에이전트 포함")),
+    el("div", "", "서브에이전트 세션", el("b", "", `${format(agents)}개`), el("small", "", `${format(agentTokens)} 토큰`)));
   const panel = el("section", "models", el("h3", "", "올해 가장 많이 함께한 모델"));
   const ranked = models
     .map((model) => ({ name: model.name.slice(model.name.lastIndexOf("/") + 1) || model.name, months: model.months, total: sum(model.months) }))
@@ -242,7 +256,7 @@ function modelPanel(models: Recap["models"]): HTMLElement {
     .sort((a, b) => b.total - a.total);
   const top = ranked[0];
   if (!top) {
-    panel.append(el("p", "note", "모델 응답 기록이 아직 없어요."));
+    panel.append(el("p", "note", "모델 응답 기록이 아직 없어요."), usage);
     return panel;
   }
   const rest = ranked.slice(NAMED_MODELS);
@@ -284,7 +298,7 @@ function modelPanel(models: Recap["models"]): HTMLElement {
     label.title = model.name;
     return el("li", "", swatch, label, el("b", "", format(model.total)));
   }));
-  panel.append(name, el("p", "note", `${format(top.total)}개의 답변을 함께 만들었어요`), chart, legend);
+  panel.append(name, el("p", "note", `서브에이전트 포함 ${format(top.total)}회 응답`), usage, chart, legend);
   return panel;
 }
 
@@ -332,8 +346,8 @@ function heatCard(days: [string, number][]): HTMLElement {
 
 function posterBody(recap: Recap): HTMLElement {
   const days = Object.entries(recap.days).filter(([date, count]) => date.startsWith(`${YEAR}-`) && count > 0).sort(([a], [b]) => (a < b ? -1 : 1));
-  return el("div", "grid", modelPanel(recap.models), el("div", "cards",
-    statCard("blue", "함께한 세션", recap.sessions, "개"),
+  return el("div", "grid", modelPanel(recap), el("div", "cards",
+    statCard("blue", "내 대화 세션", recap.sessions, "개"),
     statCard("pink", "한 세션 최다 프롬프트", recap.maxPrompts, "개"),
     hourCard(recap.hours),
     statCard("red", "보낸 프롬프트", recap.prompts, "개"),
@@ -389,7 +403,7 @@ export function mountRecap(host: HTMLElement, sources: () => Source[]): () => vo
     let next: HTMLElement;
     try {
       const { recap, labels, missing } = await collectRecap(sources());
-      const cards = recap.prompts || recap.sessions || recap.models.length
+      const cards = recap.prompts || recap.sessions || recap.models.length || recap.tokens || recap.agents
         ? posterBody(recap)
         : message("아직 올해 기록이 없어요", "CUELO와 나눈 대화가 생기면 여기에 모아 드릴게요.");
       const footer = el("div", "sources", ...labels.map(label => el("span", "", label)));
