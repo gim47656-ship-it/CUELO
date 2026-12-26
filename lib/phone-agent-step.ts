@@ -159,7 +159,7 @@ ops: 1 to 4 actions in order. Every reply costs the user more than a second, so 
 {"t":"xy","x":500,"y":120} a point, 0 to 1000 across and down the screen as in at
 {"t":"type","n":3,"text":"...","clear":true,"submit":true} clear empties the field first; submit presses search or enter, NEVER in a chat field. No tap on the field is needed before it
 {"t":"scroll","dir":"down"} down, up, left or right; optional "n" is the list
-{"t":"back"} {"t":"home"} {"t":"wait","ms":800}
+{"t":"back"} {"t":"home"} {"t":"wait","ms":800} wait only by itself, on a page that is still loading: after every other action the phone waits by itself until the screen is still
 doneAfter: true together with ops and answer when these ops complete the goal and nothing on the next screen has to be read or chosen, such as tapping play, typing a draft or sending it. ALWAYS use it then: it saves a whole step.
 done: true, without ops, when this screen or the memo already proves the goal is reached, or that it cannot be.
 answer: with done or doneAfter, what to tell the user in spoken Korean, at most three short sentences with the exact names, numbers and dates seen. Never claim what you neither saw nor do in these ops.
@@ -380,6 +380,8 @@ export function readPhonePlan(raw: string, step: PlanFor): PhonePlan {
       break;
     }
   }
+  // The phone lets the screen come to rest by itself, so a wait after the last action only costs the user time.
+  while (plan.ops.length > 1 && plan.ops.at(-1)?.t === "wait") plan.ops.pop();
   if (plan.ops.length === 0 && !plan.askUser) throw new UnusableReply("Planner gave no usable action");
   if (parsed.doneAfter === true) {
     // The answer tells of all the actions, so with any of them cut off the work is not over.

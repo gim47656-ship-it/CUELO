@@ -30,8 +30,10 @@ test("a request outside the contract is refused, and left-out fields get their d
 
 test("actions are rebuilt from known fields, and nothing runs past a broken one", () => {
   expect(plan({ ops: [{ t: "open", pkg: "com.example.map", uri: "examplemap://search?q=a", extra: 1 }, { t: "type", n: 3, text: "우유", submit: true }, { t: "wait", ms: 9000 }, { t: "wait", ms: 1 }, { t: "back" }] }).ops).toEqual([
-    { t: "open", pkg: "com.example.map", uri: "examplemap://search?q=a" }, { t: "type", n: 3, text: "우유", submit: true }, { t: "wait", ms: 2500 }, { t: "wait", ms: 200 },
+    { t: "open", pkg: "com.example.map", uri: "examplemap://search?q=a" }, { t: "type", n: 3, text: "우유", submit: true },
   ]);
+  expect(plan({ ops: [{ t: "tap", n: 1 }, { t: "wait", ms: 9000 }, { t: "home" }] }).ops).toEqual([{ t: "tap", n: 1 }, { t: "wait", ms: 2500 }, { t: "home" }]);
+  expect(plan({ ops: [{ t: "wait", ms: 1 }] }).ops).toEqual([{ t: "wait", ms: 200 }]);
   for (const broken of [
     { t: "shell", cmd: "x" }, { t: "tap", n: 99 }, { t: "tap" }, { t: "xy", x: 1001, y: 5 }, { t: "xy", x: -1, y: 5 }, { t: "xy", x: "5", y: 5 }, { t: "scroll", dir: "away" },
     { t: "type", n: 99, text: "a" }, { t: "type", n: 3 }, { t: "wait" }, { t: "open", pkg: "쇼핑" }, { t: "open", pkg: "a.b", uri: "intent://x#Intent;end" }, { t: "open", pkg: "a.b", uri: "file:///x" }, null,
