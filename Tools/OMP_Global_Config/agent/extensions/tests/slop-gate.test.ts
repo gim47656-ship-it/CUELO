@@ -15,7 +15,7 @@ import { spawnExec } from "../lib/cross-review";
 import { appendSlopRecord, classify, loadSlopConfig, mergeGateBlobs, middleDotLines, passFor, readSlopRecords, runSlopGate, sha256, SlopGateRefusal, trackable } from "../lib/slop-gate";
 import { htmlText, jsonStrings, literalStrings, pythonPath, extractVisible } from "../slop-gate/extract";
 import { headExtracted } from "../slop-gate/delta";
-import { buildReviewRequest, MAX_BATCH_CHARS, MAX_FILE_CHARS, MAX_PARALLEL_BATCHES, parseAnswer, resolveFiles, reviewFiles, resolveFindings, segmentText, SPLIT_CHARS, type Complete, type SlopDeps } from "../slop-gate/review";
+import { buildReviewRequest, MAX_BATCH_CHARS, MAX_FILE_CHARS, MAX_PARALLEL_BATCHES, readAnswer, resolveFiles, reviewFiles, resolveFindings, segmentText, SPLIT_CHARS, type Complete, type SlopDeps } from "../slop-gate/review";
 import { ReviewerCallError } from "../lib/cross-review";
 
 // 모델은 가짜다(결정론). 심사 흐름·원장·추적은 실제 코드가 실제 파일로 돈다.
@@ -548,11 +548,11 @@ describe("추출", () => {
   });
 
   test("답 해석: 펜스·앞뒤 말은 걷고, quote·rule이 빠진 finding은 답 전체를 거절한다", () => {
-    expect(parseAnswer("결과:\n```json\n{\"files\":[{\"id\":\"a1\",\"findings\":[]}]}\n```")).toEqual({ files: [{ id: "a1", findings: [] }] });
-    expect(parseAnswer("{\"files\":[{\"id\":\"a1\",\"findings\":[{\"quote\":\"\",\"rule\":\"x\",\"fix\":\"y\"}]}]}")).toBeUndefined();
-    expect(parseAnswer("no json")).toBeUndefined();
+    expect(readAnswer("결과:\n```json\n{\"files\":[{\"id\":\"a1\",\"findings\":[]}]}\n```").parsed).toEqual({ files: [{ id: "a1", findings: [] }] });
+    expect(readAnswer("{\"files\":[{\"id\":\"a1\",\"findings\":[{\"quote\":\"\",\"rule\":\"x\",\"fix\":\"y\"}]}]}").parsed).toBeUndefined();
+    expect(readAnswer("no json").parsed).toBeUndefined();
     // 같은 파일 id가 두 번이면 깨끗한 항목 뒤에 finding을 숨길 수 있어 답 전체를 거절한다.
-    expect(parseAnswer("{\"files\":[{\"id\":\"a1\",\"findings\":[]},{\"id\":\"a1\",\"findings\":[{\"quote\":\"q\",\"rule\":\"r\",\"fix\":\"f\"}]}]}")).toBeUndefined();
+    expect(readAnswer("{\"files\":[{\"id\":\"a1\",\"findings\":[]},{\"id\":\"a1\",\"findings\":[{\"quote\":\"q\",\"rule\":\"r\",\"fix\":\"f\"}]}]}").parsed).toBeUndefined();
   });
 
   test.skipIf(!existsSync(pythonPath()))("pptx에서 슬라이드·표·노트 글을 뽑는다(관리 Python 환경)", async () => {
@@ -1251,7 +1251,7 @@ describe("reviewer 실패 진단: 실제 원인과 원문을 남기고, 실패�
   const passes = (cwd: string) => readSlopRecords(join(cwd, "ledger.jsonl")).filter((record) => record.type === "slop-pass");
 
   test("바르게 escape한 ASCII 따옴표는 그대로 읽는다", () => {
-    expect(parseAnswer('{"files":[{"id":"a1","findings":[{"quote":"그는 \\"혁신\\"이라 했다","rule":"humanizer:1","fix":"x"}]}]}')?.files[0]!.findings[0]!.quote).toBe('그는 "혁신"이라 했다');
+    expect(readAnswer('{"files":[{"id":"a1","findings":[{"quote":"그는 \\"혁신\\"이라 했다","rule":"humanizer:1","fix":"x"}]}]}').parsed?.files[0]!.findings[0]!.quote).toBe('그는 "혁신"이라 했다');
   });
 
   test("닫는 괄호가 빠진 필수 답은 파서 오류와 원문을 남기고 통과가 없다", async () => {

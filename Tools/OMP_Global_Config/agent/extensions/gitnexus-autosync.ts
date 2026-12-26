@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { processAlive } from "./lib/turn-jobs";
 
 /**
  * 새 main 세션이 시작될 때 cwd가 속한 git 저장소의 GitNexus 색인이 HEAD보다 뒤처졌으면
@@ -100,15 +101,6 @@ function execGit(args: string[], cwd: string): Promise<string> {
 /** Node 파일·프로세스 오류의 errno 코드. 오류 객체 모양이 아니면 undefined. */
 function errnoCode(error: unknown): string | undefined {
   return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
-}
-
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return errnoCode(error) === "EPERM";
-  }
 }
 
 /**

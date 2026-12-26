@@ -1654,8 +1654,10 @@ test("legacy material key reconnects a reworded request under the same policy", 
   f.data.answer = () => new Error("offline");
   const first = await f.review();
   const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
-  const policy = ["../lib/cross-review.ts", "../cross-review.ts", "../../rules/harness-policy.json", "../../rules/cross-review-procedure.md"]
-    .map(path => hash(fs.readFileSync(new URL(path, import.meta.url)))).join(":");
+  const modules = new URL("../lib/cross-review/", import.meta.url);
+  const library = hash(fs.readdirSync(modules).filter(name => name.endsWith(".ts")).sort().map(name => hash(fs.readFileSync(new URL(name, modules)))).join(":"));
+  const policy = [library, ...["../cross-review.ts", "../../rules/harness-policy.json", "../../rules/cross-review-procedure.md"]
+    .map(path => hash(fs.readFileSync(new URL(path, import.meta.url))))].join(":");
   const rows = f.deps.readAll().map(row => row.type !== "cross-review" ? row : { ...row, materialPlan: hash(JSON.stringify([
     row.root, null, JSON.stringify(row.files.map(file => [file.path, file.blob])), "[]", "[]", [check], { [check]: "" },
     false, policy, policy, f.data.policy, row.reviewers.map(reviewer => [reviewer.family, reviewer.model]),

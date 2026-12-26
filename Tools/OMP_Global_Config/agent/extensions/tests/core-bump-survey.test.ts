@@ -51,6 +51,59 @@ test("resolves settings definition aliases and finite generated IDs, rejecting u
   expect(factory).toMatchObject([{ id: "tools.alias", symbol: "cfgFactory", defaultValue: "true" }]);
 });
 
+test("reports a default that changed behind a constant declared in another file or package", () => {
+  const file = "src/session/settings.ts";
+  const text = `import { register } from "../config/registry";
+    import { DEFAULT_ORDER } from "./compaction";
+    import { LIMIT, BAR, build } from "@oh-my-pi/pi-wire/limits";
+    import rules from "./rules.json" with { type: "json" };
+    export const cfgOrder = register({ id: "compaction.methodOrder", default: [...DEFAULT_ORDER] });
+    export const cfgLimit = register({ id: "tools.limit", default: LIMIT });
+    export const cfgLeft = register({ id: "tools.left", default: BAR.left });
+    export const cfgModel = register({ id: "tools.model", default: rules.models[0] });
+    export const cfgUrl = register({ id: "tools.url", default: build("/v1") });
+    export const cfgSame = register({ id: "tools.same", default: BAR.right });
+  `;
+  const upstream = (order: string, limit: number, left: string, model: string, host: string): Record<string, string> => ({
+    "src/session/compaction/index.ts": 'export * from "./registry";',
+    "src/session/compaction/registry.ts": `export const DEFAULT_ORDER: string[] = [${order}];`,
+    "src/session/rules.json": JSON.stringify({ models: [model, "other"] }),
+    "../pi-wire/package.json": JSON.stringify({ exports: { "./*": { types: "./dist/*.d.ts", import: "./src/*.ts" } } }),
+    "../pi-wire/src/limits.ts": `const HOST = "${host}"; const LIMIT_VALUE = ${limit}; export { LIMIT_VALUE as LIMIT };
+      export const BAR = { left: ["${left}"], right: ["r"] } as const;
+      export function build(path: string) { return HOST + path; }`,
+  });
+  const read = (files: Record<string, string>) => readSettings(file, text, path => files[path]);
+  const before = read(upstream('"remote", "snapcompact"', 1, "a", "m1", "old"));
+  const after = read(upstream('"remote", "handoff"', 2, "b", "m2", "new"));
+  const { added, removed, defaults } = diffSettings(before, after);
+  expect([added, removed]).toEqual([[], []]);
+  expect(defaults.map(row => [row.after.id, row.before.defaultValue, row.after.defaultValue]).slice(0, 4)).toEqual([
+    ["compaction.methodOrder", '["remote", "snapcompact"]', '["remote", "handoff"]'],
+    ["tools.limit", "1", "2"],
+    ["tools.left", '["a"]', '["b"]'],
+    ["tools.model", '"m1"', '"m2"'],
+  ]);
+  expect(defaults.slice(4).map(row => row.after.id)).toEqual(["tools.url"]);
+  expect(defaults[4].after.defaultValue).toContain('HOST = "new"');
+});
+
+test("follows namespace members, constants behind a computed constant, and cycles", () => {
+  const read = (defaultValue: string, files: Record<string, string>) => readSettings("src/tools/settings.ts",
+    `import { register } from "../config/registry"; import * as D from "./d"; import { T, E, A } from "./d"; register({ id: "a.b", default: ${defaultValue} });`,
+    path => files[path])[0].defaultValue;
+  const module = (n: number) => ({
+    "src/tools/d.ts": `const N = ${n}; export const T = N * 10; export const V = ${n}; export * as E from "./e";
+      export const A = [() => B]; export const B = [() => A, N]; export function f() { return T; }`,
+    "src/tools/e.ts": `export const X = ${n};`,
+  });
+  expect(read("D.V", module(2))).toBe("2");
+  expect(read("E.X", module(2))).toBe("2");
+  for (const value of ["D.V", "D.V + 1", "E.X", "E.X + 1", "D.E.X", "T + 1", "D.T + 1", "D.f()", "A", "[() => A]"]) {
+    expect([value, read(value, module(1))]).not.toEqual([value, read(value, module(2))]);
+  }
+});
+
 test("flags historical aliases still referenced against the new settings schema", () => {
   const lines = [
     'lib/i18n/settings-ko.json:8: "tools.xdev": {',

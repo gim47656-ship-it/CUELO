@@ -1694,9 +1694,14 @@ describe("Maker live-resource cleanup guard", () => {
       .toMatchObject({ block: true });
     expect(await harness.emit("tool_call", bashCall("del-2", "rm -rf .cuelo-rollback-20260927-145500-1234")))
       .toBeUndefined();
-    expect(await harness.emit("tool_call", bashCall("del-3", "powershell -File /tmp/deploy-live.ps1 -CleanupArtifacts -ConfirmCleanup")))
+    // 셸 문법대로 본다: 래퍼·이어 붙인 명령 뒤의 삭제는 잡고 따옴표 안의 글은 삭제가 아니다.
+    // 글롭 대상은 접두로 겹친다. 글롭이 아닌 대상은 이름 전체가 같아야 한다.
+    expect(await harness.emit("tool_call", bashCall("del-glob", "rm -rf .cuelo-*"))).toMatchObject({ block: true });
+    expect(await harness.emit("tool_call", bashCall("del-short", "rm -rf .cuelo-sta"))).toBeUndefined();
+    expect(await harness.emit("tool_call", bashCall("del-other-glob", "rm -rf .omp-web-*"))).toBeUndefined();
+    expect(await harness.emit("tool_call", bashCall("del-wrapped", "cd /srv && sudo rm --recursive -f .cuelo-stage-20260927-145500-1234")))
       .toMatchObject({ block: true, reason: expect.stringContaining("bash-1") });
-    expect(await harness.emit("tool_call", bashCall("echo-cleanup", "echo deploy-live.ps1 -CleanupArtifacts -ConfirmCleanup")))
+    expect(await harness.emit("tool_call", bashCall("quoted", "echo 'note; rm -rf .cuelo-stage-20260927-145500-1234'")))
       .toBeUndefined();
     expect(await harness.emit("tool_call", bashCall("del-3b", "rm -rf .omp-web-rollback-20260927-145500-1234")))
       .toBeUndefined();
@@ -1721,13 +1726,13 @@ describe("Maker live-resource cleanup guard", () => {
       input: { command, async: true }, isError: false,
       details: { async: { state: "running", jobId: "bash-du", type: "bash" } },
     });
-    expect(await harness.emit("tool_call", bashCall("cleanup", "powershell -File F:/CUELO/Tools/CUELO_Setup/deploy-live.ps1 -CleanupArtifacts -ConfirmCleanup")))
+    expect(await harness.emit("tool_call", bashCall("cleanup", "rm -rf .omp-web-rollback-20260927")))
       .toMatchObject({ block: true, reason: expect.stringContaining("bash-du") });
     expect(await harness.emit("tool_call", bashCall("other", "rm -rf /tmp/independent")))
       .toBeUndefined();
   });
 
-  test("name 서비스의 점유는 종료 관측 뒤 풀고 unrelated·dry-run은 통과한다", async () => {
+  test("name 서비스의 점유는 종료 관측 뒤 풀고 unrelated는 통과한다", async () => {
     const harness = createHarness();
     const command = "bun run dev --dir /tmp/build-assets";
     await harness.emit("tool_call", {
@@ -1741,8 +1746,6 @@ describe("Maker live-resource cleanup guard", () => {
     expect(await harness.emit("tool_call", bashCall("del-a", "Remove-Item -LiteralPath /tmp/build-assets -Recurse -Force")))
       .toMatchObject({ block: true, reason: expect.stringContaining("proc://my-dev/kill") });
     expect(await harness.emit("tool_call", bashCall("del-b", "rmdir /tmp/build-other")))
-      .toBeUndefined();
-    expect(await harness.emit("tool_call", bashCall("dry", "powershell -File /tmp/deploy-live.ps1 -CleanupArtifacts")))
       .toBeUndefined();
     await harness.emit("tool_result", {
       type: "tool_result", toolCallId: "read-stopping", toolName: "read",

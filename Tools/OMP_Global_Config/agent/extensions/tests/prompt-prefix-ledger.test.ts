@@ -348,6 +348,14 @@ describe("prompt prefix ledger", () => {
     expect(h.breaks()).toEqual([expect.objectContaining({ kind: "rewrite", index: 0 })]);
   });
 
+  test("머리 지문 기록이 실패해도 메시지 비교는 이어진다", () => {
+    const h = harness([], undefined, PROMPT_PREFIX_LEDGER_TYPE);
+    h.send(conversation(big("앞")));
+    h.send(conversation(big("뒤")));
+    expect(h.records()).toHaveLength(1);
+    expect(h.breaks()).toMatchObject([{ kind: "rewrite", index: 0 }]);
+  });
+
   test("다른 세션으로 바뀌거나 분기를 옮기면 이전 기준과 비교하지 않는다", () => {
     const h = harness();
     h.send(conversation());

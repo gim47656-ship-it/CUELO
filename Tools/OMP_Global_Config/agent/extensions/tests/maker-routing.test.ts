@@ -141,6 +141,16 @@ describe("task candidate and reservation admission", () => {
     expect(await h.beforeTask({ isolated: true, tasks: [{ ...right, isolated: false }] }, "shared")).toMatchObject({ block: true });
   });
 
+  test("an overlap caused by prose in OWNED_PATHS says so; a real path overlap does not", async () => {
+    const prose = await harness().beforeTask({ tasks: [item("A", "a.ts (시험, 관련 문서 포함)"), item("B", "b.ts (화면, 관련 문서 포함)")] }, "prose");
+    expect(prose).toMatchObject({ block: true, reason: expect.stringContaining("설명으로 보이는 항목이 있습니다: '관련 문서 포함)'") });
+    const real = await harness().beforeTask({ tasks: [item("A", "src/"), item("B", "src/b.ts")] }, "real");
+    expect(real).toMatchObject({ block: true, reason: expect.not.stringContaining("설명으로 보이는") });
+    const h = harness();
+    await h.beforeTask(item("Held", "관련 문서"), "held");
+    expect(await h.beforeTask(item("Next", "관련 문서"), "next")).toMatchObject({ block: true, reason: expect.stringContaining("'관련 문서'") });
+  });
+
   test("missing, blank and non-string solutionSpace reject the batch without reserving its valid sibling", async () => {
     const h = harness();
     const good = item("Good", "a.ts");

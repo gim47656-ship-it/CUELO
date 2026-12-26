@@ -337,7 +337,7 @@ export default function promptPrefixLedger(pi: ExtensionAPI, clock: () => number
   pi.on("before_provider_request", (event, ctx) => {
     if (!submittedCapturePrompt && isAutoLearnCapture(event.payload, ctx)) return;
     const record = promptPrefixRecord(event.payload);
-    if (record && record.key !== lastRecordedKey(ctx)) pi.appendEntry(PROMPT_PREFIX_LEDGER_TYPE, record);
+    if (record && record.key !== lastRecordedKey(ctx)) append(PROMPT_PREFIX_LEDGER_TYPE, record);
 
     const units = wireUnits(event.payload);
     if (!units) return;

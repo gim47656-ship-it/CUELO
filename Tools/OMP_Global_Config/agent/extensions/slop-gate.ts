@@ -17,7 +17,7 @@ import { reviewFiles, resolveFindings, SlopCheckRefusal, type Judge, type Lang, 
 export const SLOP_JUDGE_ROLE = "slopJudge";
 /**
  * agy 판정 상한. 2026-12-06 사용자 결정(「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」)으로 300초에서 cross_review agy 자리와 같은
- * 480초로 올렸다. 2026-12-07 네온 high 고정(판정 136~203초 실측)에 맞춰 720초로 올렸다. 이 시간이 지나야 기존 reviewer가 판정하므로
+ * 480초로, 2026-12-07 네온 high 고정에 맞춰 720초로 올렸다. 2026-12-17 판정 모델이 Neon medium으로 내려와 300초로 줄였다. 이 시간이 지나야 기존 reviewer가 판정하므로
  * 그만큼 slop_check가 늦게 끝날 수 있다.
  */
 const AGY_JUDGE_TIMEOUT_MS = 300_000;

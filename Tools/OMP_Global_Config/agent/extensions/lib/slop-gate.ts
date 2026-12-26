@@ -18,7 +18,7 @@ import type { AuthorizeWaiver } from "../../tools/git-finalizer/waiver-origin";
 
 /**
  * 프로젝트가 더하는 보이는 산출물. 저장소(또는 cwd) 루트의 `.slop-gate.json`: `{ "visible": ["glob"] }`.
- * 보이는 산출물을 빼는 설정은 없다: 유일한 면제는 사용자가 지시한 slopGateWaiver(기록됨)다.
+ * 보이는 산출물을 빼는 설정은 없다: 유일한 면제는 사유를 적은 slopGateWaiver(기록됨)다.
  */
 export interface SlopConfig { visible?: string[] }
 export const CONFIG_FILE = ".slop-gate.json";
@@ -422,7 +422,7 @@ export async function runSlopGate(options: SlopGateOptions): Promise<SlopGateOut
         ] : []),
         ...links.map((link) => `slop-gate: ${link} is a symlink; the gate does not read through links, so its visible content is unchecked. Commit the file itself instead of a link.`),
         ...rawData.map((file) => `(not gated) ${file.path}: ${file.reason}`),
-        "A waiver (slopGateWaiver) is allowed only on the user's explicit instruction and is recorded in the slop-gate ledger.",
+        "A waiver (slopGateWaiver) needs a specific reason and is recorded in the slop-gate ledger.",
       ].join("\n"));
     }
     const scope = {

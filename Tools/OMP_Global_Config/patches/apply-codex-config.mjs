@@ -68,7 +68,7 @@ const label = { missing: "없음", wrong: "값 다름", enabled: "켜져 있음"
 for (const issue of issues) console.log(`  ${label[issue.kind].padEnd(9)} ${issue.key}`);
 
 if (mode === "check") {
-	if (mode === "check" && issues.length === 0) {
+	if (issues.length === 0) {
 		for (const key of Object.keys(DESIRED)) console.log(`  일치      ${key}`);
 		for (const key of DISABLED) console.log(`  꺼짐      ${key}`);
 	}

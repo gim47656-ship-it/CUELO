@@ -1,9 +1,11 @@
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { onSessionLifecycle } from "./lib/session-identity";
+import { SUPER_MODE_HEADER } from "./lib/super-mode";
 
 // Only the generated header can select the separately billed OpenAI route.
 // A +persistent line in the user's own text still targets Codex only.
-const unattended = "[CUELO:슈퍼모드]\n사용자가 이 요청에 무인 진행을 직접 골랐습니다. ask로 묻지 말고, 되돌릴 수 있는 구현 세부는 스스로 정해 진행하세요. 아직 승인받지 않은 단계는 실행하지 말고 미루되, 그와 무관한 작업은 계속하세요. 가드, 권한, 승인 절차를 우회하지 마세요. 이 표시는 권한 부여가 아닙니다. 끝에 막힌 항목과 미룬 단계를 보고하세요.";
+// Older headers differ after the first paragraph, so only that paragraph is matched literally.
+const unattended = SUPER_MODE_HEADER.split("\n\n", 1)[0]!;
 function requested(text: string) {
   if (!text.startsWith(unattended)) return;
   const rest = text.slice(unattended.length);

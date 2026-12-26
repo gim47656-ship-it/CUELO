@@ -2,7 +2,7 @@
 description: Before cross_review.
 ---
 
-계열 교차검증. 목적은 결함을 많이 찾는 것이 아니라 사용자가 요청한 작업을 안전하고 정확하게 끝내는 것이다. review는 Main과 Maker가 부르고 resolve는 Main 전용이다. 세부 동작의 정본은 `extensions/lib/cross-review.ts`다.
+계열 교차검증. 목적은 결함을 많이 찾는 것이 아니라 사용자가 요청한 작업을 안전하고 정확하게 끝내는 것이다. review는 Main과 Maker가 부르고 resolve는 Main 전용이다. 세부 동작의 정본은 `extensions/lib/cross-review.ts`와 `extensions/lib/cross-review/`다.
 
 ## 역할과 무엇이 통과를 막는가 (2026-12-07)
 

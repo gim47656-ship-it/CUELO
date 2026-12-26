@@ -76,8 +76,8 @@ export function failedModel(error: unknown, requested: string): string { return 
 /** collect 결과. chunks는 안전 필터를 통과한 `<file>` 블록이며 지시문은 호출 도구가 붙인다. */
 export interface Collected { chunks: string[]; notes: string[]; failed: boolean }
 
-function slash(path: string): string { return path.replaceAll("\\", "/"); }
-function inside(rel: string): boolean { return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel); }
+export function slash(path: string): string { return path.replaceAll("\\", "/"); }
+export function inside(rel: string): boolean { return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel); }
 /** 비밀 이름·확장자는 파일 이름(마지막 경로 조각)에서만 본다. 폴더 이름까지 보면 `29-token-saving/` 같은 기록 폴더가
  *  `token`에 걸려 통째로 빠졌다(2026-10-30 사용자 결정). skim·draft·slop-gate가 같은 판정을 쓴다.
  *  소스 코드 파일은 이름의 auth·token 단어만으로는 빼지 않고 SECRET_CONTENT 내용 검사에 맡긴다. 코어의

@@ -33,7 +33,7 @@ globs: ["Tools/OMP_Global_Config/**", "Tools/CUELO_Setup/**"]
 
 ## CUELO 화면 검증 경로
 
-- 검증 시작 전에 현재 `vendor/omp-web/package.json` scripts와 `next.config.ts`, 기존 유효
+- 검증 시작 전에 저장소 루트의 `package.json` scripts와 `next.config.ts`, 기존 유효
   stage를 확인한다. SDK의 TypeScript·`bun:` 외부화를 webpack이 담당하는 구성에서는
   Turbopack으로 임의 전환하지 않는다. 그 계약이 바뀌면 현재 소스 근거를 우선한다.
 - 격리 서버·빌드의 `NODE_ENV`·`HOME`·`USERPROFILE`을 용도에 맞게 명시하고 같은 source와

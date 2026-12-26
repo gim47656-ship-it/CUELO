@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
 
@@ -160,41 +160,168 @@ async function fetchVersion(cache: string, v: string) {
 
 type Setting = { id: string; symbol?: string; defaultValue?: string; file: string; line: number };
 const printer = ts.createPrinter({ removeComments: true });
-const sourceFile = (file: string, text: string) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+const sourceFile = (file: string, text: string, kind?: ts.ScriptKind) => ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind);
 const lineAt = (file: ts.SourceFile, node: ts.Node) => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
 
-export function readSettings(file: string, text: string, loadRelative?: (path: string) => string): Setting[] {
-  const source = sourceFile(file, text);
-  const register = new Set<string>();
-  const constants = new Map<string, ts.Expression>();
-  const imported = new Map<string, { file: string; name: string }>();
-  const collect = (file: ts.SourceFile) => file.statements.flatMap(node => ts.isVariableStatement(node) && (node.declarationList.flags & ts.NodeFlags.Const) ? [...node.declarationList.declarations] : []);
-  for (const decl of collect(source)) if (ts.isIdentifier(decl.name) && decl.initializer) constants.set(decl.name.text, decl.initializer);
+// Reads a file by its path relative to the coding-agent package (a sibling package starts with "../"); undefined when absent.
+type Loader = (path: string) => string | undefined;
+type Declared = ts.Expression | ts.FunctionDeclaration;
+type Module = { file: string; source: ts.SourceFile; constants: Map<string, Declared>; links: Map<string, { from: string; name: string }>; stars: string[] };
+
+function readModule(file: string, text: string): Module {
+  // A JSON module is its own default export.
+  const source = file.endsWith(".json") ? sourceFile(file, `export default (${text});`, ts.ScriptKind.TS) : sourceFile(file, text);
+  const module: Module = { file, source, constants: new Map(), links: new Map(), stars: [] };
+  const { constants, links, stars } = module;
   for (const node of source.statements) {
-    if (!ts.isImportDeclaration(node) || !ts.isStringLiteral(node.moduleSpecifier) || !node.moduleSpecifier.text.startsWith(".")) continue;
-    const bindings = node.importClause?.namedBindings;
-    if (!bindings || !ts.isNamedImports(bindings)) continue;
-    const target = join(dirname(file), node.moduleSpecifier.text).replace(/\.ts$/, "") + ".ts";
-    for (const spec of bindings.elements) {
-      const name = (spec.propertyName ?? spec.name).text;
-      if (target === "src/config/registry.ts" && name === "register") register.add(spec.name.text);
-      else imported.set(spec.name.text, { file: target, name });
+    if (ts.isVariableStatement(node) && node.declarationList.flags & ts.NodeFlags.Const) {
+      for (const decl of node.declarationList.declarations) if (ts.isIdentifier(decl.name) && decl.initializer) constants.set(decl.name.text, decl.initializer);
+    } else if (ts.isFunctionDeclaration(node) && node.name && node.body) constants.set(node.name.text, node);
+    else if (ts.isExportAssignment(node)) constants.set("default", node.expression);
+    else if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      const from = node.moduleSpecifier.text;
+      if (node.importClause?.name) links.set(node.importClause.name.text, { from, name: "default" });
+      const bindings = node.importClause?.namedBindings;
+      if (bindings && ts.isNamespaceImport(bindings)) links.set(bindings.name.text, { from, name: "*" });
+      else if (bindings) for (const spec of bindings.elements) links.set(spec.name.text, { from, name: (spec.propertyName ?? spec.name).text });
+    } else if (ts.isExportDeclaration(node)) {
+      const from = node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier) ? node.moduleSpecifier.text : undefined;
+      if (node.exportClause && ts.isNamedExports(node.exportClause)) for (const spec of node.exportClause.elements) {
+        const name = (spec.propertyName ?? spec.name).text;
+        if (from || name !== spec.name.text) links.set(spec.name.text, { from: from ?? "", name });
+      } else if (from && node.exportClause && ts.isNamespaceExport(node.exportClause)) links.set(node.exportClause.name.text, { from, name: "*" });
+      else if (from && !node.exportClause) stars.push(from);
     }
   }
+  return module;
+}
+
+export function readSettings(file: string, text: string, load?: Loader): Setting[] {
+  const main = readModule(file, text);
+  const { source } = main;
+  const register = new Set<string>();
+  const modules = new Map<string, Module | undefined>([[file, main]]);
+  const candidates = (from: string, specifier: string) => {
+    if (specifier.startsWith(".")) {
+      const path = join(dirname(from), specifier);
+      if (path.endsWith(".json")) return [path];
+      const base = path.replace(/\.[jt]sx?$/, "");
+      return [`${base}.ts`, `${base}.tsx`, join(base, "index.ts")];
+    }
+    const [, pkg, rest] = /^@oh-my-pi\/([^/]+)(\/.+)?$/.exec(specifier) ?? [];
+    const manifest = pkg && load?.(`../${pkg}/package.json`);
+    const target = manifest && resolveExport((JSON.parse(manifest) as { exports: ExportMap }).exports, `.${rest ?? ""}`);
+    return target ? [join("..", pkg, target)] : [];
+  };
+  const open = (from: Module, specifier: string) => {
+    for (const path of specifier ? candidates(from.file, specifier) : [from.file]) {
+      if (!modules.has(path)) {
+        const loaded = load?.(path);
+        modules.set(path, loaded === undefined ? undefined : readModule(path, loaded));
+      }
+      const module = modules.get(path);
+      if (module) return module;
+    }
+  };
+  const lookup = (module: Module, name: string, seen = new Set<string>()): Declared | undefined => {
+    const key = `${module.file}#${name}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    const local = module.constants.get(name);
+    if (local) return local;
+    const link = module.links.get(name);
+    const target = link && open(module, link.from);
+    if (target) return lookup(target, link.name, seen);
+    if (link) return;
+    for (const from of module.stars) {
+      const next = open(module, from);
+      const found = next && lookup(next, name, seen);
+      if (found) return found;
+    }
+  };
+  // The module a name stands for: `import * as name`, also through a named re-export.
+  const namespace = (module: Module, name: string, seen = new Set<string>()): Module | undefined => {
+    const key = `${module.file}#${name}`;
+    const link = seen.has(key) ? undefined : module.links.get(name);
+    const target = link && open(module, link.from);
+    return target && link.name !== "*" ? namespace(target, link.name, seen.add(key)) : target;
+  };
+  const scopeOf = (node: ts.Expression): Module | undefined => {
+    const module = ts.isIdentifier(node) ? modules.get(node.getSourceFile().fileName) : ts.isPropertyAccessExpression(node) ? scopeOf(node.expression) : undefined;
+    return module && namespace(module, ts.isIdentifier(node) ? node.text : (node as ts.PropertyAccessExpression).name.text);
+  };
+  const declared = (node: ts.Identifier | ts.PropertyAccessExpression) => {
+    const module = ts.isIdentifier(node) ? modules.get(node.getSourceFile().fileName) : scopeOf(node.expression);
+    return module && lookup(module, ts.isIdentifier(node) ? node.text : node.name.text);
+  };
+  for (const [name, link] of main.links) if (link.name === "register" && candidates(file, link.from).includes("src/config/registry.ts")) register.add(name);
   const field = (obj: ts.ObjectLiteralExpression, name: string) => obj.properties.find((p): p is ts.PropertyAssignment | ts.ShorthandPropertyAssignment => (ts.isPropertyAssignment(p) || ts.isShorthandPropertyAssignment(p)) &&
     (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && p.name.text === name);
   const initializer = (p?: ts.PropertyAssignment | ts.ShorthandPropertyAssignment) => p && (ts.isPropertyAssignment(p) ? p.initializer : p.name);
-  const unwrap = (input: ts.Expression | undefined) => {
+  // Follows casts, constants (also imported ones) and constant object fields to the expression that holds the value.
+  const unwrap = (input: ts.Expression | undefined, seen = new Set<ts.Node>()): ts.Expression | undefined => {
     let expr = input;
-    const seen = new Set<string>();
-    while (expr) {
-      if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isParenthesizedExpression(expr)) expr = expr.expression;
-      else if (ts.isIdentifier(expr) && constants.has(expr.text) && !seen.has(expr.text)) {
-        seen.add(expr.text);
-        expr = constants.get(expr.text);
-      } else break;
+    while (expr && !seen.has(expr)) {
+      seen.add(expr);
+      let next: Declared | undefined;
+      if (ts.isAsExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isParenthesizedExpression(expr)) next = expr.expression;
+      else if (ts.isIdentifier(expr)) next = declared(expr);
+      else if (ts.isPropertyAccessExpression(expr)) {
+        next = declared(expr);
+        const owner = next ? undefined : unwrap(expr.expression, seen);
+        if (owner && ts.isObjectLiteralExpression(owner)) next = initializer(field(owner, expr.name.text));
+      } else if (ts.isElementAccessExpression(expr) && ts.isNumericLiteral(expr.argumentExpression)) {
+        const owner = unwrap(expr.expression, seen);
+        const items = owner && ts.isArrayLiteralExpression(owner) && !owner.elements.some(ts.isSpreadElement) ? owner.elements : undefined;
+        next = items?.[Number(expr.argumentExpression.text)];
+      }
+      if (!next || ts.isFunctionDeclaration(next)) break;
+      expr = next;
     }
     return expr;
+  };
+  const print = (node: ts.Node) => printer.printNode(ts.EmitHint.Unspecified, node, node.getSourceFile());
+  // The default as text with every constant replaced by its value, so a change behind a name shows. Code that has to run
+  // (a call, a function) is kept as written, followed by the declarations it uses.
+  const render = (input: ts.Expression, active: ReadonlySet<ts.Node> = new Set()): string => {
+    const expr = unwrap(input) ?? input;
+    if (active.has(expr)) return print(input);
+    const within = new Set(active).add(expr);
+    if (ts.isArrayLiteralExpression(expr)) {
+      return `[${expr.elements.flatMap(item => {
+        const list = ts.isSpreadElement(item) ? unwrap(item.expression) : undefined;
+        if (list && ts.isArrayLiteralExpression(list)) return list.elements.length ? render(list, within).slice(1, -1) : [];
+        return ts.isSpreadElement(item) ? `...${render(item.expression, within)}` : render(item, within);
+      }).join(", ")}]`;
+    }
+    if (ts.isObjectLiteralExpression(expr) && expr.properties.every(prop => ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop) || ts.isSpreadAssignment(prop))) {
+      const properties = expr.properties as ts.NodeArray<ts.PropertyAssignment | ts.ShorthandPropertyAssignment | ts.SpreadAssignment>;
+      return properties.length ? `{ ${properties.map(prop => ts.isSpreadAssignment(prop) ? `...${render(prop.expression, within)}` : `${print(prop.name)}: ${render(initializer(prop)!, within)}`).join(", ")} }` : "{}";
+    }
+    const uses = new Map<string, string>();
+    const collect = (node: ts.Node): void => {
+      if (ts.isTypeNode(node)) return;
+      if (ts.isPropertyAccessExpression(node) && !declared(node)) return collect(node.expression);
+      if (ts.isPropertyAssignment(node)) return collect(node.initializer);
+      if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
+        const value = declared(node);
+        const name = print(node);
+        if (!value || within.has(value) || uses.has(name)) return;
+        // A function that looks something up in a data file: the whole catalog changes every release, so it is not evidence.
+        if (value.getSourceFile().fileName.endsWith(".json") && ts.findAncestor(node, ts.isFunctionDeclaration)) return;
+        // render() marks the constant itself as active, which ends a cycle.
+        if (!ts.isFunctionDeclaration(value)) uses.set(name, render(value, within));
+        else {
+          within.add(value);
+          uses.set(name, print(value));
+          if (value.body) collect(value.body);
+        }
+        return;
+      }
+      ts.forEachChild(node, collect);
+    };
+    collect(expr);
+    return [print(expr), ...[...uses].map(([name, value]) => `${name} = ${value}`)].join("; ");
   };
   // Expand the literal-array map used for generated settings without loading any upstream modules.
   const expandMapped = (key: ts.TemplateExpression, node: ts.Node) => {
@@ -208,13 +335,7 @@ export function readSettings(file: string, text: string, loadRelative?: (path: s
     const call = owner.parent;
     if (!ts.isCallExpression(call) || !ts.isPropertyAccessExpression(call.expression) || call.expression.name.text !== "map") return;
     const receiver = call.expression.expression;
-    let array = unwrap(receiver);
-    if (array && ts.isIdentifier(array) && loadRelative) {
-      const binding = imported.get(array.text);
-      if (!binding) return;
-      const module = sourceFile(binding.file, loadRelative(binding.file));
-      array = unwrap(collect(module).find(decl => ts.isIdentifier(decl.name) && decl.name.text === binding.name)?.initializer);
-    }
+    const array = unwrap(receiver);
     if (!array || !ts.isArrayLiteralExpression(array)) return;
     const result = [];
     for (const row of array.elements) {
@@ -257,8 +378,8 @@ export function readSettings(file: string, text: string, loadRelative?: (path: s
         : ts.isTemplateExpression(key) ? expandMapped(key, node)?.map(value => ({ id: value, location: id }))
         : ts.isIdentifier(key) ? factoryCalls(key, node) : undefined;
       if (!ids) throw unsupported();
-      const value = unwrap(initializer(field(obj, "default")));
-      const defaultValue = value && printer.printNode(ts.EmitHint.Expression, value, source);
+      const value = initializer(field(obj, "default"));
+      const defaultValue = value && render(value);
       for (const { id: key, location } of ids) {
         const parent = (location === id ? node : location).parent;
         const symbol = ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name) ? parent.name.text : undefined;
@@ -272,9 +393,13 @@ export function readSettings(file: string, text: string, loadRelative?: (path: s
 }
 
 function settings(root: string) {
+  const load: Loader = path => {
+    const absolute = childPath(dirname(root), join(basename(root), path));
+    return existsSync(absolute) ? readFileSync(absolute, "utf8") : undefined;
+  };
   const rows = [...new Bun.Glob("src/**/*.ts").scanSync({ cwd: root })].sort().flatMap(file => {
     const text = readFileSync(join(root, file), "utf8");
-    return text.includes("register") && text.includes("registry") ? readSettings(file, text, path => readFileSync(childPath(root, path), "utf8")) : [];
+    return text.includes("register") && text.includes("registry") ? readSettings(file, text, load) : [];
   });
   if (!rows.length) throw new Error(`No settings registrations found in ${root}`);
   if (new Set(rows.map(row => row.id)).size !== rows.length) throw new Error(`Duplicate settings registration in ${root}`);

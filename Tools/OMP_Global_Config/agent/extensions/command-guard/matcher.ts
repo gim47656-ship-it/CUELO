@@ -189,18 +189,10 @@ const SQLITE_OPTIONS_WITH_VALUE: StringLookup = {
   "-separator": true,
 };
 
+/** `.`·`..`를 몇 단계든 오른 폴더와 그 전체 글롭(`..`, `../../`, `../*`, `*`). */
+const BROAD_RELATIVE_PATH = /^(?:\.\.?\/+)*(?:\.\.?|\*\*?(?:\/\*)?)?$/;
+
 const BROAD_PATHS: StringLookup = {
-  "*": true,
-  "**": true,
-  "**/*": true,
-  ".": true,
-  "./": true,
-  "./*": true,
-  "./**": true,
-  "./**/*": true,
-  "..": true,
-  "../": true,
-  "../*": true,
   "/": true,
   "/*": true,
   "~": true,
@@ -251,44 +243,12 @@ const INVOCATION_PREFIXES: StringLookup = {
   while: true,
 };
 
-const COMMAND_WRAPPERS: StringLookup = {
-  builtin: true,
-  command: true,
-  nohup: true,
-};
-
 const ENV_OPTIONS_WITH_VALUE: StringLookup = {
   "--chdir": true,
   "--unset": true,
   "-C": true,
   "-u": true,
 };
-
-const SUDO_OPTIONS_WITH_VALUE: StringLookup = {
-  "-C": true,
-  "-D": true,
-  "-g": true,
-  "-h": true,
-  "-p": true,
-  "-R": true,
-  "-T": true,
-  "-u": true,
-};
-
-const TIME_OPTIONS_WITH_VALUE: StringLookup = {
-  "--format": true,
-  "--output": true,
-  "-f": true,
-  "-o": true,
-};
-
-const TIMEOUT_OPTIONS_WITH_VALUE: StringLookup = {
-  "--kill-after": true,
-  "--signal": true,
-  "-k": true,
-  "-s": true,
-};
-
 
 const REMOVE_ITEM_PATH_OPTIONS: StringLookup = {
   "-literalpath": true,
@@ -362,11 +322,30 @@ interface WrapperSpec {
   optionsWithValue: StringLookup;
   /** 옵션 뒤, 감싸는 명령 앞에 오는 위치 인자 수(`taskset <mask>`, `flock <lockfile>`). */
   positionals: number;
+  /** `--help`·`--version`이면 감싼 명령을 실행하지 않는다고 보는 래퍼. 나머지는 옵션 해석이 어긋나도 감싼 명령을 놓치지 않게 계속 찾는다. */
+  helpExits?: true;
 }
 
 /** 뒤따르는 명령을 그대로 실행하는 래퍼. 옵션 형태는 각 명령의 실제 CLI를 따른다. */
 const EXEC_WRAPPERS: Readonly<Record<string, WrapperSpec>> = {
+  builtin: { optionsWithValue: {}, positionals: 0 },
   exec: { optionsWithValue: { "-a": true }, positionals: 0 },
+  nohup: { optionsWithValue: {}, positionals: 0, helpExits: true },
+  sudo: {
+    optionsWithValue: {
+      "-a": true, "--auth-type": true, "-C": true, "--close-from": true, "-c": true, "--login-class": true,
+      "-D": true, "--chdir": true, "-g": true, "--group": true, "-h": true, "--host": true, "-p": true, "--prompt": true,
+      "-R": true, "--chroot": true, "-r": true, "--role": true, "-T": true, "--command-timeout": true,
+      "-t": true, "--type": true, "-U": true, "--other-user": true, "-u": true, "--user": true,
+    },
+    positionals: 0,
+  },
+  time: { optionsWithValue: { "--format": true, "--output": true, "-f": true, "-o": true }, positionals: 0, helpExits: true },
+  timeout: {
+    optionsWithValue: { "--kill-after": true, "--signal": true, "-k": true, "-s": true },
+    positionals: 1,
+    helpExits: true,
+  },
   "systemd-run": {
     optionsWithValue: {
       "-p": true, "--property": true, "-E": true, "--setenv": true, "-u": true, "--unit": true,
@@ -961,10 +940,11 @@ function commandName(value: string): string {
 }
 
 function isEnvironmentAssignment(value: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*=/.test(value);
+  return /^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=/.test(value);
 }
 
-function skipWrapperArguments(tokens: ShellToken[], start: number, spec: WrapperSpec): number {
+/** 래퍼 옵션과 위치 인자를 지난 감싼 명령의 위치. 감싼 명령을 실행하지 않는 도움말 호출이면 undefined다. */
+function skipWrapperArguments(tokens: ShellToken[], start: number, spec: WrapperSpec): number | undefined {
   let index = start;
   while (index < tokens.length) {
     const value = tokens[index].value;
@@ -972,23 +952,24 @@ function skipWrapperArguments(tokens: ShellToken[], start: number, spec: Wrapper
       index += 1;
       break;
     }
+    if (spec.helpExits && (value === "--help" || value === "--version")) return undefined;
     if (!value.startsWith("-") || value === "-") break;
     const equalsIndex = value.indexOf("=");
     const option = equalsIndex >= 0 ? value.slice(0, equalsIndex) : value;
     index += equalsIndex < 0 && spec.optionsWithValue[option] ? 2 : 1;
   }
-  return index + spec.positionals;
+  index += spec.positionals;
+  return spec.positionals > 0 && tokens[index]?.value === "--" ? index + 1 : index;
 }
 
 function resolveInvocation(tokens: ShellToken[]): Invocation | undefined {
   let index = 0;
 
-  while (index < tokens.length && isEnvironmentAssignment(tokens[index].value)) index += 1;
-
   while (index < tokens.length) {
     const name = commandName(tokens[index].value);
 
-    if (INVOCATION_PREFIXES[tokens[index].value]) {
+    // 대입은 맨 앞뿐 아니라 `then`·`do`·`!`·`{`와 래퍼(`sudo A=1 git …`) 뒤에도 올 수 있다.
+    if (INVOCATION_PREFIXES[tokens[index].value] || isEnvironmentAssignment(tokens[index].value)) {
       index += 1;
       continue;
     }
@@ -1005,67 +986,6 @@ function resolveInvocation(tokens: ShellToken[]): Invocation | undefined {
         }
         break;
       }
-      continue;
-    }
-
-    if (name === "nohup") {
-      const wrapperIndex = index;
-      index += 1;
-      if (
-        tokens[index]?.value === "--help" ||
-        tokens[index]?.value === "--version"
-      ) {
-        return { index: wrapperIndex, name };
-      }
-      if (tokens[index]?.value === "--") index += 1;
-      continue;
-    }
-
-    if (name === "time") {
-      const wrapperIndex = index;
-      index += 1;
-      while (index < tokens.length) {
-        const value = tokens[index].value;
-        if (value === "--") {
-          index += 1;
-          break;
-        }
-        if (value === "--help" || value === "--version") {
-          return { index: wrapperIndex, name };
-        }
-        if (!value.startsWith("-")) break;
-        const option = value.includes("=") ? value.slice(0, value.indexOf("=")) : value;
-        if (!value.includes("=") && TIME_OPTIONS_WITH_VALUE[option]) index += 2;
-        else index += 1;
-      }
-      continue;
-    }
-
-    if (name === "timeout") {
-      const wrapperIndex = index;
-      index += 1;
-      while (index < tokens.length) {
-        const value = tokens[index].value;
-        if (value === "--") {
-          index += 1;
-          break;
-        }
-        if (value === "--help" || value === "--version") {
-          return { index: wrapperIndex, name };
-        }
-        if (!value.startsWith("-")) break;
-        const option = value.includes("=") ? value.slice(0, value.indexOf("=")) : value;
-        if (!value.includes("=") && TIMEOUT_OPTIONS_WITH_VALUE[option]) index += 2;
-        else index += 1;
-      }
-      if (index >= tokens.length) return undefined;
-      index += 1;
-      if (tokens[index]?.value === "--") index += 1;
-      continue;
-    }
-
-    if (COMMAND_WRAPPERS[name]) {
-      index += 1;
       continue;
     }
 
@@ -1090,23 +1010,12 @@ function resolveInvocation(tokens: ShellToken[]): Invocation | undefined {
       continue;
     }
 
-    if (name === "sudo") {
-      index += 1;
-      while (index < tokens.length && tokens[index].value.startsWith("-")) {
-        const option = tokens[index].value;
-        if (SUDO_OPTIONS_WITH_VALUE[option]) {
-          index += 2;
-        } else {
-          index += 1;
-        }
-      }
-      continue;
-    }
-
     const wrapper = Object.hasOwn(EXEC_WRAPPERS, name) ? EXEC_WRAPPERS[name] : undefined;
     if (wrapper) {
       const wrapperIndex = index;
-      index = skipWrapperArguments(tokens, index + 1, wrapper);
+      const wrapped = skipWrapperArguments(tokens, index + 1, wrapper);
+      if (wrapped === undefined) return { index: wrapperIndex, name };
+      index = wrapped;
       // `flock <lockfile> -c '<명령>'`은 감싼 명령이 따로 없고 문자열을 셸이 실행한다. 그 문자열은 호출한 쪽이 푼다.
       if (name === "flock" && /^(?:-c|--command)$/.test(tokens[index]?.value ?? "")) {
         return { index: wrapperIndex, name };
@@ -1560,6 +1469,7 @@ function matchLinuxGitOnWindowsDrive(
   invocation: Invocation,
   context: GuardContext | undefined,
   cwd: string | null | undefined,
+  variables: ReadonlyMap<string, string>,
   windowsShell: boolean,
 ): string | undefined {
   if (windowsShell || !context?.usesWindowsGit) return undefined;
@@ -1567,17 +1477,20 @@ function matchLinuxGitOnWindowsDrive(
   if (/\.exe$/i.test(tokens[invocation.index].value)) return undefined;
   const git = parseGitInvocation(tokens, invocation);
   if (!git || REPOSITORY_FREE_GIT_COMMANDS[git.subcommand]) return undefined;
-  const directory = gitTargetDirectory(git, cwd);
+  const directory = gitTargetDirectory(git, cwd, variables);
   return directory !== undefined && context.usesWindowsGit(directory)
     ? REASONS.linuxGitOnWindowsDrive
     : undefined;
 }
 
 function isBroadPath(value: string): boolean {
-  const normalized = value.trim().replace(/\\/g, "/");
+  const spelled = value.trim().replace(/\\/g, "/");
+  const home = homedir();
+  // 홈 폴더의 절대경로는 `~`와 같다.
+  const normalized = spelled === home || spelled.startsWith(`${home}/`) ? `~${spelled.slice(home.length)}` : spelled;
   const upper = normalized.toUpperCase();
 
-  if (BROAD_PATHS[normalized]) return true;
+  if (BROAD_PATHS[normalized] || (normalized !== "" && BROAD_RELATIVE_PATH.test(normalized))) return true;
   if (BROAD_ENVIRONMENT_PATHS[upper]) return true;
 
   if (/^[A-Za-z]:\/(?:\*|\.\*|\*\*)?$/.test(normalized)) return true;
@@ -2465,20 +2378,21 @@ function nestedScripts(
   return scripts;
 }
 
-/** 호출이 놓인 자리. `pipeline`은 `<스크립트 번호>.<파이프라인 번호>`이고 `|`로 이어진 호출끼리만 같다. `after`는 그 파이프라인이 끝난
- * 바로 다음 세그먼트(같은 스크립트 안, `rc=$?`처럼 호출이 없는 세그먼트 포함)의 낱말이며, 없으면 빈 배열이다. */
-/** `depth`: 그 호출이 속한 세그먼트의 괄호 subshell 깊이(자기 스크립트 안에서, 맨 바깥은 0). */
-type InvocationPlace = { pipeline: string; after: readonly string[]; depth: number };
+/**
+ * 호출이 놓인 자리. `pipeline`은 `<스크립트 번호>.<파이프라인 번호>`이고 `|`로 이어진 호출끼리만 같다.
+ * `depth`는 그 호출이 속한 세그먼트의 괄호 subshell 깊이(자기 스크립트 안에서, 맨 바깥은 0)다.
+ */
+type InvocationPlace = { pipeline: string; depth: number };
 
 /**
- * 명령이 실제로 부르는 호출마다 부르는 낱말(따옴표를 벗긴 첫 낱말)·해석한 이름·인자를 넘긴다. 따옴표 안 언급·주석·heredoc 본문의
+ * 명령이 실제로 부르는 호출마다 부르는 낱말(따옴표를 벗긴 첫 낱말)과 인자를 넘긴다. 따옴표 안 언급·주석·heredoc 본문의
  * 글자는 호출이 아니고, 명령 치환·`bash -c '…'`·래퍼 뒤의 명령은 호출이다. `assigned`는 그 호출까지 같은 명령에서 `S=…`로 대입한 값이다.
  * `place`는 호출 자신의 자리이고(중첩 스크립트는 바깥과 다른 스크립트 번호), `outer`는 그 호출을 품은 맨 바깥 세그먼트의 자리다
  * (중첩되지 않은 호출은 `place`와 같다).
  */
 function walkInvocations(
   command: string,
-  onInvocation: (word: string, name: string, args: string[], assigned: readonly string[], place: InvocationPlace, outer: InvocationPlace) => void,
+  onInvocation: (word: string, args: string[], assigned: readonly string[], place: InvocationPlace, outer: InvocationPlace) => void,
 ): void {
   const assigned: string[] = [];
   let visits = 0;
@@ -2496,49 +2410,29 @@ function walkInvocations(
         if (!isEnvironmentAssignment(token.value)) break;
         assigned.push(token.value.slice(token.value.indexOf("=") + 1));
       }
-      let next = index + 1;
-      while (tokenized.segments[next]?.separatorBefore === "|") next += 1;
-      const place = { pipeline: `${visitId}.${group}`, after: tokenized.segments[next]?.tokens.map((token) => token.value) ?? [], depth: segment.depth };
+      const place = { pipeline: `${visitId}.${group}`, depth: segment.depth };
       const invocation = resolveInvocation(segment.tokens);
       nestedScripts(segment, invocation, tokenized.segments[index - 1]).forEach((script) => descend(script, outer ?? place));
       if (!invocation) return;
       const values = segment.tokens.map((token) => token.value);
-      onInvocation(values[invocation.index]!, invocation.name, values.slice(invocation.index + 1), assigned, place, outer ?? place);
+      onInvocation(values[invocation.index]!, values.slice(invocation.index + 1), assigned, place, outer ?? place);
     });
   };
   visit(command, 0, undefined);
 }
 
-/**
- * 명령이 실제로 부르는 실행 파일 이름(따옴표를 벗긴 첫 낱말) 전부. 부르는 낱말이 `"$S"`처럼 변수면 무엇인지 정적으로 알 수 없으므로,
- * 같은 명령에서 앞서 `S=…`로 대입한 값을 그 호출 후보로 함께 돌려준다. WSL interop이 Windows 프로그램 호출을 알아보는 데 쓴다.
- */
-export function invokedCommands(command: string): string[] {
-  const invoked: string[] = [];
-  walkInvocations(command, (word, name, args, assigned) => {
-    invoked.push(word);
-    if (word.startsWith("$")) invoked.push(...assigned);
-    if (name === "find") {
-      args.forEach((value, position) => {
-        if (/^-(?:exec|execdir|ok|okdir)$/.test(value) && args[position + 1]) invoked.push(args[position + 1]!);
-      });
-    }
-  });
-  return invoked;
-}
-
-type CommandLine = { word: string; args: string[]; pipeline: string; after: readonly string[]; depth: number; outer: InvocationPlace };
+type CommandLine = { word: string; args: string[]; pipeline: string; depth: number; outer: InvocationPlace };
 
 /**
  * 명령이 실제로 부르는 호출마다 부르는 낱말과 인자, 실행 순서대로. 부르는 낱말이 `"$R"`처럼 변수면, 같은 명령에서 앞서 대입한 값마다
- * 같은 인자로 부른 호출 후보를 함께 돌려준다({@link invokedCommands}와 같은 기준). 호스트 시스템 변경 명령을 인자까지 보고 알아보는 데 쓴다.
- * `pipeline`과 `after`는 호출 자신의 자리, `outer`는 그것을 품은 맨 바깥 세그먼트의 자리다({@link walkInvocations}).
+ * 같은 인자로 부른 호출 후보를 함께 돌려준다. 빌드·검사·재시작·정리 명령을 인자까지 보고 알아보는 데 쓴다.
+ * `pipeline`과 `depth`는 호출 자신의 자리, `outer`는 그것을 품은 맨 바깥 세그먼트의 자리다({@link walkInvocations}).
  */
 export function invokedCommandLines(command: string): CommandLine[] {
   const lines: CommandLine[] = [];
-  walkInvocations(command, (word, _name, args, assigned, place, outer) => {
-    lines.push({ word, args, pipeline: place.pipeline, after: place.after, depth: place.depth, outer });
-    if (word.startsWith("$")) lines.push(...assigned.map((value) => ({ word: value, args, pipeline: place.pipeline, after: place.after, depth: place.depth, outer })));
+  walkInvocations(command, (word, args, assigned, place, outer) => {
+    lines.push({ word, args, pipeline: place.pipeline, depth: place.depth, outer });
+    if (word.startsWith("$")) lines.push(...assigned.map((value) => ({ word: value, args, pipeline: place.pipeline, depth: place.depth, outer })));
   });
   return lines;
 }
@@ -2744,10 +2638,14 @@ function matchBlockedCommandInternal(
       : ASSIGNING_BUILTINS[invocation.name]
         ? segment.tokens.slice(invocation.index + 1).map((token) => token.value)
         : [];
+    // `then D=…`·`do export D=…`는 돌지 않을 수 있고 `sudo D=…`는 셸 변수를 바꾸지 않으므로 그 변수는 모르는 값이 된다.
+    const first = segment.tokens[0]!.value;
+    const prefixed = invocation ? INVOCATION_PREFIXES[first] === true && first !== "{" : !isEnvironmentAssignment(first);
     for (const value of assignments) {
       if (!isEnvironmentAssignment(value)) continue;
-      const name = value.slice(0, value.indexOf("="));
-      const path = unreliable ? undefined : assignedPath(value.slice(name.length + 1), scope, segmentCwd, temporaryRoot);
+      // `D+=…`·`D[0]=…`는 앞 값에 기대므로 D를 모르는 값으로 돌린다.
+      const name = /^\w+/.exec(value)![0];
+      const path = unreliable || prefixed || value[name.length] !== "=" ? undefined : assignedPath(value.slice(name.length + 1), scope, segmentCwd, temporaryRoot);
       if (path === undefined) {
         scope.delete(name);
         conditional.delete(name);
@@ -2799,7 +2697,7 @@ function matchBlockedCommandInternal(
     const worktree = addedWorktreePath(segment.tokens, invocation, gitContext);
     if (worktree !== undefined) effects.addedWorktrees.push(worktree);
     effects.relinked.push(...relinkedPaths(segment.tokens, invocation, segmentCwd, scope));
-    const linuxGitReason = matchLinuxGitOnWindowsDrive(segment.tokens, invocation, context, segmentCwd, windowsShell);
+    const linuxGitReason = matchLinuxGitOnWindowsDrive(segment.tokens, invocation, context, segmentCwd, scope, windowsShell);
     if (linuxGitReason) return linuxGitReason;
 
     const args = segment.tokens.slice(invocation.index + 1).map((token) => token.value);

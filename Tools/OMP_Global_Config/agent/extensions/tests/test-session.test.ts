@@ -418,6 +418,13 @@ await client.request({ op: "stop", unit: intruder.id, generation: intruder.gener
 obs.finishDone = await s1b.call({ action: "finish", name: "nexus" });
 obs.workspaceEnd = existsSync(ws) ? readdirSync(ws, { recursive: true }).map(String).sort() : null;
 obs.brokerEnd = await services();
+// Branching at a message moves to a new session file and sends only session_branch.
+await s1b.call({ action: "start", name: "branched" });
+obs.branchLaunch = await s1b.call({ action: "launch", name: "branched", resource: "server", command: "exec sleep 300" });
+obs.brokerBeforeBranch = await services();
+await s1b.session.branch(sm1b.getBranch().findLast((entry) => entry.type === "message" && entry.message.role === "user").id);
+obs.branchedAway = sm1b.getSessionId() !== sid;
+obs.brokerAfterBranch = await services();
 await s1b.session.dispose();
 await sm1b.close();
 await client.request({ op: "stop", unit: unrelated.id, generation: unrelated.generation, timeoutMs: 2000 });
@@ -509,5 +516,11 @@ describe("test_session 실제 확장 loader와 SDK 데몬", () => {
     expect(obs.finishDone.text).toContain("남긴 결과물: outputs");
     expect(obs.workspaceEnd).toEqual(["outputs", "outputs/report.txt"]);
     expect(obs.brokerEnd["unrelated-svc"].state).toMatch(/ready|running/);
+    // 메시지에서 새 세션으로 갈라져도 떠난 세션의 자원만 멈춘다.
+    const branched = obs.branchLaunch.details.resource.service;
+    expect(obs.branchedAway).toBe(true);
+    expect(obs.brokerBeforeBranch[branched].state).toMatch(/ready|running/);
+    expect(obs.brokerAfterBranch[branched].state).toBe("exited");
+    expect(obs.brokerAfterBranch["unrelated-svc"].state).toMatch(/ready|running/);
   }, 120_000);
 });

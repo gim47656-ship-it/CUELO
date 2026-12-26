@@ -257,8 +257,11 @@ export function createPreflightCheck(pi: ExtensionAPI) {
     return { ok: false, why: `${first.model ?? slot}: ${why}` };
   }
 
-  pi.on("session_start", (_event, ctx) => { reset(); main = ctx.agent?.kind !== "sub"; seedFromBranch(ctx); });
-  pi.on("session_switch", (_event, ctx) => { reset(); main = ctx.agent?.kind !== "sub"; seedFromBranch(ctx); });
+  const enter = (_event: unknown, ctx: ExtensionContext) => { reset(); main = ctx.agent?.kind !== "sub"; seedFromBranch(ctx); };
+  pi.on("session_start", enter);
+  pi.on("session_switch", enter);
+  // Branching a conversation moves to a new session file without a session_switch.
+  pi.on("session_branch", enter);
   pi.on("session_shutdown", () => reset());
   // Agent cancellation must not leave a provider request running to its deadline.
   pi.on("agent_end", () => { abortInflight(); });

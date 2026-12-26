@@ -49,6 +49,14 @@ describe("onSessionLifecycle", () => {
     expect(r.calls).toEqual(["start:a", "reload:a", "start:b", "reload:b", "start:a"]);
   });
 
+  test("메시지에서 새 세션으로 갈라지는 session_branch도 start다", () => {
+    const r = recorder();
+    r.emit("session_start", "a");
+    r.emit("session_branch", "b");
+    r.emit("session_switch", "b");
+    expect(r.calls).toEqual(["start:a", "start:b", "reload:b"]);
+  });
+
   test("같은 세션이라는 증거가 없으면 start로 본다(id를 못 읽거나 start를 아직 못 본 경우)", () => {
     const r = recorder();
     r.emit("session_switch", "a");

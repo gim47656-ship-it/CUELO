@@ -570,6 +570,7 @@ export default function thinMain(pi: ExtensionAPI): void {
   };
   pi.on("session_tree", clearBaseline);
   pi.on("session_switch", clearBaseline);
+  pi.on("session_branch", clearBaseline);
 
   async function toggle(args: string, ctx: ExtensionContext) {
     if (ctx.agent.kind !== "main") return;

@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { processAlive } from "../../extensions/lib/turn-jobs";
 
 // 2026-11-14: 집 PC(Linux Mint, RAM 24 GB)에서 WinBoat VM(QEMU RSS 약 8.4 GB)이 켜진 채 production 빌드나 전체 시험을 돌리면
 // 메모리가 모자라 빌드가 OOM으로 죽는다. 무거운 로컬 작업 직전에 여유가 기준 미만이면 VM을 정상 종료(ACPI)하고, 마지막 작업이
@@ -251,15 +252,6 @@ async function realVmReachable(): Promise<boolean> {
   return (await run("ssh", ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "winboat", "exit"], 8_000)).ok;
 }
 
-function pidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 export function realDeps(dir = join(homedir(), ".omp", "agent")): GuardDeps {
   return {
     dir,
@@ -276,7 +268,7 @@ export function realDeps(dir = join(homedir(), ".omp", "agent")): GuardDeps {
     clientConnected: (ports) => clientConnectedFrom(ports),
     vmBuildRunning: () => vmBuildRunningFrom(join(homedir(), ".omp", "vm-build", "lock")),
     vmReachable: realVmReachable,
-    pidAlive,
+    pidAlive: processAlive,
     now: () => Date.now(),
     sleep: (ms) => Bun.sleep(ms),
   };

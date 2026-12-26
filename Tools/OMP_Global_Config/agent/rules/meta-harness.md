@@ -11,14 +11,10 @@ globs: ["Tools/OMP_Global_Config/**"]
 - `agent/agents/maker.md`는 `agent/sop/` 조각에서 `patches/build-agents.mjs`가 생성한다.
 - 위임 정의는 `maker` 하나이며 `_writer.md`와 `_common.md`를 합친다.
 - `thinking-level`은 SOP에 쓰지 않는다. 생성 기본값은 추론 `auto`, 모델 `model:"@implSonnet"`이다.
-  일반 코드와 UI는 Sonnet auto로 두고, 모듈 연동과 복잡한 UI는 Opus high, 고난도 구현과 구조 재설계는 Astra high로 고정한다.
-  발주 때 `LIGHT_SONNET`, `LIGHT_ASTRA`, `LIGHT_TERRA`는 `low` 또는 `medium`으로 고정한다. `LIGHT_DEEPSEEK`은 low, 일반 DeepSeek와 Sol, 고난도 Opus는 high다. 다른 프로필은 `:auto`가 child auto를 켜며 시작값은
-  로컬 판정의 하한이 아니다. 첫 발주도 모델이 지원하는 `low`~`xhigh`와 프로필 상한 안에서 판정한다.
-  모델·fallback은 `modelRoles`, 모델 분류·추론은 `routing.modelSelection`·`routing.effortSelection`이 정한다.
+  모델은 `modelRoles`, fallback은 `retry.fallbackChains`, 프로필과 추론은 `harness-policy.json`의 `routing.modelSelection`·`routing.effortSelection`이 정한다.
 - frontmatter 도구는 `read, bash, edit, write, grep, glob, skim, draft, lsp, eval,
   generate_image, ast_grep, ast_edit, debug, todo, web_search, windows_build, windows_control, vm_exec, vm_serve, ego_browser, checkpoint, cross_review, slop_check`다
-  (`cross_review`와 `slop_check`는 review만 되고 resolve는 Main 전용이다. `vm_exec`와 `vm_serve`는 `~/.omp/agent/vm-build.json`의 빌드 VM에서만 돈다). 고정한 core v19.8.0-cuelo.1에도 `hub`는 없다.
-  `wait`는 top-level 전용이라 Maker(depth 1)의 frontmatter에 둘 다 넣지 않는다.
+  (`cross_review`와 `slop_check`는 review만 되고 resolve는 Main 전용이다. `vm_exec`와 `vm_serve`는 `~/.omp/agent/vm-build.json`의 빌드 VM에서만 돈다). `wait`는 top-level 전용이라 Maker(depth 1)의 frontmatter에 넣지 않는다.
   restricted session에서 `checkpoint`를 명시하면 core `createTools`가 `rewind`를 안전 쌍으로
   자동 추가하므로 frontmatter에는 `rewind`를 중복하지 않지만 실제 runtime에는 둘 다 노출된다.
 - `ast_grep`·`ast_edit`은 구조 검색·편집, `debug`는 runtime state·breakpoint, `web_search`는 최신
@@ -39,7 +35,7 @@ globs: ["Tools/OMP_Global_Config/**"]
   해결은 항상 `agent/sop/`를 고친 뒤 재생성하는 것이다.
 - `agent/sop/`는 생성 원본이다. 갱신이 프로필에도 복사하지만 프로필 사본은 고치지 않는다.
 - 어디를 고칠지: 공통 문구 → `_common.md`, Maker 계약 → `_writer.md`,
-  역할 정체성 → `maker.md`, 모델·fallback → `config.yml`의 `modelRoles`,
+  역할 정체성 → `maker.md`, 모델 → `config.yml`의 `modelRoles`, fallback → `retry.fallbackChains`,
   생성 기본 추론 → `patches/build-agents.mjs`. 재생성 뒤
   `node patches/build-agents.mjs --check`와 `node patches/validate-harness-policy.mjs --json`을
   그 변경의 owner가 실행한다. 지원 setup·재시작은 Main이 한다.

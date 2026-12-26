@@ -1,4 +1,4 @@
-// SubAgent `wait` 부여 회귀: CUELO 는 Main 전용 wait 계약이다(harness-policy mainLane.waitContract).
+// SubAgent `wait` 부여 회귀: CUELO 는 Main 전용 wait 계약이다(rule://subagent 「병렬과 대기」).
 // 18.3.3 upstream 은 `task`·`bash` 를 가진 SubAgent 정의에 `wait` 를 자동으로 더한다. patch 는 그 자동
 // 확장만 막고, agent 정의가 `wait` 를 직접 적은 경우는 그대로 준다.
 // 실행: OMP_CORE_PATCH_TARGET=<isolated-patched-core> bun run patches/core-subagent-wait-test.ts

@@ -45,8 +45,6 @@ declare global {
   var __cueloSidechatService: SidechatService | undefined;
   var __cueloSidechatSweep: ReturnType<typeof setInterval> | undefined;
   var __cueloUsageBackground: { stop: () => void } | undefined;
-  /** `/usage` for code running in this process (the agent extensions' quota reader). */
-  var __cueloReadUsage: (() => Promise<{ status: number; body: string }>) | undefined;
 
   // update-maintenance
   // Next 번들이 모듈을 나눠 읽어도 한 서버 프로세스는 하나의 식별만 갖는다.

@@ -10,8 +10,6 @@ import {
   buildOwnershipReport,
   CANCEL_REFUND_LIMIT,
   claimSharedWriters,
-  createEgoLiteProbe,
-  createLinuxEgoProbe,
   createOwnershipState,
   createTaskGuardState,
   createWriterClaimState,
@@ -20,12 +18,11 @@ import {
   getTaskGuardUsage,
   hasUnreportedChildren,
   isPathOwned,
-  matchBlockedEvalModelBridge,
-  matchRelayBrowserOpen,
   matchUserEgoAppCdp,
   noteOwnershipWrites,
   noteUserRedirect,
   OWNERSHIP_MAIN_WRITER,
+  ownedPathProseNote,
   parseOwnedPaths,
   readCancelledChildIds,
   readGuardField,
@@ -36,7 +33,6 @@ import {
   reportOwnedChildren,
   reserveTaskCall,
   reservedMakers,
-  resetTaskGuardState,
   settleSharedWriters,
   settleTaskCall,
   stripScopePrefix,
@@ -48,7 +44,7 @@ import {
   type TreeSnapshot,
   type WriterClaimState,
   unbindTaskGuardSession,
-  unreportedOwnedChildIds,
+  unreportedOwnedChildKeys,
 } from "./task-guard";
 
 function brief(overrides: Partial<Record<string, string>> = {}): string {
@@ -326,218 +322,6 @@ describe("SideQuestGuard", () => {
     settleTaskCall(state, "1", { executed: false, isError: true, details: {} });
     expect(getTaskGuardUsage(state).total).toBe(0);
     expect(reserveTaskCall(state, "2", flat("maker", brief())).ok).toBe(true);
-  });
-});
-
-describe("eval spawn bypass", () => {
-  test("eval의 child 생성 호출과 흔한 alias 우회를 차단한다", () => {
-    const blocked = [
-      'await agent("inspect")',
-      'await workpool(items)',
-      'await tool.task({ agent: "maker", task: "x" })',
-      'const run = agent; await run("x")',
-      'spawn = workpool\nspawn(items)',
-    ];
-    for (const code of blocked) {
-      expect(matchBlockedEvalModelBridge({ language: "js", code })).toMatch(/SpawnGuard/);
-    }
-  });
-
-  test("판정 상담용 stateless completion과 일반 eval·browser 관측은 허용한다", () => {
-    const allowed = [
-      'completion("judge", { model: "slow" })',
-      'const verdict = completion(packet, { model: "slow" }); display(await verdict.wait())',
-      'const data = await read("package.json"); display(data)',
-      'await tool.browser({ action: "screenshot" })',
-      'const agentCount = rows.length; display(agentCount)',
-    ];
-    for (const code of allowed) {
-      expect(matchBlockedEvalModelBridge({ language: "js", code })).toBeUndefined();
-    }
-  });
-
-  test("eval 안의 Main 게이트 도구 호출은 직접 호출 안내와 함께 차단한다", () => {
-    const blocked = [
-      "finalize_result=await tool.git_finalize({'i':'x','files':files})",
-      'const r = await tool.cross_review({ action: "review", files })',
-      "await tool . slop_check({files: [f]})",
-      'await tool["deploy_verify"]({ revision })',
-      'await tool["deploy_verify" ]({ revision })',
-      "t = tool\nawait t.git_finalize({})",
-      "const { cross_review: review } = tool; await review({})",
-      'f = getattr(tool, "slop_check")',
-      "const f = (tool.git_finalize); f()",
-      "const t = (tool); t.cross_review()",
-      "const $tools = tool; await $tools.cross_review()",
-      "const finalize = (tool).git_finalize; await finalize()",
-      "await (tool).git_finalize({})",
-      "r = await tool.deploy_verify({})",
-      "fin = tool.git_finalize\nawait fin({})",
-      'await tool.git_integrate({ checks: ["bun test"] })',
-    ];
-    for (const code of blocked) {
-      for (const language of ["py", "js"] as const) {
-        const reason = matchBlockedEvalModelBridge({ language, code });
-        expect(reason).toMatch(/EvalGateGuard/);
-        expect(reason).toMatch(/직접 호출/);
-        expect(matchBlockedEvalModelBridge({ language, code, timeout: 0 })).toBeUndefined();
-      }
-    }
-  });
-
-  test("게이트 도구 이름이 문자열·변수명에만 나오는 일반 eval은 허용한다", () => {
-    const allowed = [
-      'print("git_finalize 결과는 직접 호출로 받는다")',
-      "git_finalize_result = None",
-      "const cross_review_ids = []; display(cross_review_ids)",
-      "await tool.read({ path: 'a.ts' })",
-      "await tool.browser({ action: 'screenshot' })",
-      "const local = ignored => ({ deploy_verify() { return 42; } }); local(tool).deploy_verify();",
-      "completion(packet, { model: 'slow' })",
-      "const ids = tool.cross_review_ids; display(ids)",
-      'const t = tool; completion("Explain cross_review"); const cross_review = 1',
-    ];
-    for (const code of allowed) {
-      expect(matchBlockedEvalModelBridge({ language: "py", code })).toBeUndefined();
-    }
-  });
-});
-
-describe("BrowserSpaceGuard", () => {
-  const ego = async () => true;
-  const noEgo = async () => false;
-  const result = (code: number, killed = false) => async () => ({ code, stdout: "", stderr: "", killed });
-  const counted = (run: () => Promise<unknown>) => {
-    const calls: string[][] = [];
-    const exec = async (args: string[]) => { calls.push(args); return run(); };
-    return { calls, exec: exec as never };
-  };
-  const relayCells = {
-    js: [
-      'const tab = await browser.open({ name: "check", url: "http://localhost:3000" })',
-      'await browser.open({ name: "h", url, app: "chromium" })',
-      'await browser.open({ app: "webkit" })',
-      'await browser.open({ app: "http://127.0.0.1:32899" })',
-      'await browser.open({ app: "/opt/chromium", argv: ["--no-sandbox"] })',
-      'await browser["open"]({ name: "x" })',
-      'const b = browser; await b.open({ name: "x" })',
-      'await browser.open({ name: "a", target: "Gmail" }); await browser.open({ name: "b" })',
-      'await browser.open({ name: "m", metadata: { target: "Gmail" } })',
-      'const opts = { metadata: { target: "Gmail" } }; await browser.open(opts)',
-      'const event = { target: "#button" }; const opts = { name: "x" }; await browser.open(opts)',
-      'const fn = ({ target }) => target; const opts = { name: "x" }; await browser.open(opts)',
-      'await browser.open({ app: { target: "Gmail" } })',
-      'const app = { target: "Gmail" }; await browser.open({ app, url: "https://example.test" })',
-    ],
-    py: [
-      'tab = await browser.open(name="check", url="http://localhost:3000")',
-      'tab = await browser.open(name="h", app="chromium")',
-      'tab = await browser.open(app="webkit")',
-      'tab = await browser.open(app="http://127.0.0.1:32899")',
-      'tab = await browser.open(app="/opt/chromium", argv=["--no-sandbox"])',
-      'tab = await browser.open(name="fixture", metadata={"target": "Gmail"})',
-      'opts = {"metadata": {"target": "Gmail"}}\nawait browser.open(opts)',
-      'await browser.open(**opts, metadata={"target": "Gmail"})',
-    ],
-  } as const;
-
-  test("ego lite PC에서 최상위 target 없는 browser.open은 모든 app에서 TaskSpace 안내로 막는다", async () => {
-    for (const language of ["js", "py"] as const) {
-      for (const code of relayCells[language]) {
-        const reason = await matchRelayBrowserOpen({ language, code }, ego);
-        expect(reason).toMatch(/BrowserSpaceGuard/);
-        expect(reason).toMatch(/`ego_browser`.*TaskSpace.*`target`/);
-        expect(reason).not.toContain("\n");
-      }
-    }
-  });
-
-  test("사용자가 지목한 최상위 target과 browser.open이 없는 셀은 통과한다", async () => {
-    const allowed = [
-      { language: "js", code: 'await browser.open({ name: "mail", app: "relay", target: "Gmail" })' },
-      { language: "py", code: 'await browser.open(name="mail", app="relay", target="Gmail")' },
-      { language: "js", code: 'await browser.open({ app: "http://127.0.0.1:32899", target: "Gmail" })' },
-      { language: "js", code: 'const opts = { name: "m", target: "Gmail" }; await browser.open(opts)' },
-      { language: "js", code: 'const opts = { target: "Gmail" }; await browser.open(opts,)' },
-      { language: "js", code: 'await browser.open(({ name: "m", target: "Gmail" }))' },
-      { language: "js", code: 'await browser.open({ name: "m", /* reuse, existing tab */ target: "Gmail" })' },
-      { language: "js", code: 'const target = "Gmail"; await browser.open({ name: "m", target })' },
-      { language: "py", code: 'await browser.open(name=str(4 // 2), target="Gmail")' },
-      { language: "py", code: 'opts = dict(target="Gmail")\nawait browser.open((opts))' },
-      { language: "py", code: 'opts = {"target": "Gmail"}\nawait browser.open((opts))' },
-      { language: "js", code: 'const base = { target: "Gmail" }; await browser.open({ ...base, name: "m" })' },
-      { language: "js", code: 'await browser.close({ name: "check" })' },
-      { language: "js", code: 'const tab = browser.tab("check"); await tab.goto("http://localhost:3000")' },
-      { language: "js", code: 'const pages = await browser.targets({ app: "relay" })' },
-      { language: "py", code: 'import webbrowser\nwebbrowser.open("http://localhost:3000")' },
-    ] as const;
-    for (const input of allowed) {
-      expect(await matchRelayBrowserOpen(input, ego)).toBeUndefined();
-    }
-  });
-
-  test("ego lite가 없는 PC(래퍼 127·실행 파일 없음)에서는 막지 않고, browser.open이 없으면 확인하지도 않는다", async () => {
-    const code = relayCells.js[0];
-    for (const run of [result(127), async () => { throw Object.assign(new Error("spawn ego-browser ENOENT"), { code: "ENOENT" }); }]) {
-      const probe = counted(run);
-      expect(await matchRelayBrowserOpen({ language: "js", code }, createEgoLiteProbe(probe.exec))).toBeUndefined();
-      expect(probe.calls).toEqual([["--version"]]);
-    }
-    const unused = counted(result(0));
-    expect(await matchRelayBrowserOpen({ language: "js", code: 'await browser.close({ name: "x" })' }, createEgoLiteProbe(unused.exec))).toBeUndefined();
-    expect(unused.calls).toEqual([]);
-    expect(await matchRelayBrowserOpen({ language: "js", code }, noEgo)).toBeUndefined();
-  });
-
-  test("확인 결과는 프로세스마다 한 번만 묻고, 시간 초과·다른 실패는 막지 않고 다음에 다시 묻는다", async () => {
-    const code = relayCells.py[0];
-    const present = counted(result(0));
-    const available = createEgoLiteProbe(present.exec);
-    expect(await matchRelayBrowserOpen({ language: "py", code }, available)).toMatch(/BrowserSpaceGuard/);
-    expect(await matchRelayBrowserOpen({ language: "py", code }, available)).toMatch(/BrowserSpaceGuard/);
-    expect(present.calls).toHaveLength(1);
-    for (const run of [result(0, true), result(3)]) {
-      const failing = counted(run);
-      const probe = createEgoLiteProbe(failing.exec);
-      expect(await matchRelayBrowserOpen({ language: "py", code }, probe)).toBeUndefined();
-      expect(await matchRelayBrowserOpen({ language: "py", code }, probe)).toBeUndefined();
-      expect(failing.calls).toHaveLength(2);
-    }
-  });
-
-  test("네이티브 Linux는 ego가 떠 있을 때만 headless까지 막고, 꺼지면 다시 허용한다", async () => {
-    const code = 'await browser.open({ name: "h", url, app: { relay: false } })';
-    let host = true;
-    let appPort = false;
-    let cdp = true;
-    const probe = createLinuxEgoProbe({
-      hostInstalled: () => host,
-      appPortFileExists: () => appPort,
-      cdpListening: async () => cdp,
-    });
-    expect(await matchRelayBrowserOpen({ language: "js", code }, probe)).toMatch(/BrowserSpaceGuard/);
-    cdp = false;
-    expect(await matchRelayBrowserOpen({ language: "js", code }, probe)).toBeUndefined();
-    appPort = true;
-    expect(await matchRelayBrowserOpen({ language: "js", code }, probe)).toMatch(/BrowserSpaceGuard/);
-    host = false;
-    expect(await matchRelayBrowserOpen({ language: "js", code }, probe)).toBeUndefined();
-    const throwing = createLinuxEgoProbe({
-      hostInstalled: () => true,
-      appPortFileExists: () => false,
-      cdpListening: async () => {
-        throw new Error("ECONNREFUSED");
-      },
-    });
-    expect(await matchRelayBrowserOpen({ language: "js", code }, throwing)).toBeUndefined();
-    const throwingHost = createLinuxEgoProbe({
-      hostInstalled: () => {
-        throw new Error("EACCES");
-      },
-      appPortFileExists: () => true,
-      cdpListening: async () => true,
-    });
-    expect(await matchRelayBrowserOpen({ language: "js", code }, throwingHost)).toBeUndefined();
   });
 });
 
@@ -918,6 +702,15 @@ describe("OWNED_PATHS", () => {
       reserveTaskCall(state, "ok", flat("maker", brief({ OWNED_PATHS: "sub/dir/, c.txt, a/../b.txt" }))).ok,
     ).toBe(true);
   });
+
+  test("경로가 아닌 설명이 섞이면 거절문이 그 항목을 알리고 정상 경로에는 덧붙이지 않는다", () => {
+    const decision = reserveTaskCall(createTaskGuardState(), "prose", flat("maker", brief({ OWNED_PATHS: "src/a.ts (단, /etc 제외), src/b.ts" })));
+    expect(decision).toMatchObject({ ok: false, reason: expect.stringContaining("설명으로 보이는 항목이 있습니다: 'src/a.ts (단', '/etc 제외)'") });
+    const mixed = reserveTaskCall(createTaskGuardState(), "mixed", flat("maker", brief({ OWNED_PATHS: "src/a.ts (단, /etc/foo, 관련 시험 파일 제외)" })));
+    expect(mixed).toMatchObject({ ok: false, reason: expect.stringContaining("'src/a.ts (단', '관련 시험 파일 제외)'") });
+    expect(ownedPathProseNote(["a.ts (시험 포함)", "관련 시험 파일"])).toContain("'a.ts (시험 포함)', '관련 시험 파일'");
+    expect(ownedPathProseNote(["src/a.ts", "app/(main)/page.tsx", "doc/새 문서.md", "."])).toBe("");
+  });
 });
 
 describe("완료 스냅샷 접두사 처리", () => {
@@ -1193,9 +986,9 @@ describe("child 완료 보고", () => {
   test("이미 보고된 child만 있으면 스냅샷 대상이 비어 있다", () => {
     const state = createOwnershipState();
     registerSpawnedMakers(state, "call-1", [{ name: "Alpha", index: 0, ownedPaths: ["src/"] }], snap([]));
-    expect(unreportedOwnedChildIds(state, ["Alpha", "Unknown"])).toEqual(["Alpha"]);
+    expect(unreportedOwnedChildKeys(state, ["Alpha", "Alpha", "Unknown"])).toEqual(["call-1#0"]);
     reportOwnedChildren(state, ["Alpha"], snap([]));
-    expect(unreportedOwnedChildIds(state, ["Alpha", "Unknown"])).toEqual([]);
+    expect(unreportedOwnedChildKeys(state, ["Alpha", "Unknown"])).toEqual([]);
     expect(hasUnreportedChildren(state)).toBe(false);
   });
 });

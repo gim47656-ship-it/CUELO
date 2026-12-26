@@ -22,7 +22,7 @@ description: UI, HTML, slides, Office/PDF creation, template reuse.
 | 편집 가능한 PPTX | `skill://presentation-skill`; 기존 PPTX·원본 소스·재사용 가능한 템플릿 | 원본을 보존한다. 소스가 있으면 소스에서 고치고, 텍스트와 표를 편집할 수 있게 둔다. 통이미지 슬라이드를 편집형 PPT로 대신하지 않는다. |
 | Markdown에서 Word·PPTX 변환 | Pandoc 공식 매뉴얼; `skill://office-document-editing` | 기존 `reference.docx`·`reference.pptx`가 있으면 `--reference-doc`로 스타일을 이어 쓴다. 결과를 열어 본다. |
 | 수식·표·목차가 있는 PDF 보고서 | Typst 공식 문서; `skill://korean-report-writing` | 로컬 글꼴·에셋으로 컴파일한다. 결과 PDF를 열어 본다. PPTX가 필요한 요청을 PDF로 바꾸지 않는다. |
-| 기존 슬라이드 검사·사본 비교 | `skill://office-document-tooling`; 설치된 DeckCraft CLI의 도움말 | 읽기·렌더와 다시 저장하기를 구분한다. 저장은 사본에만 한다. |
+| 기존 슬라이드 검사·사본 비교 | `skill://office-document-editing`; 설치된 DeckCraft CLI의 도움말 | 읽기·렌더와 다시 저장하기를 구분한다. 저장은 사본에만 한다. |
 
 DeckCraft는 읽기와 구조 확인에 쓰되 원본 덮어쓰기나 한글 글꼴의 최종 시각 판정에는 쓰지 않는다.
 

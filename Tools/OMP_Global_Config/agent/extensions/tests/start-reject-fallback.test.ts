@@ -329,34 +329,38 @@ describe("registerStartRejectFallback", () => {
     expect(reloaded.replaying().get("Fix")).toBe("anthropic/claude-sonnet-5-5");
   });
 
-  test("a station left by the release with the DeepSeek switch keeps its start-reject state but gets a fresh child and a silenced DeepSeek notice", async () => {
+  test("reload 전에 시작한 Maker의 거절도 reload 뒤에 알리고 재발주 관측을 잇는다", async () => {
     const { pi, sent, fire, firstSend } = fakePi();
     registerStartRejectFallback(pi as never, { classify: classifyDep });
     await fire("session_start", {}, mainCtx);
     pi.events.emit(LIFECYCLE, started("Fix"));
-    const stations = Reflect.get(globalThis, Symbol.for("cuelo.start-reject-fallback.stations"));
-    const existing = stations.get(pi.events);
-    let resets = 0;
-    const legacyChild = { ...existing.child, reset: () => { resets += 1; } };
-    existing.child = legacyChild;
-    let legacyNotices = 0;
-    existing.deliverDeepSeekLimit = () => { legacyNotices += 1; };
-    existing.requestedDeepSeek = new Map();
     const reloaded = registerStartRejectFallback(pi as never, { classify: classifyDep });
-    expect(resets).toBe(1);
-    expect(existing.child).not.toBe(legacyChild);
-    existing.deliverDeepSeekLimit();
-    expect(legacyNotices).toBe(0);
-    // The migration runs once: a later reload keeps the fresh child.
-    const fresh = existing.child;
-    registerStartRejectFallback(pi as never, { classify: classifyDep });
-    expect(existing.child).toBe(fresh);
-    expect("requestedDeepSeek" in existing).toBe(false);
     pi.events.emit(SUBAGENT_EVENT_CHANNEL, childEvent("Fix", { type: "message_end", message: rejection() }));
     pi.events.emit(SUBAGENT_EVENT_CHANNEL, childEvent("Fix", applied));
     await firstSend;
     expect(sent).toHaveLength(1);
     expect(reloaded.replaying().get("Fix")).toBe(applied.to);
+  });
+
+  test("알림 전달이 실패하면 로그에 남기고 다음 child의 알림은 이어 간다", async () => {
+    const { pi, sent, fire, firstSend } = fakePi();
+    const warned: unknown[] = [];
+    let broken = true;
+    const failing = { ...pi, logger: { warn: (_message: string, data: unknown) => { warned.push(data); } },
+      sendMessage(message: Record<string, unknown>, options: unknown) {
+        if (broken) { broken = false; throw new Error("delivery failed"); }
+        pi.sendMessage(message, options);
+      } };
+    registerStartRejectFallback(failing as never, { classify: classifyDep });
+    await fire("session_start", {}, mainCtx);
+    for (const id of ["Lost", "Next"]) {
+      pi.events.emit(LIFECYCLE, started(id));
+      pi.events.emit(SUBAGENT_EVENT_CHANNEL, childEvent(id, { type: "message_end", message: rejection() }));
+      pi.events.emit(SUBAGENT_EVENT_CHANNEL, childEvent(id, applied));
+    }
+    await firstSend;
+    expect(warned).toEqual([{ id: "Lost", error: "delivery failed" }]);
+    expect(String(sent[0]!.message.content)).toContain("Next");
   });
 
   test("세션이 바뀌기 전에 줄 선 이벤트는 새 세션에 알리거나 기록하지 않는다", async () => {

@@ -50,9 +50,9 @@ REPLAN_WHEN: <이 조각에서 Main의 가정이 깨졌다고 볼 조건 — 선
   자동 대체 실행 중에는 같은 작업을 수동으로 다시 발주하지 않는다. 기존 owner의 국소 수정은 추가 지시로 잇는다.
 - budget은 성공 수가 아니라 발주 수로 센다. 잘못 발주해 `write proc://<id>/kill`로 되돌린 child는 runtime이 취소를 확인한 만큼 요청당 `8` 슬롯까지만 환불해 full cancelled wave 한 번을 복구하되 반복 spawn→cancel 우회는 막는다. 환불받으려면 spawn 때 `tasks[].name`을 명시해야 하고, 이름 없는 spawn과 이미 끝난 child는 환불 대상이 아니다. 브리프 방향이 정해지기 전에는 발주하지 않는다.
 - `rework`는 기존 finding의 delta 수정용이며 `FINDING_ID`가 필수다. 새 조사나 새 기능을 rework로 포장하지 않는다.
-- **이 가드는 `WORK_CLASS` 해석, 소유 경로, `FINDING_ID`와 budget을 검사한다.** 다른 완료물을 적어도 발주를 막지 않는다. `PRIMARY_DELIVERABLE`은 사용자 요구의 사본이 아니므로 Main이 둘을 대조한다(`harness-policy.json` `briefContextRelay.preDispatchCrossCheck`).
+- **이 가드는 `WORK_CLASS` 해석, 소유 경로, `FINDING_ID`와 budget을 검사한다.** 다른 완료물을 적어도 발주를 막지 않는다. `PRIMARY_DELIVERABLE`은 사용자 요구의 사본이 아니므로 Main이 둘을 대조한다(`rule://subagent` 「위임 브리프」).
 - `OWNED_PATHS`는 모든 maker에 필수다. cwd 상대 `/` 경로이고 후행 `/`는 디렉터리 prefix, 없으면 정확한 파일, `.`은 cwd 전체다.
   절대경로와 cwd 밖 `..`는 금지다. 완료 시 소유 밖 또는 귀속 미상 변경 advisory는 Main이 동시 writer와 허용 경계에 대조한다.
   구현은 `extensions/command-guard`가 정본이며 ignored 파일, 저장소 밖과 submodule 내부는 관측하지 못한다.
 - child와 별도 모델 호출은 Main의 `task` 경로로만 보낸다. `eval`의 `agent()`·`workpool()`·`tool.task()`로 budget을 우회하지 않는다. runtime(SpawnGuard)은 이 세 경로를 정적 패턴으로 차단하며, 별칭을 거친 호출까지 막는 보안 경계가 아니라 사고 방지 장치다. 일반 계산·파일 처리·browser 관측용 `eval`은 그대로 허용한다. stateless `completion(model="slow"|"smol")`은 child가 아니므로 runtime이 막지 않으며, 짧은 보조 질문에만 쓴다. diff 검수나 수용 여부를 묻는 데 쓰지 않는다. 검수용 모델 호출은 `cross_review`만 인정하며 원장에 기록·집계된다.
-- 위 `task` 경로 제한의 별도 예외는 `consult` 도구의 아이디어·설명·선택지 상담이다. 도구 실행·파일 수정·child 없이 명시 모델을 한 번 호출하므로 Maker 예산·후보 제한을 적용하지 않는다. 범용 `completion()` 우회 허용이 아니며 검토·수용·승인 증거로 쓸 수 없다.
+- `consult` 상담은 child가 아니므로 이 예산과 후보 제한을 적용하지 않는다(`rule://subagent` 「역할 경계」).

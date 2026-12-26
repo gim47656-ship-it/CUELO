@@ -25,10 +25,8 @@ description: Briefing/accepting Makers, efficiency comparisons.
 - 위험 분류는 `harness-policy.json` `routing.high-risk.materialRiskDefinition`이 정본이다. 실장비와 물리 안전, 비가역 데이터
   손실, 외부 결제와 전송, 실제 인증과 비밀 경계만 고위험이다. 프로젝트별 구체 목록은 그 저장소의 `AGENTS.md`가 정한다.
 - 해결할 수 있는 재작업과 보충은 사용자 재지시를 기다리지 않고 잇는다. 열린 위험과 확인하지 못한 조건은 숨기지 않는다.
-- 사람만 할 수 있는 확인은 agent가 흉내내지 않는다. 실장비, 실 IO, 실운영 데이터가 필요한 항목은 코드와 build를
-  끝낸 뒤 3줄 이내 인계(무엇을 열지, 어떤 순서로 클릭할지, 합격 기준)와 함께 `pending-user-device-check`로 보고한다.
-  PASS가 아니다. 사용자 관찰은 사실로 받아 항목을 닫고 다시 검증하지 않는다.
-  정본은 `implementationOwnership.writerValidation.userObservation`과 `deviceVerificationHandoff`다.
+- 사람만 할 수 있는 확인은 agent가 흉내내지 않고 인계하며 PASS로 적지 않는다. 화면 관찰과 실장비 확인의 인계 내용은
+  `rule://subagent` 「검증 소유권」이 정본이다.
 
 ## 효율 비교
 

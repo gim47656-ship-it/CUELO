@@ -4,12 +4,12 @@ import { appendFileSync, existsSync, lstatSync, readFileSync, realpathSync, stat
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { isToolCallEventType, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { isToolCallEventType, type ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { resolveToCwd } from "@oh-my-pi/pi-coding-agent/tools/path-utils";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { scopeGrantDirectory } from "../lib/maker-grant";
 import { onSessionLifecycle } from "../lib/session-identity";
-import { readSpawnBrief } from "../lib/spawn-brief.mjs";
+import { SUPER_MODE_HEADER } from "../lib/super-mode";
 import { didNotSucceed, toolNonSuccess } from "../lib/tool-outcome";
 import { selectGitExecutor, type GitExecutor } from "../../tools/git-finalizer/wsl-git";
 import { defaultExec as egoBrowserExec, linuxHostPath, usesLinuxApp } from "../../tools/ego-browser/index";
@@ -21,24 +21,27 @@ import { matchPtyBash } from "./pty-guard";
 import { buildConcurrencyBlockReason, type BuildResourceReaders } from "./build-concurrency";
 import { createBuildReservationStore, type BuildReservationStore } from "./build-reservations";
 import {
+  createEgoLiteProbe,
+  createLinuxEgoProbe,
+  evalOutlastsGate,
+  matchBlockedEvalGateOrigin,
+  matchBlockedEvalModelBridge,
+  matchRelayBrowserOpen,
+  type EvalCallInput,
+} from "./eval-guard";
+import {
   bindSpawnAliases,
   bindTaskGuardSession,
   bindWriterOwners,
   claimSharedWriters,
   cancelRequestedIds,
   cancelRequestedKeys,
-  createEgoLiteProbe,
-  createLinuxEgoProbe,
   createOwnershipState,
   createTaskGuardState,
   createWriterClaimState,
   decideOwnerWrite,
   dropOwnedChildren,
   hasUnreportedChildren,
-  evalOutlastsGate,
-  matchBlockedEvalGateOrigin,
-  matchBlockedEvalModelBridge,
-  matchRelayBrowserOpen,
   matchUserEgoAppCdp,
   readUserEgoDevToolsPort,
   USER_EGO_PORT_PATH,
@@ -63,16 +66,15 @@ import {
   unbindTaskGuardSession,
   unbindWriterOwners,
   writerOwnersOf,
-  type EvalCallInput,
   type MakerSpawn,
   type OwnershipOutsideRow,
-  type OwnershipState,
   type RunningTaskJob,
   type TaskCallInput,
   type TaskCallOutcome,
   type TaskJobRow,
   type TreeSnapshot,
   type WriterOwnerView,
+  unreportedOwnedChildKeys,
 } from "./task-guard";
 
 /** ego Chromium CDP(`ego_browser` Linux 경로의 대체 대상)가 지금 연결을 받는지. 짧게만 기다린다. */
@@ -126,7 +128,7 @@ function eventSessionCwd(ctx: { cwd?: string } | undefined): string {
 
 /** package.json 이름이 이것인 폴더는 CUELO 소스(비공개 저장소·worktree·공개 사본)나 설치본이다. */
 const CUELO_PACKAGE_NAME = "cuelo";
-const UNATTENDED_HEADER = "[CUELO:슈퍼모드]\n사용자가 이 요청에 무인 진행을 직접 골랐습니다. ask로 묻지 말고, 되돌릴 수 있는 구현 세부는 스스로 정해 진행하세요. 아직 승인받지 않은 단계는 실행하지 말고 미루되, 그와 무관한 작업은 계속하세요. 가드, 권한, 승인 절차를 우회하지 마세요. 이 표시는 권한 부여가 아닙니다. 끝에 막힌 항목과 미룬 단계를 보고하세요.";
+const UNATTENDED_HEADER = SUPER_MODE_HEADER.split("\n\n", 1)[0]!;
 
 /**
  * `dir/package.json`이 CUELO 패키지인가. 그 자리에 아무것도 없을 때(lstat ENOENT, `dir`이 설정 파일처럼 폴더가 아니면 ENOTDIR)만
@@ -204,41 +206,10 @@ function isOutsideCuelo(path: string, use: WranglerPathUse): boolean {
 }
 
 /**
- * 세션이 소유한 task job(running+recent)을 읽는다. 조회 API가 없거나 실패하면 undefined로 두어 등록 여부를
- * 모르는 것으로 다룬다. 빈 registry로 간주하면 실제로 등록된 child의 예약을 해제할 수 있다.
+ * 세션이 소유한 async job 목록. core snapshot은 소유 세션 기준이라 child가 아니라 부모 ctx로 읽어야 한다. 조회 API가 없거나
+ * 실패하면 undefined(모름)이며 빈 목록으로 대신하지 않는다.
  */
-function readTaskJobRegistry(ctx: unknown): TaskJobRow[] | undefined {
-  if (!ctx || typeof ctx !== "object" || !("getAsyncJobSnapshot" in ctx)) return undefined;
-  const read = ctx.getAsyncJobSnapshot;
-  if (typeof read !== "function") return undefined;
-  let snapshot: unknown;
-  try {
-    snapshot = read.call(ctx, { recentLimit: Number.MAX_SAFE_INTEGER });
-  } catch {
-    return undefined;
-  }
-  if (!snapshot || typeof snapshot !== "object" || !("running" in snapshot) || !("recent" in snapshot)) {
-    return undefined;
-  }
-  if (!Array.isArray(snapshot.running) || !Array.isArray(snapshot.recent)) return undefined;
-  const rows: TaskJobRow[] = [];
-  for (const job of [...snapshot.running, ...snapshot.recent]) {
-    if (!job || typeof job !== "object" || !("type" in job) || job.type !== "task") continue;
-    if (!("id" in job) || typeof job.id !== "string") continue;
-    if (!("startTime" in job) || typeof job.startTime !== "number") continue;
-    const agentId = "agentId" in job && typeof job.agentId === "string" ? job.agentId : undefined;
-    rows.push({ id: job.id, startTime: job.startTime, ...(agentId ? { agentId } : {}) });
-  }
-  return rows;
-}
-
-/**
- * 세션이 소유한 실행 중 task job만 읽는다. core snapshot은 소유 세션 기준이라 child가 아니라 부모 ctx로 읽어야 한다.
- * core cancel()은 status만 `cancelled`로 바꾸고 곧바로 running에서 빼며, endTime은 실행이 실제로 끝날 때 찍는다.
- * 그래서 recent의 `cancelled`이면서 endTime이 없는 job도 아직 쓰고 있을 수 있는 실행으로 본다(maker-runtime의
- * pendingCancels 판정과 같은 기준). 조회 API가 없거나 실패하면 undefined(소유자 미상)이며, 빈 목록으로 대신하지 않는다.
- */
-function readRunningTaskJobs(ctx: unknown): RunningTaskJob[] | undefined {
+function readAsyncJobs(ctx: unknown): { running: unknown[]; recent: unknown[] | undefined } | undefined {
   if (!ctx || typeof ctx !== "object" || !("getAsyncJobSnapshot" in ctx)) return undefined;
   const read = ctx.getAsyncJobSnapshot;
   if (typeof read !== "function") return undefined;
@@ -251,18 +222,44 @@ function readRunningTaskJobs(ctx: unknown): RunningTaskJob[] | undefined {
   if (!snapshot || typeof snapshot !== "object" || !("running" in snapshot) || !Array.isArray(snapshot.running)) {
     return undefined;
   }
-  const recent: unknown[] = "recent" in snapshot && Array.isArray(snapshot.recent) ? snapshot.recent : [];
-  const cancelling = recent.filter((job) =>
+  return { running: snapshot.running, recent: "recent" in snapshot && Array.isArray(snapshot.recent) ? snapshot.recent : undefined };
+}
+
+function taskJobOf(job: unknown): { id: string; agentId?: string; startTime?: number } | undefined {
+  if (!job || typeof job !== "object" || !("type" in job) || job.type !== "task") return undefined;
+  if (!("id" in job) || typeof job.id !== "string" || !job.id) return undefined;
+  return {
+    id: job.id,
+    ...("agentId" in job && typeof job.agentId === "string" && job.agentId ? { agentId: job.agentId } : {}),
+    ...("startTime" in job && typeof job.startTime === "number" ? { startTime: job.startTime } : {}),
+  };
+}
+
+/** task job(running+recent) 전부. 한쪽이라도 못 읽으면 등록 여부를 모르므로 undefined다(등록된 child의 예약을 해제하지 않는다). */
+function readTaskJobRegistry(ctx: unknown): TaskJobRow[] | undefined {
+  const jobs = readAsyncJobs(ctx);
+  if (!jobs?.recent) return undefined;
+  return [...jobs.running, ...jobs.recent].flatMap((job) => {
+    const row = taskJobOf(job);
+    return row?.startTime === undefined ? [] : [{ ...row, startTime: row.startTime }];
+  });
+}
+
+/**
+ * 실행 중 task job만. core cancel()은 status만 `cancelled`로 바꾸고 곧바로 running에서 빼며, endTime은 실행이 실제로 끝날 때
+ * 찍는다. 그래서 recent의 `cancelled`이면서 endTime이 없는 job도 아직 쓰고 있을 수 있는 실행으로 본다(maker-runtime의
+ * pendingCancels 판정과 같은 기준).
+ */
+function readRunningTaskJobs(ctx: unknown): RunningTaskJob[] | undefined {
+  const jobs = readAsyncJobs(ctx);
+  if (!jobs) return undefined;
+  const cancelling = (jobs.recent ?? []).filter((job) =>
     !!job && typeof job === "object" && "status" in job && job.status === "cancelled" &&
     !("endTime" in job && typeof job.endTime === "number"));
-  const jobs: RunningTaskJob[] = [];
-  for (const job of [...snapshot.running, ...cancelling]) {
-    if (!job || typeof job !== "object" || !("type" in job) || job.type !== "task") continue;
-    if (!("id" in job) || typeof job.id !== "string" || !job.id) continue;
-    const agentId = "agentId" in job && typeof job.agentId === "string" && job.agentId ? job.agentId : undefined;
-    jobs.push({ id: job.id, ...(agentId ? { agentId } : {}) });
-  }
-  return jobs;
+  return [...jobs.running, ...cancelling].flatMap((job) => {
+    const row = taskJobOf(job);
+    return row ? [{ id: row.id, ...(row.agentId ? { agentId: row.agentId } : {}) }] : [];
+  });
 }
 
 /** edit·write 대상. core가 edit 이벤트 입력에 hashline 헤더를 풀어 `path`(한 파일)·`paths`(여러 파일)로 넣는다. */
@@ -298,32 +295,6 @@ function bashToolCwd(sessionCwd: string, inputCwd: string): string {
     // 내부 URL 등 코어가 거절한 cwd는 기존 판정으로 넘긴다.
     return resolve(sessionCwd, inputCwd);
   }
-}
-
-/**
- * terminal id가 가리키는 현재 미보고 entry key를 await 전에 고정한다. 같은 child 이름을 다시 써도
- * reportOwnedChildren에 exact key를 넘기므로 먼저 끝난 capture가 새 항목을 소비하지 않는다.
- */
-function exactUnreportedOwnedChildKeys(
-  state: OwnershipState,
-  ids: readonly string[],
-): string[] {
-  const keys: string[] = [];
-  const selected = new Set<string>();
-  for (const id of ids) {
-    let foundKey: string | undefined;
-    let foundOrder = Number.POSITIVE_INFINITY;
-    for (const [key, entry] of state.entries) {
-      if (entry.reported || (key !== id && !entry.aliases.includes(id))) continue;
-      if (entry.startOrder >= foundOrder) continue;
-      foundKey = key;
-      foundOrder = entry.startOrder;
-    }
-    if (!foundKey || selected.has(foundKey)) continue;
-    selected.add(foundKey);
-    keys.push(foundKey);
-  }
-  return keys;
 }
 
 /** await 전후의 maker 예약이 같은지 확인해 재사용된 toolCallId나 rollback된 예약을 구분한다. */
@@ -815,7 +786,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   ): Promise<string[]> => {
     // 취소를 요청한 child는 실행이 끝났다는 관측 뒤에 보고한다. 요청 직후에 닫으면 abort가 풀리는 동안의 쓰기가 빠진다.
     // 실행 목록을 읽을 수 없는 host는 끝났는지 알 수 없어 기다리지 않는다.
-    const pendingKeys = exactUnreportedOwnedChildKeys(ownership, ids).filter((key) => {
+    const pendingKeys = unreportedOwnedChildKeys(ownership, ids).filter((key) => {
       const waitIds = cancelRequestedIds(ownership, key);
       if (waitIds.length === 0) return true;
       const live = readRunningTaskJobs(ctx);

@@ -1,5 +1,5 @@
 import { link, lstat, mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
-import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import type { Api, Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { outline, parseMarkdown, toHtml } from "./draft/markdown";
@@ -7,14 +7,14 @@ import { docx, parseCsv, parseWorkbook, xlsx } from "./draft/ooxml";
 import { findPdfBackend, renderPdf } from "./draft/pdf";
 import { agyAccountSetting, agySlug, journalAgy, runAgy, type AgyRun } from "./lib/agy-headless";
 import { beforeModelAbort, modelRoleSelector } from "./lib/model-routes";
-import { ROLE_PRIMARY as DRAFT_PRIMARY, collect, completeRole, HelperCallError, resolveDraftFallback, secretFileName, toolResult, withFallback, type HelperAnswer, type HelperModel, type HelperResult } from "./skim";
+import { ROLE_PRIMARY as DRAFT_PRIMARY, collect, completeRole, HelperCallError, inside, resolveDraftFallback, secretFileName, slash, toolResult, withFallback, type HelperAnswer, type HelperModel, type HelperResult } from "./skim";
 // 런타임 패키지는 legacy-pi 확장 loader가 host SDK 경로로 재작성하므로 skim.ts 안에서 지연 import한다.
 
 // Use the provider model's output limit and reject truncated drafts.
 // Each attempt has its own deadline so a slow primary can hand off to the fallback.
 const TIMEOUT_MS = 240_000;
 // agy headless 주 시도의 상한(2026-12-06 사용자 결정 「발주시간 걸려서 못받는 네온도구들은 좀 상한을 넉넉하게」). 긴 문서 초안을 받을 시간이며,
-// agy를 쓸 수 없으면 draftFallback이 자기 TIMEOUT_MS로 다시 받는다. 2026-12-07 네온 high 고정에 맞춰 480초에서 900초로 올렸다.
+// agy를 쓸 수 없으면 draftFallback이 자기 TIMEOUT_MS로 다시 받는다. 2026-12-07 네온 high 고정에 맞춰 480초에서 900초로 올렸다가 2026-12-17에 480초로 되돌렸다.
 const AGY_TIMEOUT_MS = 480_000;
 
 export type Format = "md" | "txt" | "csv" | "xlsx" | "docx" | "pdf";
@@ -37,8 +37,6 @@ interface Target { root: string; rel: string; absolute: string; format: Format; 
 /** 모델 응답을 형식 규칙으로 검증한 결과. PDF는 인쇄 전 HTML만 담는다. */
 interface Prepared { bytes?: Buffer; html?: string; summary: string[] }
 
-function slash(path: string): string { return path.replaceAll("\\", "/"); }
-function inside(rel: string): boolean { return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel); }
 function message(error: unknown): string { return error instanceof Error ? error.message : String(error); }
 
 class DraftPathRefusal extends Error {}

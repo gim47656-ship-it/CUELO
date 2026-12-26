@@ -377,7 +377,7 @@ type EventBusLike = { on(channel: string, handler: (data: unknown) => void): () 
  * owner 후보 정리와 수동 중복 발주 차단을 한다.
  */
 export function registerStartRejectFallback(
-  pi: Pick<ExtensionAPI, "on" | "sendMessage"> & { events?: EventBusLike },
+  pi: Pick<ExtensionAPI, "on" | "sendMessage"> & { events?: EventBusLike; logger?: Pick<ExtensionAPI["logger"], "warn"> },
   deps: StartRejectFallbackDeps = {},
 ): StartRejectTracker {
   const bus = pi.events;
@@ -394,16 +394,6 @@ export function registerStartRejectFallback(
     deliver: () => {},
     unsubscribe: () => {},
   };
-  // A station left by a release that still carried the DeepSeek usage-limit switch (removed 2026-12-06, 「딥시크는 빼버릴생각이라서그래」)
-  // keeps its start-reject observations, but its child could still arm that switch and its tracker could still announce it.
-  // Every registration of that release set `requestedDeepSeek`; it is removed here so the migration runs once. The old tracker still
-  // calls `deliverDeepSeekLimit`, so that stays as a no-op.
-  if (previous && "requestedDeepSeek" in previous) {
-    previous.child.reset();
-    station.child = createChildFallback(deps);
-    Reflect.set(previous, "deliverDeepSeekLimit", () => {});
-    Reflect.deleteProperty(previous, "requestedDeepSeek");
-  }
   station.deliver = (notice) => {
     if (station.processing !== station.generation) return;
     pi.sendMessage(
@@ -461,7 +451,10 @@ export function registerStartRejectFallback(
         if (generation !== station.generation) return;
         station.processing = generation;
         await tracker.onChildEvent(id, event as { type?: string });
-      }).catch(() => {});
+      }).catch((error: unknown) => {
+        // 한 이벤트의 실패가 뒤 이벤트 처리를 막지 않게 줄은 잇되, 알림이나 판정이 빠진 사실은 로그에 남긴다.
+        pi.logger?.warn("start-reject-fallback: child 이벤트 처리 실패", { id, error: error instanceof Error ? error.message : String(error) });
+      });
     });
     const offLifecycle = bus.on(SUBAGENT_LIFECYCLE_CHANNEL, (data) => {
       if (!data || typeof data !== "object" || !("id" in data) || !("agent" in data) || !("status" in data)) return;

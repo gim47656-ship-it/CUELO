@@ -1,5 +1,6 @@
 
 import type { AsyncJobSnapshot, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { invokedCommandLines } from "./command-guard/matcher";
 import { extractGuardBlock, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
 import { CLAUDE_HIGH_MAKER_WARN_ABOVE, EXPENSIVE_MAKER_WARN_ABOVE, expensiveMakerOverflow, registerMakerRouting, workspaceOf, type Owner } from "./lib/maker-routing";
 import { createQuietDelivery } from "./lib/quiet-delivery";
@@ -103,41 +104,33 @@ function textContent(content: unknown): string {
 }
 
 // 정리 대상과 자기 명령의 경로 leaf 또는 glob prefix만 비교한다. 범용 자연어 유사성은 차단 근거가 아니다.
-function cleanupTargets(command: string): string[] {
-  const artifactCleanup = command.split(/[;&|\r\n]+/u).some((segment) =>
-    /^\s*(?:(?:powershell|pwsh)(?:\.exe)?\b.*?-File\s+)?["']?(?:\S*[/\\])?deploy-live\.ps1\b/iu.test(segment)
-    && /-CleanupArtifacts\b/iu.test(segment) && /-ConfirmCleanup\b/iu.test(segment));
-  if (artifactCleanup) return [".cuelo-", ".omp-web-"];
-  const targets: string[] = [];
-  for (const segment of command.split(/[;&|\r\n]+/u)) {
-    const invocation = /^\s*(?:(?:powershell(?:\.exe)?|pwsh(?:\.exe)?)\b.*?-Command\s+["']?\s*|cmd(?:\.exe)?\s+\/c\s+)?(rm|Remove-Item|rd|rmdir)\b/iu.exec(segment);
-    if (!invocation) continue;
-    const verb = invocation[1]!.toLowerCase();
-    const args = segment.slice(invocation[0].length).match(/"[^"]*"|'[^']*'|[^\s]+/gu)
-      ?.map((token) => token.replace(/^['"]|['"]$/gu, "")) ?? [];
-    const recursive = verb === "remove-item" || verb === "rd" || verb === "rmdir"
-      || args.some((arg) => /^-[a-z]*r[a-z]*$/iu.test(arg));
-    if (!recursive) continue;
+type CleanupTarget = { leaf: string; prefix: boolean };
+
+function cleanupTargets(command: string): CleanupTarget[] {
+  const targets: CleanupTarget[] = [];
+  for (const { word, args } of invokedCommandLines(command)) {
+    const verb = word.replace(/\\/gu, "/").split("/").at(-1)!.toLowerCase();
+    if (!/^(?:rm|remove-item|rd|rmdir)$/u.test(verb)) continue;
+    if (verb === "rm" && !args.some((arg) => /^(?:-[a-z]*r[a-z]*|--recursive)$/iu.test(arg))) continue;
     const pathFlag = args.findIndex((arg) => /^-(?:LiteralPath|Path)$/iu.test(arg));
     const paths = pathFlag >= 0 ? [args[pathFlag + 1]] : args.filter((arg) => !/^(?:-|\/[sq]\b)/iu.test(arg));
     for (const path of paths) {
-      const leaf = path?.replace(/\\/gu, "/").replace(/\/+$/u, "").split("/").at(-1)?.split(/[*?[]/u)[0]?.toLowerCase();
-      if (leaf && leaf.length >= 3) targets.push(leaf);
+      const last = path?.replace(/\\/gu, "/").replace(/\/+$/u, "").split("/").at(-1)?.toLowerCase() ?? "";
+      const leaf = last.split(/[*?[]/u)[0]!;
+      // `rm -rf .cuelo-*`는 `.cuelo-stage-1`도 지운다.
+      if (leaf.length >= 3) targets.push({ leaf, prefix: /[*?\]]$/u.test(last) });
     }
   }
   return targets;
 }
 
-function jobMentionsTarget(command: string, target: string): boolean {
-  if (target === ".cuelo-" || target === ".omp-web-") {
-    return new RegExp(`(?:^|[^\\w.-])\\${target}(?:\\*|(?:stage|rollback)-)`, "iu").test(command);
-  }
-  const escaped = target.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  if (new RegExp(`(?:^|[^\\w.-])${escaped}(?=$|[^\\w.-])`, "iu").test(command)) return true;
+function jobMentionsTarget(command: string, { leaf, prefix: glob }: CleanupTarget): boolean {
+  const escaped = leaf.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  if (new RegExp(`(?:^|[^\\w.-])${escaped}${glob ? "" : "(?=$|[^\\w.-])"}`, "iu").test(command)) return true;
   // 진행 중인 du -sh .cuelo-stage-*처럼 명령 쪽이 더 넓은 glob인 경우.
   for (const match of command.matchAll(/(?:^|[^\w.-])([\w.-]+)\*/gu)) {
     const prefix = match[1]?.toLowerCase();
-    if (prefix && prefix.length >= 3 && target.startsWith(prefix)) return true;
+    if (prefix && prefix.length >= 3 && leaf.startsWith(prefix)) return true;
   }
   return false;
 }
@@ -793,6 +786,48 @@ export function createMakerRuntime(deps: MakerRuntimeDeps = {}) {
         return pending !== undefined && settledStatus(job, ctx, pending.runStart) !== undefined;
       });
     }
+    /**
+     * 끝난 attempt의 REWORK 재개를 같은 assignment의 새 attempt로 연다. 원 dispatch의 모델·강도, 소유 계약과 과거 원장의 필수 스킬
+     * 기대값을 그대로 잇고, 원 기록에 없는 값은 미상으로 둔다.
+     */
+    function openReworkAttempt(source: ObservedAttempt, agentId: string, jobId: string, runStart: number | undefined): AttemptIdentity {
+      const attempt = source.attempt + 1;
+      const identity: AttemptIdentity = {
+        sessionId: source.sessionId,
+        assignmentId: source.assignmentId,
+        attempt,
+        attemptId: `${source.assignmentId}#a${attempt}`,
+        agentId,
+        jobId,
+      };
+      const dispatch = baseLedger.read(source.sessionId)
+        .filter((record): record is DispatchRecord => record.type === "dispatch" && record.attemptId === source.attemptId)
+        .at(-1);
+      baseLedger.append({
+        type: "dispatch",
+        ts: new Date().toISOString(),
+        ...identity,
+        name: source.name,
+        workClass: dispatch?.workClass ?? null,
+        focus: dispatch?.focus ?? null,
+        recommendedProfile: dispatch?.recommendedProfile ?? null,
+        recommendedModel: dispatch?.recommendedModel ?? null,
+        recommendedEffort: dispatch?.recommendedEffort ?? null,
+        chosenProfile: dispatch?.chosenProfile ?? null,
+        chosenModel: dispatch?.chosenModel ?? "",
+        chosenEffort: dispatch?.chosenEffort ?? "",
+        routingReason: dispatch?.routingReason ?? false,
+        routingReasonText: dispatch?.routingReasonText ?? null,
+        workClassConfidence: dispatch?.workClassConfidence ?? null,
+        workClassProbabilities: dispatch?.workClassProbabilities ?? null,
+        purpose: "rework",
+        ...(source.ownership ? { ownership: source.ownership } : {}),
+        ...(dispatch?.requiredSkills ? { requiredSkills: dispatch.requiredSkills } : {}),
+      });
+      observedAttempts.set(identity.attemptId, { ...identity, name: source.name, status: "running", ownership: source.ownership, restored: source.restored, sourceRevision: null });
+      if (runStart !== undefined) runStarts.set(identity.attemptId, runStart);
+      return identity;
+    }
     /** 끝난 job의 outcome을 원장에 한 번 남기고 그 child만 live 목록에서 닫는다. Main에게 알리지 않는다(2026-12-25 사용자 결정). */
     function settleJobs(ctx: ExtensionContext, settled: readonly SettledJobMeta[]): void {
       for (const job of settled) {
@@ -824,42 +859,7 @@ export function createMakerRuntime(deps: MakerRuntimeDeps = {}) {
               || (!pending!.priorJobs.has(entry.id) && !consumedJobs.has(entry.id))))
             .map((entry) => entry.id));
           if (pending && source && candidates.size === 1 && candidates.has(job.jobId)) {
-            const attempt = source.attempt + 1;
-            const identity: AttemptIdentity = {
-              sessionId: source.sessionId,
-              assignmentId: source.assignmentId,
-              attempt,
-              attemptId: `${source.assignmentId}#a${attempt}`,
-              agentId,
-              jobId: job.jobId,
-            };
-            const sourceDispatch = baseLedger.read(source.sessionId)
-              .filter((record): record is DispatchRecord => record.type === "dispatch" && record.attemptId === source.attemptId)
-              .at(-1);
-            baseLedger.append({
-              type: "dispatch",
-              ts: new Date().toISOString(),
-              ...identity,
-              name: source.name,
-              workClass: sourceDispatch?.workClass ?? null,
-              focus: sourceDispatch?.focus ?? null,
-              recommendedProfile: sourceDispatch?.recommendedProfile ?? null,
-              recommendedModel: sourceDispatch?.recommendedModel ?? null,
-              recommendedEffort: sourceDispatch?.recommendedEffort ?? null,
-              chosenProfile: sourceDispatch?.chosenProfile ?? null,
-              chosenModel: sourceDispatch?.chosenModel ?? "",
-              chosenEffort: sourceDispatch?.chosenEffort ?? "",
-              routingReason: sourceDispatch?.routingReason ?? false,
-              routingReasonText: sourceDispatch?.routingReasonText ?? null,
-              workClassConfidence: sourceDispatch?.workClassConfidence ?? null,
-              workClassProbabilities: sourceDispatch?.workClassProbabilities ?? null,
-              purpose: "rework",
-              // 재개 attempt는 원 attempt의 소유 계약과 필수 스킬 기대값을 그대로 잇는다. 미상이면 필드를 만들지 않는다.
-              ...(source.ownership ? { ownership: source.ownership } : {}),
-              ...(sourceDispatch?.requiredSkills ? { requiredSkills: sourceDispatch.requiredSkills } : {}),
-            });
-            observedAttempts.set(identity.attemptId, { ...identity, name: source.name, status: "running", ownership: source.ownership, restored: source.restored, sourceRevision: null });
-            if (rowStart !== undefined) runStarts.set(identity.attemptId, rowStart);
+            const identity = openReworkAttempt(source, agentId, job.jobId, rowStart);
             pendingResume.delete(agentId);
             resumeAttemptId = identity.attemptId;
           }
@@ -1102,52 +1102,15 @@ export function createMakerRuntime(deps: MakerRuntimeDeps = {}) {
               return [record.id];
             }))];
           if (fresh.length === 1) {
-            const attempt = previous.attempt + 1;
-            const identity: AttemptIdentity = {
-              sessionId: previous.sessionId,
-              assignmentId: previous.assignmentId,
-              attempt,
-              attemptId: `${previous.assignmentId}#a${attempt}`,
-              agentId: targetAgentId,
-              jobId: fresh[0]!,
-            };
-          // 원 attempt의 dispatch metadata를 정확한 identity로 복사해 재작업 attempt가 같은 모델·effort 관측을 유지한다.
-          const source = baseLedger.read(previous.sessionId)
-            .filter((record): record is DispatchRecord => record.type === "dispatch" && record.attemptId === previous.attemptId)
-            .at(-1);
-          baseLedger.append({
-            type: "dispatch",
-            ts: new Date().toISOString(),
-            ...identity,
-            name: previous.name,
-            workClass: source?.workClass ?? null,
-            focus: source?.focus ?? null,
-            recommendedProfile: source?.recommendedProfile ?? null,
-            recommendedModel: source?.recommendedModel ?? null,
-            recommendedEffort: source?.recommendedEffort ?? null,
-            chosenProfile: source?.chosenProfile ?? null,
-            chosenModel: source?.chosenModel ?? "",
-            chosenEffort: source?.chosenEffort ?? "",
-            routingReason: source?.routingReason ?? false,
-            routingReasonText: source?.routingReasonText ?? null,
-            workClassConfidence: source?.workClassConfidence ?? null,
-            workClassProbabilities: source?.workClassProbabilities ?? null,
-            purpose: "rework",
-            // 지연 바인딩과 같이 원 attempt의 소유 계약과 필수 스킬 기대값을 잇는다. 빠지면 재작업 attempt의 [skill-read]가 기대 세트 없이 나간다.
-            ...(previous.ownership ? { ownership: previous.ownership } : {}),
-            ...(source?.requiredSkills ? { requiredSkills: source.requiredSkills } : {}),
-          });
-          observedAttempts.set(identity.attemptId, { ...identity, name: previous.name, status: "running", ownership: previous.ownership, restored: previous.restored, sourceRevision: null });
-          const freshStart = snapshotRunStart(fresh[0]!, ctx);
-          if (freshStart !== undefined) runStarts.set(identity.attemptId, freshStart);
-          // 바인딩에 전송 직후 관측한 정확한 새 jobId를 둔다. 다른 job이 먼저 정산돼도 이 attempt를 소비하지 않는다.
-          resumeByAgent.set(targetAgentId, { attemptId: identity.attemptId, jobId: fresh[0]!, sentAt });
-          sendAdvisory(
-            renderAdvisory(
-              "rework-attempt",
-              `REWORK write 전송 성공으로 같은 assignment의 새 attempt를 열었다: agentId=${targetAgentId} jobId=${fresh[0]!} attemptId=${identity.attemptId}. 그 실행의 settle이 이 attempt에 연결된다.`,
-            ),
-          );
+            const identity = openReworkAttempt(previous, targetAgentId, fresh[0]!, snapshotRunStart(fresh[0]!, ctx));
+            // 바인딩에 전송 직후 관측한 정확한 새 jobId를 둔다. 다른 job이 먼저 정산돼도 이 attempt를 소비하지 않는다.
+            resumeByAgent.set(targetAgentId, { attemptId: identity.attemptId, jobId: fresh[0]!, sentAt });
+            sendAdvisory(
+              renderAdvisory(
+                "rework-attempt",
+                `REWORK write 전송 성공으로 같은 assignment의 새 attempt를 열었다: agentId=${targetAgentId} jobId=${fresh[0]!} attemptId=${identity.attemptId}. 그 실행의 settle이 이 attempt에 연결된다.`,
+              ),
+            );
           } else if (fresh.length === 0) {
             // 새 job이 아직 스냅샷에 없다. 성공 receipt를 보관하고 다음 기존 관측(settle)에서 실제 새 job을 묶는다.
             pendingResume.set(targetAgentId, { priorJobs: prior, sourceAttemptId: previous.attemptId, sentAt });

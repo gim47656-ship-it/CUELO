@@ -17,7 +17,7 @@ export interface ServiceToolResult {
   details?: unknown;
 }
 
-/** 서비스 주 프로세스가 아직 있는지. 권한 없음(EPERM)은 살아 있는 것으로 본다. */
+/** 프로세스가 아직 있는지. 권한 없음(EPERM)은 살아 있는 것으로 본다. */
 export function processAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);

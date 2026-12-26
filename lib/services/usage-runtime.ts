@@ -37,26 +37,17 @@ export function getUsageService(): typeof usage {
 }
 
 /**
- * Start the reset-expiry sweep and the models warmup once per server process, and let agent
- * sessions in this process read `/usage` directly. Only instrumentation.ts calls this.
+ * Start the reset-expiry sweep and the models warmup once per server
+ * process. Only instrumentation.ts calls this.
  */
 export function startUsageBackgroundJobs(): void {
-  registerInProcessUsageReader();
   if (globalThis.__cueloUsageBackground) return;
   const service = getUsageService();
   globalThis.__cueloUsageBackground = service.startExpirySweep();
   void service.warmModels();
 }
 
-/**
- * Agent sessions run inside this server, and with a login password the web route answers their
- * anonymous loopback requests with 401. Their quota reader calls this instead: same handler as
- * GET /api/sidecars/resource/usage, no HTTP and no credential.
- */
-export function registerInProcessUsageReader(): void {
-  globalThis.__cueloReadUsage = readUsageSnapshot;
-}
-
+/** Same handler as GET /api/sidecars/resource/usage for code in this server: no HTTP and no credential. */
 export async function readUsageSnapshot() {
   const { status, body } = await getUsageService().handleUsageRequest({ method: "GET", url: new URL("http://127.0.0.1/usage") });
   return { status, body };

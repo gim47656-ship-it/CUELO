@@ -318,9 +318,6 @@ export function commaOnlyRule(rule: string): boolean {
 
 export interface ParsedAnswer { files: { id: string; findings: { quote: string; rule: string; fix: string }[] }[] }
 
-/** 모델 답에서 JSON을 읽는다. 코드 펜스·앞뒤 말은 걷고, 모양이 틀리면 undefined다. 괄호를 채우는 등 고치지 않는다(필수 reviewer의 해석 불가 답은 ask가 같은 자리에 한 번 다시 묻는다). */
-export function parseAnswer(raw: string): ParsedAnswer | undefined { return readAnswer(raw).parsed; }
-
 /** 답에서 JSON 후보를 고른다: 답 전체, 코드 펜스 안, 첫 `{`부터 마지막 `}`까지. */
 function jsonCandidates(raw: string): string[] {
   const fenced = /```(?:json)?\s*([\s\S]*?)```/i.exec(raw)?.[1];
@@ -329,32 +326,44 @@ function jsonCandidates(raw: string): string[] {
   return [raw.trim(), fenced?.trim() ?? "", first >= 0 && last > first ? raw.slice(first, last + 1) : ""];
 }
 
-/** parseAnswer와 같은 판정. 실패면 실제 원인을 problem으로 돌려준다: JSON이 맞는데 모양이 틀린 곳, 아니면 JSON 파서 오류 그대로. */
-export function readAnswer(raw: string): { parsed?: ParsedAnswer; problem?: string } {
-  const candidates = jsonCandidates(raw);
+type Reading<T> = { parsed?: T; problem?: string };
+
+/**
+ * 모델 답에서 files[] JSON을 읽는다. 괄호를 채우는 등 고치지 않는다(필수 reviewer의 해석 불가 답은 askReviewer가 같은 자리에 한 번 다시 묻는다).
+ * 실패면 실제 원인을 problem으로 돌려준다: JSON이 맞는데 모양이 틀린 곳, 아니면 JSON 파서 오류 그대로. readEntry가 문자열을 돌려주면 그 항목의 모양 오류다.
+ */
+function readFiles<F extends { id: string }>(raw: string, readEntry: (entry: Record<string, unknown> | null) => F | string): Reading<{ files: F[] }> {
   let syntax: string | undefined;
   let schema: string | undefined;
-  for (const candidate of candidates) {
+  for (const candidate of jsonCandidates(raw)) {
     if (!candidate) continue;
     let value: { files?: unknown } | null;
     try { value = JSON.parse(candidate) as { files?: unknown } | null; } catch (error) { syntax ??= error instanceof Error ? error.message : String(error); continue; }
     if (!Array.isArray(value?.files)) { schema ??= "valid JSON without a files[] array"; continue; }
-    const files: ParsedAnswer["files"] = [];
+    const files: F[] = [];
     const ids = new Set<string>();
-    for (const entry of value.files as { id?: unknown; findings?: unknown }[]) {
-      if (typeof entry?.id !== "string" || !Array.isArray(entry.findings)) return { problem: "valid JSON, but a files[] entry has no string id or no findings[] array" };
+    for (const entry of value.files as (Record<string, unknown> | null)[]) {
+      const file = readEntry(entry);
+      if (typeof file === "string") return { problem: `valid JSON, but ${file}` };
       // 같은 파일 id가 두 번 나오면 어느 쪽이 맞는지 알 수 없다(깨끗한 항목 뒤에 finding을 숨길 수 있다): 해석 불가.
-      if (ids.has(entry.id)) return { problem: `valid JSON, but file id ${JSON.stringify(entry.id)} appears twice` };
-      ids.add(entry.id);
-      const findings = (entry.findings as Record<string, unknown>[]).map((finding) => ({
-        quote: String(finding?.quote ?? "").slice(0, 400), rule: String(finding?.rule ?? "").slice(0, 200), fix: String(finding?.fix ?? "").slice(0, 600),
-      }));
-      if (findings.some((finding) => !finding.quote || !finding.rule)) return { problem: `valid JSON, but a finding of ${JSON.stringify(entry.id)} has an empty quote or rule` };
-      files.push({ id: entry.id, findings });
+      if (ids.has(file.id)) return { problem: `valid JSON, but file id ${JSON.stringify(file.id)} appears twice` };
+      ids.add(file.id);
+      files.push(file);
     }
     return { parsed: { files } };
   }
   return { problem: schema ?? (syntax ? `invalid JSON: ${syntax}` : "no JSON object in the answer") };
+}
+
+export function readAnswer(raw: string): Reading<ParsedAnswer> {
+  return readFiles(raw, (entry) => {
+    if (typeof entry?.id !== "string" || !Array.isArray(entry.findings)) return "a files[] entry has no string id or no findings[] array";
+    const findings = (entry.findings as Record<string, unknown>[]).map((finding) => ({
+      quote: String(finding?.quote ?? "").slice(0, 400), rule: String(finding?.rule ?? "").slice(0, 200), fix: String(finding?.fix ?? "").slice(0, 600),
+    }));
+    if (findings.some((finding) => !finding.quote || !finding.rule)) return `a finding of ${JSON.stringify(entry.id)} has an empty quote or rule`;
+    return { id: entry.id, findings };
+  });
 }
 
 // ── 언어 판별(2026-11-11 사용자 선택 language_scoped) ─────────────────────────
@@ -375,28 +384,14 @@ const LANGUAGE_SYSTEM = [
 
 export interface LanguageAnswer { files: { id: string; languages: string[] }[] }
 
-/** 언어 판별 답을 읽는다. readAnswer와 같은 후보·같은 원인 보고이고, 언어 코드가 아닌 값·중복 id는 해석 불가다. 코드는 소문자 주 부호(en-US → en)로 줄인다. */
-export function readLanguages(raw: string): { parsed?: LanguageAnswer; problem?: string } {
-  let syntax: string | undefined;
-  let schema: string | undefined;
-  for (const candidate of jsonCandidates(raw)) {
-    if (!candidate) continue;
-    let value: { files?: unknown } | null;
-    try { value = JSON.parse(candidate) as { files?: unknown } | null; } catch (error) { syntax ??= error instanceof Error ? error.message : String(error); continue; }
-    if (!Array.isArray(value?.files)) { schema ??= "valid JSON without a files[] array"; continue; }
-    const files: LanguageAnswer["files"] = [];
-    const ids = new Set<string>();
-    for (const entry of value.files as { id?: unknown; languages?: unknown }[]) {
-      if (typeof entry?.id !== "string" || !Array.isArray(entry.languages) || !entry.languages.every((code) => typeof code === "string" && LANGUAGE_CODE.test(code))) {
-        return { problem: "valid JSON, but a files[] entry has no string id or no languages[] array of language codes" };
-      }
-      if (ids.has(entry.id)) return { problem: `valid JSON, but file id ${JSON.stringify(entry.id)} appears twice` };
-      ids.add(entry.id);
-      files.push({ id: entry.id, languages: (entry.languages as string[]).map((code) => code.toLowerCase().split("-")[0]!) });
+/** 언어 판별 답을 읽는다. 언어 코드가 아닌 값은 해석 불가다. 코드는 소문자 주 부호(en-US → en)로 줄인다. */
+export function readLanguages(raw: string): Reading<LanguageAnswer> {
+  return readFiles(raw, (entry) => {
+    if (typeof entry?.id !== "string" || !Array.isArray(entry.languages) || !entry.languages.every((code) => typeof code === "string" && LANGUAGE_CODE.test(code))) {
+      return "a files[] entry has no string id or no languages[] array of language codes";
     }
-    return { parsed: { files } };
-  }
-  return { problem: schema ?? (syntax ? `invalid JSON: ${syntax}` : "no JSON object in the answer") };
+    return { id: entry.id, languages: (entry.languages as string[]).map((code) => code.toLowerCase().split("-")[0]!) };
+  });
 }
 
 /** 언어 판별에 보낼 한 조각: 파일의 모델에 보일 글 한 층(보이는 글 또는 html 원문, 나눠야 하면 segmentText의 한 조각). */
@@ -482,7 +477,7 @@ function shownFor(extracted: Extracted, delta: Delta | undefined): Shown {
 
 /** firstAttempt: 다시 묻기 전, 해석할 수 없던 첫 답의 상태(failedAttempts에 남는다). judgeAttempt: 기존 reviewer로 넘어가기 전 실패한 agy 판정 시도. */
 interface Ask<T = ParsedAnswer> { family: Lane; status: ReviewerStatus; parsed?: T; usage?: Usage; firstAttempt?: ReviewerStatus; judgeAttempt?: ReviewerStatus }
-type Reader<T> = (raw: string) => { parsed?: T; problem?: string };
+type Reader<T> = (raw: string) => Reading<T>;
 /** 요청 하나의 판정 계약: agy에 강제할 schema와 답이 정확히 덮어야 하는 artifact id. */
 interface Verdict { schema: Record<string, unknown>; ids: readonly string[] }
 /** slop_check 한 번 동안의 agy 판정자 상태. 한 번 쓸 수 없으면 남은 요청은 agy를 부르지 않는다. handed는 기존 reviewer로 넘긴 요청 수, answered는 그중 판정을 받은 수다. */

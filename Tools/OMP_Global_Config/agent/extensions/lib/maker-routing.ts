@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import type { ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { defaultPrimaryDeliverable, extractGuardBlock, isPathOwned, isPhoneOperatorCall, normalizeWorkClass, parseOwnedPaths, readGuardField, taskGuardLockOf, WORK_CLASSES } from "../command-guard/task-guard";
+import { defaultPrimaryDeliverable, extractGuardBlock, isolationRequested, isPathOwned, isPhoneOperatorCall, normalizeWorkClass, ownedPathProseNote, parseOwnedPaths, readGuardField, taskGuardLockOf, WORK_CLASSES } from "../command-guard/task-guard";
 import { assignmentsByName, type AttemptIdentity, type DispatchOwnership, type DispatchRecord, type RoutingLedger } from "./routing-ledger";
 import type { MakerEffortRange } from "./auto-effort-policy";
 import { readSpawnBrief } from "./spawn-brief.mjs";
@@ -135,14 +135,8 @@ function ownedPathsOverlap(left: string, right: string): boolean {
 
 type Workspace = DispatchOwnership["workspace"];
 
-/**
- * core spawnParamsFor와 같은 우선순위로 task 항목의 격리 요청을 읽는다. 항목 값이 있으면 그것, 없으면 상위 값이다.
- * isolated 요청은 격리 준비 실패 시 공유 cwd로 fallback하지 않고 실패하므로(structured-subagent) 별도 worktree scope다.
- * `"capture"`(격리 실행 뒤 patch만 보존하고 부모 checkout에 적용하지 않음)도 같은 worktree scope이므로 isolated다.
- */
 export function workspaceOf(input: Record<string, unknown>, item: Record<string, unknown>): Workspace {
-  const requested = item.isolated !== undefined ? item.isolated : input.isolated;
-  return requested === true || requested === "capture" ? "isolated" : "shared";
+  return isolationRequested(item, input) ? "isolated" : "shared";
 }
 
 /** 같은 checkout을 동시에 쓰는 경우만 충돌이다. 격리 worktree는 서로·공유 작업공간과 별도 scope다. */
@@ -159,9 +153,11 @@ function activeConflicts(ownedPaths: readonly string[], workspace: Workspace, ow
     || owner.ownedPaths.some((owned) => ownedPaths.some((requested) => ownedPathsOverlap(owned, requested)))));
 }
 
-function activeConflictReason(conflicts: readonly Owner[]): string {
+function activeConflictReason(conflicts: readonly Owner[], ownedPaths: readonly string[]): string {
   const unknown = conflicts.some((owner) => owner.ownershipUnknown === true);
-  return `현재 active owner의 소유 경로와 충돌합니다: ${conflicts.map((owner) => owner.name ?? "<unnamed>").join(", ")}. 현재 owner에게 지시하거나 경로를 나누거나, 작업이 끝난 뒤 다시 발주하거나 isolated로 발주하세요.${unknown ? " 소유 경로가 기록되지 않은 과거 발주가 아직 실행 중이라 공유 작업공간의 어느 경로와도 겹칠 수 있다고 봅니다." : ""}`;
+  const shared = conflicts.map((owner) => ownedPaths.filter((path) => owner.ownedPaths.some((owned) => ownedPathsOverlap(owned, path))));
+  const listed = conflicts.map((owner, index) => `${owner.name ?? "<unnamed>"}${shared[index]!.length > 0 ? `(${clippedList(shared[index]!)})` : ""}`);
+  return `현재 active owner의 소유 경로와 충돌합니다: ${listed.join(", ")}. 현재 owner에게 지시하거나 경로를 나누거나, 작업이 끝난 뒤 다시 발주하거나 isolated로 발주하세요.${unknown ? " 소유 경로가 기록되지 않은 과거 발주가 아직 실행 중이라 공유 작업공간의 어느 경로와도 겹칠 수 있다고 봅니다." : ""}${ownedPathProseNote(shared.flat())}`;
 }
 
 /** 두 소유 계약이 같은 checkout에서 겹치는 경로. 격리 worktree가 끼면 겹침이 없다. */
@@ -380,38 +376,44 @@ export function registerMakerRouting(deps: RoutingDeps) {
     }
     // 같은 배치의 공유 작업공간 항목끼리는 게시 전에 한꺼번에 비교한다. 하나라도 겹치면 어떤 초안도 게시하지 않는다.
     const overlaps: string[] = [];
+    const overlapping: string[] = [];
     for (const [leftIndex, [, left]] of drafts.entries()) {
       for (const [, right] of drafts.slice(leftIndex + 1)) {
         const shared = sharedOwnedPaths(left.ownership, right.ownership);
-        if (shared.length > 0) overlaps.push(`'${clipped(left.name, 40)}' ↔ '${clipped(right.name, 40)}'(${clippedList(shared)})`);
+        if (shared.length === 0) continue;
+        overlaps.push(`'${clipped(left.name, 40)}' ↔ '${clipped(right.name, 40)}'(${clippedList(shared)})`);
+        overlapping.push(...shared);
       }
     }
     if (overlaps.length > 0) {
       return {
         block: true,
-        reason: `같은 task 배치에서 공유 작업공간 Maker의 OWNED_PATHS가 겹칩니다: ${overlaps.slice(0, DIAGNOSTIC_LIST_LIMIT).join("; ")}. 배치 전체를 발주하지 않았습니다. 경로를 나누거나 한 owner에게 맡기거나, 겹치는 쪽을 순서대로 내거나 isolated로 발주하세요.`,
+        reason: `같은 task 배치에서 공유 작업공간 Maker의 OWNED_PATHS가 겹칩니다: ${overlaps.slice(0, DIAGNOSTIC_LIST_LIMIT).join("; ")}. 배치 전체를 발주하지 않았습니다. 경로를 나누거나 한 owner에게 맡기거나, 겹치는 쪽을 순서대로 내거나 isolated로 발주하세요.${ownedPathProseNote(overlapping)}`,
       };
     }
     // No awaits from here to reservation: check owners and pending calls on the current snapshot.
     const currentOwners = deps.owners(ctx);
     for (const [, draft] of drafts) {
       const conflicts = activeConflicts(draft.ownership.ownedPaths, draft.ownership.workspace, currentOwners);
-      if (conflicts.length > 0) return { block: true, reason: activeConflictReason(conflicts) };
+      if (conflicts.length > 0) return { block: true, reason: activeConflictReason(conflicts, draft.ownership.ownedPaths) };
     }
     const reserved: string[] = [];
+    const heldPaths: string[] = [];
     for (const [, draft] of drafts) {
       for (const [heldCall, held] of reservations) {
         if (heldCall === callId) continue;
         for (const { draft: other } of held) {
           const shared = sharedOwnedPaths(draft.ownership, other.ownership);
-          if (shared.length > 0) reserved.push(`'${clipped(draft.name, 40)}' ↔ 승인 중 '${clipped(other.name, 40)}'(${clippedList(shared)})`);
+          if (shared.length === 0) continue;
+          heldPaths.push(...shared);
+          reserved.push(`'${clipped(draft.name, 40)}' ↔ 승인 중 '${clipped(other.name, 40)}'(${clippedList(shared)})`);
         }
       }
     }
     if (reserved.length > 0) {
       return {
         block: true,
-        reason: `다른 task 호출이 발주 승인을 받아 spawn 결과를 기다리는 공유 작업공간 OWNED_PATHS와 겹칩니다: ${reserved.slice(0, DIAGNOSTIC_LIST_LIMIT).join("; ")}. 이 호출은 발주하지 않았습니다. 그 호출의 결과가 돌아온 뒤 현재 owner를 확인해 다시 내거나, 경로를 나누거나 isolated로 발주하세요.`,
+        reason: `다른 task 호출이 발주 승인을 받아 spawn 결과를 기다리는 공유 작업공간 OWNED_PATHS와 겹칩니다: ${reserved.slice(0, DIAGNOSTIC_LIST_LIMIT).join("; ")}. 이 호출은 발주하지 않았습니다. 그 호출의 결과가 돌아온 뒤 현재 owner를 확인해 다시 내거나, 경로를 나누거나 isolated로 발주하세요.${ownedPathProseNote(heldPaths)}`,
       };
     }
     if (callId && drafts.length > 0) reservations.set(callId, drafts.map(([itemIndex, draft]) => ({ itemIndex, key: briefKey(draft.name, contracts[itemIndex]!), draft })));

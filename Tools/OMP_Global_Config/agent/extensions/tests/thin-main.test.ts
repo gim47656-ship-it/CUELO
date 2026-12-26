@@ -60,7 +60,7 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
       if (name === "tool_result") resultHook = callback;
       if (name === "input") inputHook = callback;
       if (name === "before_agent_start") startHook = callback;
-      if (name === "session_tree" || name === "session_switch") sessionHooks.set(name, callback);
+      if (name === "session_tree" || name === "session_switch" || name === "session_branch") sessionHooks.set(name, callback);
     },
     appendEntry: (type: string, data: unknown) => { manager.appendCustomEntry(type, data); },
   } as unknown as ExtensionAPI);
@@ -69,7 +69,7 @@ function harness(cwd: string, manager: SessionManager, maker = false) {
     input: (text: string, source = "rpc") => inputHook({ text, source }, ctx),
     start: () => startHook({ systemPrompt: ["base"] }, ctx)?.systemPrompt.at(-1),
     route: async (prompt: string) => (await startHook({ systemPrompt: ["base"], reason: "prompt", prompt }, ctx))?.message?.details.route,
-    sessionEvent: (name: "session_tree" | "session_switch") => sessionHooks.get(name)?.({ type: name }, ctx),
+    sessionEvent: (name: "session_tree" | "session_switch" | "session_branch") => sessionHooks.get(name)?.({ type: name }, ctx),
     async call(toolName: string, input: unknown = {}, parentToolCallId?: string, sessionManager = manager) {
       const event = { toolName, toolCallId: parentToolCallId ? "nested-call" : "mock-call", parentToolCallId, input };
       const result = await hook(event, sessionManager === manager ? ctx : { ...ctx, sessionManager });
@@ -278,7 +278,7 @@ test("read-only Maker pins the first available root without adopting its dirty f
   expect((await harness(other, child, true).call("yield", { data: {} }))?.reason).toContain("Maker worktree changed");
 });
 
-test.each(["session_tree", "session_switch"] as const)("%s reloads the Maker baseline from the active branch", async (event) => {
+test.each(["session_tree", "session_switch", "session_branch"] as const)("%s reloads the Maker baseline from the active branch", async (event) => {
   const cwd = realpathSync(testAgentDir);
   git(cwd, "init", "-q");
   process.env.OMP_THIN_MAIN = "1";

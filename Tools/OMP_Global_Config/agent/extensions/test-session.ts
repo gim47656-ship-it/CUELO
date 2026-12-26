@@ -189,13 +189,16 @@ export default function testSession(pi: ExtensionAPI): void {
     current = idOf(ctx);
     noticePending = true;
   });
-  pi.on("session_switch", async (_event, ctx) => {
+  const moved = async (_event: unknown, ctx: ExtensionContext) => {
     const next = idOf(ctx);
     const previous = current;
     current = next;
     noticePending = true;
     if (previous && previous !== next) await end(previous, ctx);
-  });
+  };
+  pi.on("session_switch", moved);
+  // 메시지에서 가른 새 세션은 이 이벤트로만 온다. 놓치면 이전 세션의 자원이 계속 돈다.
+  pi.on("session_branch", moved);
   pi.on("before_agent_start", async (event, ctx) => {
     if (!noticePending || event.reason !== "prompt") return undefined;
     noticePending = false;

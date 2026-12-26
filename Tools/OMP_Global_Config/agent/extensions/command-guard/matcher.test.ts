@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 
 import { describe, expect, test } from "bun:test";
@@ -487,6 +488,40 @@ describe("셸 구분자와 중첩 명령", () => {
   }
 });
 
+describe("셸 키워드·래퍼 뒤의 대입과 넓은 경로의 다른 표기", () => {
+  for (const command of [
+    "for b in a; do GIT_EDITOR=true git rebase main; done",
+    "if true; then A=1 git push; fi",
+    "! A=1 git reset --hard",
+    "sudo A=1 git reset --hard",
+    "time A=1 git clean -fd",
+    "timeout 5 sudo -u root git reset --hard",
+    "if true; then X+=1 git reset --hard; fi",
+    "sudo --prompt --help git reset --hard",
+    "sudo --help git reset --hard",
+    "sudo --user root --chdir /x git reset --hard",
+    "timeout -k 1 5 -- git reset --hard",
+    "nice --version git reset --hard",
+    "rm -rf ../..",
+    "rm -rf ../../*",
+    `rm -rf ${homedir()}`,
+    `rm -rf ${homedir()}/*`,
+    "git checkout ../..",
+  ]) test(`blocks ${command}`, () => expectBlocked(command));
+
+  for (const command of ["rm -rf ../../dist", "rm -rf ..cache", `rm -rf ${homedir()}/scratch`, "rm -rf ./.next", "do_it A=1 git push"]) {
+    test(`allows ${command}`, () => expectAllowed(command));
+  }
+
+  test("조건부 대입은 저장소 밖이라는 근거가 되지 않는다", () => {
+    const context: GuardContext = { cwd: "/repo", isSessionRepository: (dir) => dir === "/repo", temporaryRoot: "/tmp" };
+    expect(matchBlockedCommand("D=/other; git -C $D add a.ts", context)).toBeUndefined();
+    expect(matchBlockedCommand("D=/repo; if false; then D=/other; fi; git -C $D add a.ts", context)).toBeDefined();
+    expect(matchBlockedCommand("D=/other; D+=/../repo; git -C $D add a.ts", context)).toBeDefined();
+    expect(matchBlockedCommand("D=/other; if true; then D=/repo; fi; git -C $D add a.ts", context)).toBeDefined();
+  });
+});
+
 describe("Windows 드라이브 저장소의 Linux git", () => {
   const DRIVE_REPOSITORY = "/mnt/v/repo";
   const usesWindowsGit = (directory: string): boolean =>
@@ -501,6 +536,7 @@ describe("Windows 드라이브 저장소의 Linux git", () => {
     ["cd into the drive repository", `cd "${DRIVE_REPOSITORY}/sub" && git diff`, fromHome],
     ["-C into the drive repository", `git -C ${DRIVE_REPOSITORY} status`, fromHome],
     ["absolute -C after an unknown cd", `cd "$HOME" && git -C ${DRIVE_REPOSITORY} status`, fromHome],
+    ["-C with an assigned path", `D=${DRIVE_REPOSITORY}; git -C "$D" status`, fromHome],
     ["absolute Linux git path", "/usr/bin/git status", fromDrive],
     ["Linux PowerShell runs Linux git", "pwsh -c \"git status\"", fromDrive],
   ] as const;

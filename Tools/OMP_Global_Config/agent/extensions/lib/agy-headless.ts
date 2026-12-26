@@ -27,8 +27,6 @@ import { JUDGED_EFFORTS, judgeLocalEffort } from "./local-effort";
  */
 
 export const AGY_SELECTOR_PREFIX = "agy/";
-/** `agy models`가 내는 모델 slug의 모양. */
-export const AGY_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /**
  * 강도를 로컬 판별기에 맡기는 모델 표기(`agy/gemini-4-neon:auto`). 실행할 때 판별기 강도를 접미사로 붙여 `gemini-4-neon-high`처럼
  * 실제 slug로 바꾼다. 판별기가 꺼져 있거나 쓸 수 없으면 medium이다(2026-12-06 사용자 결정 「그 네온쪽도 판별기따라 추론강도해줬으면좋겠는데」).

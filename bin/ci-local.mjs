@@ -285,7 +285,7 @@ export function extensionTestCommand(shard, githubActions = process.env.GITHUB_A
     ...(shard && shard.count > 1 ? ["--isolate", `--shard=${shard.index}/${shard.count}`] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
     "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
     "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",
-    "./agent/tools/windows-build", "./agent/cuelo-plugins/scratch-dependency-hint", "./skill-cost"];
+    "./agent/tools/windows-build", "./agent/cuelo-plugins/scratch-dependency-hint", "./skill-cost", "./effort-judge"];
 }
 
 /** Only the first shard (or an unsharded run) runs the fixed extension steps, so each runs exactly once per suite. */
@@ -675,6 +675,7 @@ async function runPrivateFiles(env, signal, installCache, runId) {
     // finalize-selection.test.ts imports the finalize runner, which needs installed dependencies (a publication candidate has none).
     await prepareSource(env, signal, installCache, runId);
     await run(["bun", "test", "./.github/scripts/ci-paths.test.mjs", "./.github/scripts/paths-filter.test.ts", "./.github/scripts/finalize-selection.test.ts"], root, env, signal);
+    await run(["bun", "test", "--timeout=30000", "./memory-sync", ...globSync("evals/*.test.ts", { cwd: harness }).sort().map((file) => `./${file}`)], harness, env, signal);
   } else console.log("skipped: .publicignore absent (public mirror): push path filter tests");
 }
 

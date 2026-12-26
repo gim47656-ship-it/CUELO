@@ -142,6 +142,7 @@ async function mainSession(restored: string[] = [], mainModel = "openai-codex/gp
     call: (toolName: string, input: unknown) => fire("tool_call", { toolName, toolCallId: "call-1", input }),
     steer: (text: string) => fire("message_start", { message: { role: "user", content: text } }),
     switchSession: () => fire("session_switch", {}),
+    branchSession: (turns: string[]) => { restored = turns; return fire("session_branch", {}); },
     preflight: (params: { plan: string; question?: string }, signal?: AbortSignal) => tools.get("lab_preflight")!.execute("call", params, signal, undefined, ctx),
     resolved, get notes() { return notes; },
   };
@@ -279,6 +280,17 @@ describe("argon-preflight recent user turns", () => {
     });
     expect(prompts).toHaveLength(1);
     expect(recentSection(prompts[0])).toContain(`(6) ${LATEST}`);
+  });
+
+  test("a branched conversation keeps only the turns on its own branch", async () => {
+    await withPreflightRole(async () => {
+      const s = await mainSession();
+      await s.say("KEPT_TURN");
+      await s.say("ABANDONED_TURN");
+      await s.branchSession(["KEPT_TURN"]);
+      await s.preflight({ plan: "Export CSV." });
+    });
+    expect(recentSection(prompts[0])).toBe("# 사용자의 최근 말\n(1) KEPT_TURN");
   });
 
   test("the end of a 2,607-character latest request reaches the model whole, with no partial marker", async () => {
