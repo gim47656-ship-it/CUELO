@@ -29,14 +29,44 @@ type LookupOptions = Pick<AuthApiKeyOptions, "modelId" | "baseUrl" | "signal" | 
 const samePin = (a: ExactPin, b: ExactPin) =>
   a.credentialId === b.credentialId && a.exactLabel === b.exactLabel && a.pinGeneration === b.pinGeneration;
 
+/** Block scopes that say nothing about quota: sign-in failures and policy refusals. */
+const NON_QUOTA_SCOPES = ["auth", "oauth-refresh-failure", "account-policy", "oauth-org-policy"];
+/** The settings screen stores "turned off" as a block that never expires. */
+const TURNED_OFF_UNTIL_MS = 4102444800000;
+const MINUTE_MS = 60_000;
+
+type SeatChange = "moved" | "spent";
+
 /** Recover at the credential boundary, never by replaying a tool or a model request. */
 export class OAuthRecoveryRegistry extends ModelRegistry {
+  constructor(...args: ConstructorParameters<typeof ModelRegistry>) {
+    super(...args);
+    // The SDK keeps a selected account through its usage limit and refuses the model
+    // fallback chain while it carries a preset label. Both the in-request retry and
+    // turn recovery report the limit here, so the selection yields at this point.
+    const { limits } = this.authStorage;
+    const markReached = limits.markReached.bind(limits);
+    limits.markReached = async (provider, sessionId, options) => {
+      const before = this.#selected(provider, sessionId);
+      const result = await markReached(provider, sessionId, options);
+      if (!before || !sessionId || result.switched || result.blockedUntilMs === undefined) return result;
+      const { modelId, baseUrl, signal } = options ?? {};
+      const change = await this.#leaveSpentSeat(provider, sessionId, before, { modelId, baseUrl, signal });
+      const now = change === undefined && this.#selected(provider, sessionId);
+      // The limit can also come late, from an account another request already moved this session off.
+      const alreadyLeft = now && limits.credentialBlocks(provider, sessionId, modelId ?? "")
+        .some((status) => status.credentialId === now.credentialId && status.blockedUntilMs === undefined);
+      return change === "moved" || alreadyLeft ? { ...result, switched: true, retryAtMs: undefined } : result;
+    };
+  }
+
   override async getApiKey(
     model: Model<Api>,
     sessionId?: string,
     options?: { signal?: AbortSignal },
   ): Promise<string | undefined> {
     const before = sessionId && this.#snapshot(model.provider, sessionId);
+    const selected = this.#selected(model.provider, sessionId);
     try {
       return await super.getApiKey(model, sessionId, options);
     } catch (error) {
@@ -44,7 +74,12 @@ export class OAuthRecoveryRegistry extends ModelRegistry {
         modelId: model.id, baseUrl: model.baseUrl, signal: options?.signal,
         accountIds: model.accountAccess && Object.keys(model.accountAccess),
       };
-      if (!before || !sessionId) throw error;
+      if (!sessionId) throw error;
+      const change = selected && await this.#leaveSpentSeat(model.provider, sessionId, selected, lookup);
+      if (change === "moved") return super.getApiKey(model, sessionId, options);
+      // No key here sends the prompt to the fallback chain before it starts.
+      if (change === "spent") return undefined;
+      if (!before) throw error;
       const expected = await this.#recover(model.provider, sessionId, before, lookup, error);
       if (!this.#stillSelected(model.provider, sessionId, expected, lookup.signal)) throw error;
       return super.getApiKey(model, sessionId, options);
@@ -57,13 +92,23 @@ export class OAuthRecoveryRegistry extends ModelRegistry {
     options?: AuthApiKeyOptions,
   ): Promise<ResolvedApiKey | undefined> {
     const before = sessionId && this.#snapshot(provider, sessionId);
+    const selected = this.#selected(provider, sessionId);
     try {
       return await super.getApiKeyWithCredentialForProvider(provider, sessionId, options);
     } catch (error) {
-      if (!sessionId || !before) throw error;
+      if (!sessionId) throw error;
       // Never send a rejected token or force-refresh hints to the replacement.
       const { modelId, baseUrl, signal, serviceTier, accountIds } = options ?? {};
       const clean = { modelId, baseUrl, signal, serviceTier, accountIds };
+      const change = selected && await this.#leaveSpentSeat(provider, sessionId, selected, clean);
+      if (change === "moved") return super.getApiKeyWithCredentialForProvider(provider, sessionId, clean);
+      if (change === "spent") {
+        // Mid-turn, only an error worded as a usage limit reaches the fallback chain.
+        const until = this.#limitedUntil(provider, sessionId, selected!.credentialId, modelId) ?? Date.now();
+        const minutes = Math.max(1, Math.ceil((until - Date.now()) / MINUTE_MS));
+        throw new Error(`You have hit your usage limit. Try again in ~${minutes} min.`, { cause: error });
+      }
+      if (!before) throw error;
       const expected = await this.#recover(provider, sessionId, before, clean, error);
       if (!this.#stillSelected(provider, sessionId, expected, signal)) throw error;
       return super.getApiKeyWithCredentialForProvider(provider, sessionId, clean);
@@ -79,6 +124,66 @@ export class OAuthRecoveryRegistry extends ModelRegistry {
       credentialId: pin.credentialId, exactLabel: pin.exactLabel, pinGeneration: pin.pinGeneration,
       wasActive: pin.index >= 0,
     };
+  }
+
+  /** The account the user selected for this session, with or without its preset label. */
+  #selected(provider: string, sessionId: string | undefined): (ExactPin & { credentialId: number }) | undefined {
+    if (!sessionId || !SEATS.some((entry) => entry.provider === provider)) return undefined;
+    const pin = this.authStorage.sessions.sticky?.(provider, sessionId);
+    if (pin?.type !== "oauth" || pin.credentialId === undefined || !(pin.explicit || pin.exactLabel)) return undefined;
+    return { credentialId: pin.credentialId, exactLabel: pin.exactLabel, pinGeneration: pin.pinGeneration };
+  }
+
+  /** When this account's usage limit lifts; undefined when it is usable or is off for another reason. */
+  #limitedUntil(provider: string, sessionId: string, credentialId: number, modelId = ""): number | undefined {
+    const { blocks, limits } = this.authStorage;
+    const now = Date.now();
+    const refused = [...NON_QUOTA_SCOPES, `model-policy:${modelId}`];
+    if (blocks.list([credentialId]).some((block) => block.providerKey === `${provider}:oauth` && block.blockedUntilMs > now
+      && (refused.includes(block.blockScope) || block.blockedUntilMs === TURNED_OFF_UNTIL_MS))) return undefined;
+    return limits.credentialBlocks(provider, sessionId, modelId)
+      .find((status) => status.credentialId === credentialId)?.blockedUntilMs;
+  }
+
+  /**
+   * Move a session off a selected account that is out of quota: to the provider's other
+   * preset account when it can serve the model, otherwise drop only the label so the
+   * model fallback chain may run. The pin stays explicit, which keeps paid API keys out.
+   */
+  async #leaveSpentSeat(
+    provider: string, sessionId: string, before: ExactPin & { credentialId: number }, options: LookupOptions,
+  ): Promise<SeatChange | undefined> {
+    const { credentials, sessions, oauth } = this.authStorage;
+    if (options.signal?.aborted) return undefined;
+    // Whoever changed the pin meanwhile wins: another request that already left this account, or the user.
+    const changed = (pin: ExactPin | undefined): SeatChange | undefined => {
+      if (!pin) return undefined;
+      if (pin.credentialId !== before.credentialId) return "moved";
+      return pin.exactLabel ? undefined : "spent";
+    };
+    const current = this.#selected(provider, sessionId);
+    if (!current || !samePin(current, before)) return changed(current);
+    if (this.#limitedUntil(provider, sessionId, current.credentialId, options.modelId) === undefined) return undefined;
+    const ids = credentials.oauthSeatIds(provider);
+    const access = options.modelId ? this.find(provider, options.modelId)?.accountAccess : undefined;
+    for (const seat of SEATS) {
+      const id = seat.provider === provider && seat.oauthPosition !== undefined ? ids[seat.oauthPosition] : undefined;
+      if (id === undefined || id === current.credentialId || !sessions.permits(provider, sessionId, id)) continue;
+      const account = oauth.accounts(provider, sessionId).find((entry) => entry.credentialId === id);
+      const key = account && oauthAccountKey(account);
+      if (options.accountIds?.length && !(key && options.accountIds.includes(key))) continue;
+      if (access && !(key && Object.hasOwn(access, key))) continue;
+      if (!(await this.#canServe(provider, id, seat.alias, options))) continue;
+      const latest = this.#selected(provider, sessionId);
+      if (options.signal?.aborted) return undefined;
+      if (!latest || !samePin(latest, current)) return changed(latest);
+      if (sessions.pin(provider, sessionId, id)) return "moved";
+    }
+    const latest = this.#selected(provider, sessionId);
+    if (options.signal?.aborted) return undefined;
+    if (!latest || !samePin(latest, current)) return changed(latest);
+    if (latest.exactLabel && !sessions.pin(provider, sessionId, current.credentialId)) return undefined;
+    return "spent";
   }
 
   // Check again in the caller's synchronous continuation, immediately before SDK resolution.
