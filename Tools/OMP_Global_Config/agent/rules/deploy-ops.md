@@ -13,7 +13,7 @@ description: After publication: CI, deploy, restart, Windows sync.
   실제 hostname과 런타임을 확인하고, 검증, 커밋, push 뒤 해당 CI가 통과한 것을 보고 배포한다. 배포 시점은 저장소 `AGENTS.md`를 따른다.
   예약 작업은 스스로 배포하거나 재시작하지 않는다. 비용이 드는 일, stage와 rollback 삭제, 실행 중인 세션이 있는 다른 PC의 재시작은 먼저 확인받는다. CLI 갱신은 묻지 않는다.
   폰과 클라우드 런타임은 이 규칙에서 확인하지 못했으므로 unknown이다. 경로나 옛 READY를 다른 PC의 증거로 쓰지 않는다.
-- Linux 배포(사용자, 2026-10-07, 2026-11-01): 시점은 저장소 `AGENTS.md`를 따른다. CUELO는 급한 장애 수정과 사용자 요청만 바로 배포하고 나머지는 12시간 간격으로 묶는다(2026-12-23). 배포할 때는
+- Linux 배포: 집과 사무실의 CUELO는 운영 장애 수정과 사용자가 요청한 배포만 검사 직후 적용한다. 일반 변경은 저장소 `AGENTS.md`의 간격을 해당 PC의 마지막 `READY`부터 계산한다. 배포할 때는
   `systemd-run --user --unit=cuelo-update-$(date +%s) --collect bash ~/cuelo-run/Tools/CUELO_Setup/linux/update.sh --after-ci <비공개 main 전체 SHA> "$PI_SESSION_ID"`를 쓴다. 재시작 알림은 가드가 화면에 띄운다.
   `--after-ci`는 비공개 CI, 게시, 공개 CI를 확인하는 동안 새 버전을 미리 빌드하고, 모두 성공한 뒤에만 세션을 멈추고 교체한다. 실패하거나 확인하지 못하면 라이브를 그대로 두고 exit 1로 끝난다. 이때 CI를 따로 기다리지 않는다.
   CI를 이미 확인한 revision이나 공개 트리가 그대로인 push는 `--after-ci` 없이 부른다. 2026-12-22 이전 트리의 스크립트는 이 옵션을 몰라 아무것도 바꾸지 않고 거절하므로 CI 확인 뒤 옵션 없이 부른다.
