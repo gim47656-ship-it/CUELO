@@ -14,9 +14,9 @@ export async function GET(req: Request) {
 
 function readAccessControl(value: unknown): AccessControlInput | null {
   if (value === null || typeof value !== "object") return null;
-  const { headerA, headerB, urls } = value as Record<string, unknown>;
+  const { headerA, headerB, urls, walkSignedIn } = value as Record<string, unknown>;
   return typeof headerA === "string" && typeof headerB === "string" && Array.isArray(urls) && urls.every((url) => typeof url === "string")
-    ? { headerA, headerB, urls }
+    ? { headerA, headerB, urls, walkSignedIn: walkSignedIn === true }
     : null;
 }
 

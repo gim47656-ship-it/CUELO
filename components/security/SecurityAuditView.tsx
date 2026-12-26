@@ -46,6 +46,7 @@ function FindingDetail({ finding, compared, busy, onFix }: { finding: AuditView[
       <h3 className="upkeep-detail-title">{guide.title}</h3>
       <p className="upkeep-detail-state">
         <span className="upkeep-status" data-status={RISK_TONE[guide.risk]}>{guide.riskLabel}</span>
+        <span className="upkeep-line">찾은 곳: {guide.foundInLabel}</span>
         {compared && <span className="upkeep-line">{finding.isNew === undefined ? "비교 못 함" : finding.isNew ? "새로 발견됨" : "지난 점검에도 있던 문제"}</span>}
       </p>
       <div className="upkeep-block security-explain"><h4>왜 위험한가요?</h4><p>{guide.why}</p></div>
@@ -69,7 +70,7 @@ function FindingDetail({ finding, compared, busy, onFix }: { finding: AuditView[
 
 /** 결과 맨 위의 결론: 신호등, 건수, 먼저 할 일, 가장 급한 묶음 맡기기. */
 function Overview({ audit, busy, onFix }: { audit: AuditView; busy: boolean; onFix: () => void }) {
-  const { level, levelLabel, headline, nextStep, counts } = audit.overview;
+  const { level, levelLabel, headline, nextStep, counts, notices } = audit.overview;
   const group = defaultFixTargets(audit.findings);
   return (
     <section className="security-overview" data-level={level} aria-labelledby="security-overview-title">
@@ -87,6 +88,7 @@ function Overview({ audit, busy, onFix }: { audit: AuditView; busy: boolean; onF
         {counts.unfinished ? <div data-status="watch"><dt>확인하지 못함</dt><dd>{counts.unfinished}개</dd></div> : null}
       </dl>
       <p className="security-next"><strong>{level === "running" ? "안내" : "지금 가장 먼저 할 일"}</strong> {nextStep}</p>
+      {notices.map((notice) => <p key={notice.id} className={notice.id === "unlinked" ? "upkeep-banner" : "upkeep-note"} data-notice={notice.id}>{notice.text}</p>)}
       {audit.status !== "running" && group.length && audit.findings[0].guide.risk !== "note" ? (
         <div className="upkeep-actions">
           <button type="button" className="upkeep-button" data-variant="primary" disabled={busy} onClick={onFix}>CUELO에게 고치기 맡기기 ({group.length}건)</button>

@@ -2,7 +2,9 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { lstat, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
+import type { AuditClient } from "./http";
 import { findSecrets } from "./patterns";
+import { hostOf } from "./scope";
 import type { Severity } from "./types";
 import { SkipCheck, type CheckContext } from "./web-checks";
 
@@ -36,9 +38,8 @@ async function walk(root: string, signal: AbortSignal): Promise<string[]> {
   return files;
 }
 
-/** Look for keys in the project's own files. Git-ignored files are left out: they are not published with it. */
-export async function checkSourceSecrets({ cwd, client, report, note }: CheckContext) {
-  const { signal } = client;
+/** The project's own files. Git-ignored files are left out: they are not published with it. */
+async function projectFiles(cwd: string, signal: AbortSignal): Promise<{ files: string[]; inGit: boolean }> {
   const listed = await run("git", ["ls-files", "-co", "--exclude-standard", "-z"], cwd, signal, 30_000).catch((error: unknown) => {
     if (error instanceof SkipCheck) return null;
     throw error;
@@ -46,6 +47,45 @@ export async function checkSourceSecrets({ cwd, client, report, note }: CheckCon
   const inGit = listed?.code === 0;
   const files = (inGit ? listed.stdout.split("\0").filter(Boolean) : await walk(cwd, signal))
     .filter((file) => !SKIP_FILES.test(file) && !file.split("/").some((part) => SKIP_DIRS.has(part)));
+  return { files, inGit };
+}
+
+/** A text file's content, or why there is none: over the size limit, or not a text file. */
+async function readText(file: string): Promise<{ content: string } | "large" | "other"> {
+  const info = await lstat(file).catch(() => null);
+  if (!info?.isFile()) return "other";
+  if (info.size > MAX_FILE_BYTES) return "large";
+  const content = await readFile(file);
+  return content.subarray(0, 8192).includes(0) ? "other" : { content: content.toString("utf8") };
+}
+
+/** Public targets whose host no file of the project names. The audit's own settings do not count. */
+export async function findUnlinkedTargets(cwd: string, { guard, signal }: AuditClient): Promise<string[]> {
+  const wanted = new Map<string, RegExp>();
+  for (const target of guard.targets) {
+    if (await guard.isPrivate(target)) continue;
+    const host = hostOf(target).replace(/^www\./i, "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // The whole host, not the tail or the head of a longer one.
+    wanted.set(target.origin, new RegExp(`(?<![a-z\\d.-])(?:www\\.)?${host}(?![a-z\\d-]|\\.[a-z\\d])`, "i"));
+  }
+  if (!wanted.size) return [];
+  const { files } = await projectFiles(cwd, signal);
+  // An ignored settings file often holds the address of the live site.
+  for (const file of [".env", ".env.local", ".env.production", ...files.slice(0, MAX_FILES)]) {
+    signal.throwIfAborted();
+    if (file === "cuelo-security.json") continue;
+    const read = await readText(path.join(cwd, file));
+    if (typeof read === "string") continue;
+    for (const [origin, pattern] of wanted) if (pattern.test(read.content)) wanted.delete(origin);
+    if (!wanted.size) return [];
+  }
+  return [...wanted.keys()];
+}
+
+/** Look for keys in the project's own files. */
+export async function checkSourceSecrets({ cwd, client, report, note }: CheckContext) {
+  const { signal } = client;
+  const { files, inGit } = await projectFiles(cwd, signal);
   if (inGit) {
     const tracked = await run("git", ["ls-files", "-z"], cwd, signal, 30_000);
     for (const file of tracked.stdout.split("\0")) {
@@ -59,16 +99,10 @@ export async function checkSourceSecrets({ cwd, client, report, note }: CheckCon
   let large = 0;
   for (const file of files.slice(0, MAX_FILES)) {
     signal.throwIfAborted();
-    const full = path.join(cwd, file);
-    const info = await lstat(full).catch(() => null);
-    if (!info?.isFile()) continue;
-    if (info.size > MAX_FILE_BYTES) {
-      large += 1;
-      continue;
-    }
-    const content = await readFile(full);
-    if (content.subarray(0, 8192).includes(0)) continue;
-    for (const match of findSecrets(content.toString("utf8"))) report({
+    const read = await readText(path.join(cwd, file));
+    if (read === "large") large += 1;
+    if (typeof read === "string") continue;
+    for (const match of findSecrets(read.content)) report({
       ruleId: `source-secret:${match.kind}`, severity: /(?:^|[/.])(?:tests?|__tests__|fixtures?|spec)(?:[/.]|$)/i.test(file) ? "low" : "high", cwe: "CWE-798", target: file,
       title: `소스에 ${match.label}가 적혀 있음`, evidence: `${match.count}건 (예: ${match.sample})`,
       remediation: "키를 폐기하고 새로 발급한 뒤 환경변수나 비밀 저장소에서 읽게 하세요. Git 기록에도 남아 있습니다.",

@@ -55,12 +55,17 @@ test("an unsafe or ambiguous scope never becomes a saveable plan", () => {
 });
 
 test("only a selected and approved account check has a one-use payload, never in the file", () => {
-  expect(plan(active).accessControl).toEqual({ headerA: "test-a", headerB: "test-b", urls: [active.urls] });
+  expect(plan(active).accessControl).toEqual({ headerA: "test-a", headerB: "test-b", urls: [active.urls], walkSignedIn: true });
+  // One account is enough to read the signed-in pages; a half-filled second one is not.
+  expect(plan({ ...active, headerB: "", urls: "" }).accessControl).toEqual({ headerA: "test-a", headerB: "", urls: [], walkSignedIn: true });
   expect(JSON.stringify(plan(active).toSave)).not.toContain("test-a");
   expect(plan({ ...active, editedChecks: ["headers"] })).toMatchObject({ needsAccounts: false, missing: null, accessControl: undefined });
   expect(plan({ ...active, editedChecks: ["headers"], approved: false }).missing).not.toBeNull();
   expect(plan({ ...active, scope: local.scope }).accessControl).toBeUndefined();
-  for (const edit of [{ approved: false }, { urls: "http://example.test/a" }, { urls: "https://name@host/" }, { headerB: active.headerA }, { headerA: "" }]) {
+  for (const edit of [
+    { approved: false }, { urls: "http://example.test/a" }, { urls: "https://name@host/" }, { headerB: active.headerA }, { headerA: "" },
+    { headerB: "" }, { urls: "" }, { targets: "localhost:8080\nlocalhost:8081" },
+  ]) {
     const result = plan({ ...active, ...edit });
     expect(result.accessControl).toBeUndefined();
     expect(result.missing).not.toBeNull();

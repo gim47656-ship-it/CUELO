@@ -92,9 +92,13 @@ export function formPlan(form: FormState, origin: string) {
   const loginProblem = () => {
     if (!needsAccounts) return null;
     if (!loginDestination(address(origin))) return "로그인 정보를 보내려면 CUELO를 HTTPS나 localhost로 열어 주세요.";
-    if (!form.headerA.trim() || !form.headerB.trim()) return "테스트 계정 두 개의 로그인 정보를 채워 주세요.";
+    if (!form.headerA.trim()) return "테스트 계정 A의 로그인 정보를 넣어 주세요.";
+    if (targets.length > 1) return "로그인한 화면을 점검할 때는 점검할 주소를 하나만 골라 주세요.";
+    if (!loginDestination(address(targets[0], true))) return "로그인 정보는 HTTPS 주소에만 보낼 수 있습니다. localhost와 루프백 IP는 HTTP도 됩니다.";
     if (form.headerA.trim() === form.headerB.trim()) return "서로 다른 테스트 계정의 로그인 정보를 넣어 주세요.";
-    if (!urls.length || urls.length > 20) return "B 계정의 자료 주소를 1개에서 20개까지 적어 주세요.";
+    if (!form.headerB.trim() && urls.length) return "B 계정의 로그인 정보도 넣어 주세요. 계정 하나로 점검하려면 자료 주소를 비워 주세요.";
+    if (form.headerB.trim() && !urls.length) return "B 계정의 자료 주소를 적어 주세요. 계정 하나로 점검하려면 B 계정을 비워 주세요.";
+    if (urls.length > 20) return "B 계정의 자료 주소는 20개까지 적어 주세요.";
     if (urls.some((value) => !loginDestination(address(value)))) return "자료 주소에서 로그인 정보를 빼고 HTTPS 주소를 적어 주세요. localhost와 루프백 IP는 HTTP도 됩니다.";
     return null;
   };
@@ -108,7 +112,7 @@ export function formPlan(form: FormState, origin: string) {
     rate_limit_rps: rate, allowed_checks: editedChecks ?? scope.allowed_checks,
   };
   const accessControl: AccessControlInput | undefined = needsAccounts && !missing ? {
-    headerA: form.headerA, headerB: form.headerB, urls: urls.map((value) => address(value)!.href),
+    headerA: form.headerA, headerB: form.headerB, urls: urls.map((value) => address(value)!.href), walkSignedIn: true,
   } : undefined;
   return { available, allowed, selected, local, toSave, needsAccounts, urls, cannotApprove, missing, accessControl };
 }

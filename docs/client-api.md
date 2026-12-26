@@ -67,7 +67,7 @@
 점검은 다음 순서로 합니다.
 
 1. `targets`에서 고른 주소를 `scope.targets`에 넣고 저장합니다. 이 서버의 개발 서버만 점검하면 `scope.authorization.method`를 `local_workspace`로, `scope.allow_private`를 `true`로 둡니다. 다른 사이트는 `manual`로 두고, 사용자가 자기 사이트라고 직접 표시했을 때만 `attested: true`를 보냅니다.
-2. `mode`를 고르고 저장 응답의 `revision`을 함께 보냅니다. 그사이 파일이 바뀌었다면 `409 scope_conflict`를 받습니다. `active`는 이번 요청을 사용자가 승인한 뒤에만 `approved: true`를 보냅니다. `access_control`을 선택한 경우에만 `accessControl: { headerA, headerB, urls }`를 추가합니다. 로그인 헤더는 서버가 저장하지 않습니다.
+2. `mode`를 고르고 저장 응답의 `revision`을 함께 보냅니다. 그사이 파일이 바뀌었다면 `409 scope_conflict`를 받습니다. `active`는 이번 요청을 사용자가 승인한 뒤에만 `approved: true`를 보냅니다. `access_control`을 선택한 경우에만 `accessControl: { headerA, headerB, urls, walkSignedIn? }`를 추가합니다. `walkSignedIn: true`는 A 계정으로 로그인한 화면을 링크를 따라 최대 20개 읽으므로 이 요청도 승인받은 뒤에 보냅니다. 이때는 점검 주소가 하나여야 하고, 계정이 하나뿐이면 `headerB`를 빈 문자열로, `urls`를 빈 배열로 둡니다. 로그인 헤더는 서버가 저장하지 않습니다.
 3. `audit.status`가 `running`인 동안 1초 간격으로 다시 읽습니다. 끝나면 `completed`, `failed`, `cancelled`, `interrupted` 중 하나입니다.
 4. 같은 설정으로 되풀이할 때는 `rerunOf`에 이전 점검의 `id`를 넣습니다. 그사이 설정이 바뀌었으면 거절합니다.
 5. 고치기를 맡길 때는 `prompt`를 사용자에게 보여 준 뒤 새 세션에 보냅니다. 이 요청만으로 세션이 시작되지는 않습니다.
@@ -80,8 +80,9 @@
 | `headline`, `nextStep`, `topFindingId` | 한 줄 결론, 가장 먼저 할 일, 그 문제의 `id` |
 | `counts` | `fixNow`와 `later`는 문제 수입니다. `safe`는 끝낸 항목 중 문제가 없었던 수, `unfinished`는 오류·건너뜀·중단으로 확인하지 못한 항목 수입니다. 하나라도 미확인이면 양호로 표시하지 않습니다. |
 | `changes` | `previousId`, `resolved`, `added`, `unchanged`, `notCompared`. 비교할 점검이 없으면 `null`입니다 |
+| `notices[]` | `id`, `text`. 결과가 어디까지 확인한 것인지 알려 주므로 모두 보여 주세요. `unlinked`(폴더와 사이트가 서로 다른 서비스일 수 있음, 경고로 표시), `sign_in`(로그인해야 보이는 화면을 보지 못함), `reach`(읽은 화면 수), `source`(사이트와 파일에서 찾은 문제 수) |
 
-`audit.findings[].guide`에는 `risk`(`fix_now`, `review`, `note`), `riskLabel`, `title`, `why`, `fix`가 있습니다. 같은 문제의 `severity`, `title`, `target`, `evidence`, `remediation`, `ruleId`, `cwe`는 기술 정보이므로 접어 두는 편이 좋습니다. 해결된 문제는 `audit.comparison.resolved[]`에 있고 `easyTitle`이 쉬운 제목입니다. 이 설명은 읽을 때 붙이므로 예전 점검 기록에도 나옵니다.
+`audit.findings[].guide`에는 `risk`(`fix_now`, `review`, `note`), `riskLabel`, `title`, `why`, `fix`, `foundIn`(`site`, `project`), `foundInLabel`이 있습니다. 같은 문제의 `severity`, `title`, `target`, `evidence`, `remediation`, `ruleId`, `cwe`는 기술 정보이므로 접어 두는 편이 좋습니다. 해결된 문제는 `audit.comparison.resolved[]`에 있고 `easyTitle`이 쉬운 제목입니다. 이 설명은 읽을 때 붙이므로 예전 점검 기록에도 나옵니다.
 
 오류 응답의 `error`는 사용자에게 보일 문장입니다. 이 경로의 오류에는 대부분 `code`도 있습니다: `invalid_request`, `invalid_scope`, `approval_required`(이상 `400`), `access_denied`(`403`), `project_not_found`, `audit_not_found`, `finding_not_found`(이상 `404`), `scope_conflict`, `audit_busy`, `audit_not_running`(이상 `409`), `internal`(`500`).
 

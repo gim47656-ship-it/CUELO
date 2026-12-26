@@ -17,6 +17,8 @@ export interface RequestOptions {
   maxBytes?: number;
   /** Refuse an untrusted certificate. Set whenever a sign-in header is sent. */
   requireTrustedTls?: boolean;
+  /** Where `follow` goes for an in-scope redirect: the address to open instead, or null to stop there. */
+  redirect?: (next: URL) => URL | null;
 }
 
 const TIMEOUT_MS = 10_000;
@@ -117,8 +119,9 @@ export class AuditClient {
       const response = await this.get(url, options);
       const location = response.headers.location;
       if (response.status < 300 || response.status >= 400 || !location) return { response, leftScope: null };
-      const next = URL.canParse(location, url) ? new URL(location, url) : null;
-      if (!next || !this.guard.contains(next)) return { response, leftScope: next?.origin ?? "알 수 없는 주소" };
+      const named = URL.canParse(location, url) ? new URL(location, url) : null;
+      const next = named && this.guard.contains(named) ? options?.redirect ? options.redirect(named) : named : null;
+      if (!next) return { response, leftScope: named?.origin ?? "알 수 없는 주소" };
       if (hop >= 4) throw new Error("리디렉션이 5번을 넘었습니다.");
       url = next;
     }

@@ -2,7 +2,9 @@
 
 import { useState, type ReactNode } from "react";
 import { copyText } from "@/lib/clipboard";
+import { getFileName } from "@/lib/file-paths";
 import { CHECK_LABELS, MODE_GUIDE, RECOMMENDED_MODE } from "@/lib/security-audit/guide";
+import { MAX_PAGES } from "@/lib/security-audit/site-walk";
 import {
   AUDIT_MODES,
   CHECKS,
@@ -144,6 +146,9 @@ export function ScopeForm({ cwd, form, exists, candidates, lookupFailed, busy, e
       <section className="security-plan">
         <h4>{MODE_GUIDE[scope.mode].label}: {selected.length}개 항목</h4>
         <p className="upkeep-line">{selected.map((id) => CHECK_LABELS[id]).join(", ")}</p>
+        {targets.length > 0 && (selected.includes("deps") || selected.includes("secrets")) && (
+          <p className="upkeep-note">사이트와 함께 <strong>{getFileName(cwd) || cwd}</strong> 폴더의 파일도 확인합니다. 이 폴더가 위 사이트의 소스인지 확인하세요.</p>
+        )}
         {selected.includes("deps") && <p className="upkeep-note">패키지 이름과 버전을 npm 공식 서버(registry.npmjs.org)에 보냅니다. 원하지 않으면 고급 설정에서 해당 항목을 끄세요.</p>}
       </section>
       <details className="upkeep-details">
@@ -170,20 +175,26 @@ export function ScopeForm({ cwd, form, exists, candidates, lookupFailed, busy, e
         <section className="security-group" aria-labelledby="security-accounts">
           <h4 id="security-accounts">{needsAccounts ? "테스트 계정" : "심층 점검 승인"}</h4>
           {needsAccounts && <>
-          <p className="upkeep-note">테스트 계정 두 개의 로그인 헤더를 이 CUELO 서버에 보냅니다. 이번 점검에만 쓰고 저장하지 않습니다.</p>
-          <Field label="A 계정의 로그인 헤더">
+          <p className="upkeep-note">테스트 계정의 로그인 헤더를 이 CUELO 서버에 보냅니다. 이번 점검에만 쓰고 저장하지 않습니다. 직원이나 관리자의 실제 계정은 넣지 마세요.</p>
+          <Field label="A 계정의 로그인 헤더" hint="이 계정으로 로그인한 화면을 읽습니다.">
             <input type="password" autoComplete="off" placeholder="Cookie: session=…" value={form.headerA} onChange={(event) => onChange({ ...form, headerA: event.target.value })} />
           </Field>
-          <Field label="B 계정의 로그인 헤더">
+          <Field label="B 계정의 로그인 헤더 (선택)" hint="A 계정이 B 계정의 자료를 볼 수 있는지 확인할 때만 넣습니다.">
             <input type="password" autoComplete="off" placeholder="Authorization: Bearer …" value={form.headerB} onChange={(event) => onChange({ ...form, headerB: event.target.value })} />
           </Field>
-          <Field label="B 계정만 볼 수 있어야 하는 주소" hint="열어도 데이터가 바뀌지 않는 조회 주소만 적습니다.">
+          <Field label="B 계정만 볼 수 있어야 하는 주소 (선택)" hint="열어도 데이터가 바뀌지 않는 조회 주소만 적습니다.">
             <textarea rows={3} spellCheck={false} autoComplete="off" placeholder="https://my-shop.example/api/orders/1024" value={form.urls} onChange={(event) => onChange({ ...form, urls: event.target.value })} />
           </Field>
-          {urls.length && !cannotApprove ? (
+          {!cannotApprove ? (
             <div className="upkeep-block">
-              <p className="upkeep-note">주소마다 B 계정, 로그인 없음, A 계정 순서로 GET 요청을 최대 {urls.length * 3}번 보냅니다.</p>
-              <ul className="security-requests">{urls.map((url) => <li key={url}><code>GET {url}</code></li>)}</ul>
+              <p className="upkeep-note">
+                A 계정으로 첫 화면에서 링크를 따라 화면을 최대 {MAX_PAGES}개 열고, 같은 화면을 로그인 없이 다시 열어 봅니다. 모두 GET 요청입니다.
+                주소에 삭제, 로그아웃, 저장처럼 무언가를 바꾸는 말이 있으면 열지 않습니다. 그래도 여는 것만으로 데이터가 바뀌는 화면이 있다면 고급 설정의 제외할 주소에 적어 주세요.
+              </p>
+              {urls.length ? <>
+                <p className="upkeep-note">아래 주소마다 B 계정, 로그인 없음, A 계정 순서로 GET 요청을 최대 {urls.length * 3}번 보냅니다.</p>
+                <ul className="security-requests">{urls.map((url) => <li key={url}><code>GET {url}</code></li>)}</ul>
+              </> : null}
             </div>
           ) : null}
           </>}

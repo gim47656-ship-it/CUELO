@@ -6,12 +6,12 @@ import { AuditClient, loggableUrl } from "./http";
 import { maskSensitive } from "./patterns";
 import { buildReport } from "./report";
 import { ScopeError, ScopeGuard, parseTarget } from "./scope";
-import { checkDependencies, checkSourceSecrets } from "./source-checks";
+import { checkDependencies, checkSourceSecrets, findUnlinkedTargets } from "./source-checks";
 import { ScopeConflictError, auditDir, createAuditDir, listAuditIds, loadScope, readRecord, readRegularFile, summarize } from "./store";
 import { SEVERITIES, checksForMode, type AccessControlInput, type AuditMode, type AuditRecord, type AuditSummary, type CheckId, type SecurityScope } from "./types";
 import {
   SkipCheck, checkAccessControl, checkBaseline, checkClientSecrets, checkExposedFiles, checkHeaders, checkPii, checkTls,
-  parseSignInHeader, signInSecrets, type CheckContext,
+  newSiteVisits, parseSignInHeader, signInSecrets, type CheckContext,
 } from "./web-checks";
 
 interface LiveAudit {
@@ -47,14 +47,23 @@ const RUN: Record<CheckId, (context: CheckContext) => Promise<void>> = {
 };
 
 function validateAccessControl(guard: ScopeGuard, input: AccessControlInput): AccessControlInput {
+  const hasResources = input.urls.length > 0;
+  if (!hasResources && !input.walkSignedIn) throw new ScopeError("B 계정 자료 주소는 1개에서 20개까지 넣을 수 있습니다.");
+  if (!hasResources && input.headerB.trim()) throw new ScopeError("B 계정의 자료 주소도 적어 주세요. 계정 하나로 점검하려면 B 계정을 비워 주세요.");
   try {
     parseSignInHeader(input.headerA);
-    parseSignInHeader(input.headerB);
+    if (hasResources) parseSignInHeader(input.headerB);
   } catch (error) {
     throw new ScopeError((error as Error).message);
   }
   if (input.headerA.trim() === input.headerB.trim()) throw new ScopeError("A 계정과 B 계정의 로그인 헤더가 같습니다.");
-  if (!input.urls.length || input.urls.length > 20) throw new ScopeError("B 계정 자료 주소는 1개에서 20개까지 넣을 수 있습니다.");
+  if (input.urls.length > 20) throw new ScopeError("B 계정 자료 주소는 1개에서 20개까지 넣을 수 있습니다.");
+  if (input.walkSignedIn) {
+    // The sign-in header goes to every page that is read, so there must be exactly one site to send it to.
+    if (guard.targets.length !== 1) throw new ScopeError("로그인한 화면을 점검할 때는 점검할 주소를 하나만 적어 주세요.");
+    const [target] = guard.targets;
+    if (target.protocol !== "https:" && !/^(?:localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(target.hostname)) throw new ScopeError("로그인 정보는 HTTPS 주소에만 보낼 수 있습니다.");
+  }
   const urls = input.urls.map((value) => {
     const url = parseTarget(value);
     if (!guard.contains(url)) throw new ScopeError(`점검 범위 밖 주소입니다: ${loggableUrl(url)}`);
@@ -87,14 +96,14 @@ export async function startAudit(cwd: string, mode: AuditMode, accessControl: Ac
     const available = checksForMode(mode);
     const chosen = scope.allowed_checks.length ? available.filter((id) => scope.allowed_checks.includes(id)) : available;
     if (!chosen.length) throw new ScopeError("이 모드에서 실행할 점검 항목이 없습니다.");
-    if (chosen.includes("access_control") && !accounts) throw new ScopeError("심층 점검에는 테스트 계정 두 개의 로그인 헤더와 B 계정 자료 주소가 필요합니다.");
+    if (chosen.includes("access_control") && !accounts) throw new ScopeError("심층 점검에는 테스트 계정의 로그인 헤더가 필요합니다.");
 
     const now = new Date();
     const { id, dir } = await createAuditDir(cwd, now);
     const record: AuditRecord = {
       version: 1, id, project: maskSensitive(scope.project || path.basename(cwd)), mode, status: "running", startedAt: now.toISOString(), finishedAt: null,
-      targets: scope.targets, coverage: { scope: coverageOf(scope), access: accounts ? digest(accounts.urls) : null },
-      requests: 0, checks: chosen.map((check) => ({ id: check, state: "pending" })), findings: [],
+      targets: scope.targets, coverage: { scope: coverageOf(scope), access: accounts ? digest(accounts.walkSignedIn ? [accounts.urls, "signed-in pages"] : accounts.urls) : null },
+      folder: maskSensitive(path.basename(cwd)), requests: 0, checks: chosen.map((check) => ({ id: check, state: "pending" })), findings: [],
     };
     const snapshot = { ...scope, project: maskSensitive(scope.project), owner: maskSensitive(scope.owner) };
     await writePrivateFileAtomic(path.join(dir, "scope.json"), `${JSON.stringify(snapshot, null, 2)}\n`);
@@ -117,7 +126,7 @@ export async function startAudit(cwd: string, mode: AuditMode, accessControl: Ac
 const save = (dir: string, record: AuditRecord) => writePrivateFileAtomic(path.join(dir, "findings.json"), `${JSON.stringify(record, null, 2)}\n`);
 
 async function execute(cwd: string, dir: string, record: AuditRecord, guard: ScopeGuard, accessControl: AccessControlInput | null, signal: AbortSignal) {
-  const secrets = accessControl ? [...signInSecrets(accessControl.headerA), ...signInSecrets(accessControl.headerB)].sort((a, b) => b.length - a.length) : [];
+  const secrets = accessControl ? [accessControl.headerA, accessControl.headerB].filter((line) => line.trim()).flatMap(signInSecrets).sort((a, b) => b.length - a.length) : [];
   const clean = (text: string) => maskSensitive(text, secrets);
   const log = (event: string) => appendFile(path.join(dir, "audit.log"), `${new Date().toISOString()} ${clean(event)}\n`, { mode: 0o600 });
   const client = new AuditClient(guard, signal, async (entry) => {
@@ -126,6 +135,7 @@ async function execute(cwd: string, dir: string, record: AuditRecord, guard: Sco
     await appendFile(path.join(dir, "evidence", "requests.jsonl"), `${JSON.stringify(masked)}\n`, { mode: 0o600 });
     await log(`GET ${entry.url} -> ${entry.status ?? entry.error}`);
   });
+  const site = newSiteVisits();
   let outcome: Pick<AuditRecord, "status" | "error">;
   try {
     await log(`start mode=${record.mode} rate=${guard.scope.rate_limit_rps}rps targets=${guard.targets.map(loggableUrl).join(",")}`);
@@ -135,6 +145,14 @@ async function execute(cwd: string, dir: string, record: AuditRecord, guard: Sco
       return response.body.toString("utf8");
     });
     await log(`ownership ok method=${guard.scope.authorization.method}`);
+    if (record.checks.some((check) => check.id === "deps" || check.id === "secrets")) {
+      record.unlinkedTargets = await findUnlinkedTargets(cwd, client).catch(async (error: unknown) => {
+        signal.throwIfAborted();
+        // Only a hint is lost; the checks themselves say what they could not read.
+        await log(`project link unknown: ${error instanceof Error ? error.message : String(error)}`);
+        return undefined;
+      });
+    }
     for (const check of record.checks) {
       signal.throwIfAborted();
       check.state = "running";
@@ -142,7 +160,7 @@ async function execute(cwd: string, dir: string, record: AuditRecord, guard: Sco
       await log(`check ${check.id} start`);
       try {
         await RUN[check.id]({
-          client, cwd, mode: record.mode, accessControl,
+          client, cwd, mode: record.mode, accessControl, site,
           note: (text) => notes.push(clean(text)),
           report: (finding) => {
             const id = createHash("sha256").update(`${check.id}\n${finding.ruleId}\n${finding.target}`).digest("hex").slice(0, 16);
@@ -160,6 +178,10 @@ async function execute(cwd: string, dir: string, record: AuditRecord, guard: Sco
       }
       if (notes.length) check.note = notes.join(" ");
       record.requests = client.requests;
+      record.reach = {
+        pages: site.pages.size, signedInPages: site.signedIn.size, signIn: [...site.signIn],
+        isPartial: (await Promise.all(site.walks.values())).some((walk) => walk.isPartial),
+      };
       record.findings.sort((a, b) => SEVERITIES.indexOf(a.severity) - SEVERITIES.indexOf(b.severity));
       await log(`check ${check.id} ${check.state}`);
       await save(dir, record);

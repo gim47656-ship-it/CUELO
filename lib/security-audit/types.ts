@@ -83,6 +83,23 @@ export interface AuditRecord {
   error?: string;
   /** Against the last completed audit, only for checks both of them finished. */
   comparison?: { previousId: string; resolved: ResolvedFinding[] };
+  /** Name of the audited folder; `project` is a label the user can change. Absent in records saved before 0.10.689. */
+  folder?: string;
+  /** How far the audit got into the site. Absent in records saved before 0.10.689. */
+  reach?: SiteReach;
+  /** Public targets whose address no file of the project names: the folder and the site may be unrelated. */
+  unlinkedTargets?: string[];
+}
+
+export interface SiteReach {
+  /** Pages read without signing in. */
+  pages: number;
+  /** Pages read with test account A. */
+  signedInPages: number;
+  /** Hosts with a page that asks to sign in. */
+  signIn: string[];
+  /** More pages were linked than one audit reads. */
+  isPartial: boolean;
 }
 
 /** `ruleId` is absent in records saved before 0.10.657. */
@@ -98,6 +115,9 @@ export interface FindingGuide {
   title: string;
   why: string;
   fix: string;
+  /** Whether the audited site or a file in the project folder has the problem. */
+  foundIn: "site" | "project";
+  foundInLabel: string;
 }
 
 export type SafetyLevel = "danger" | "caution" | "safe" | "unknown" | "running";
@@ -113,6 +133,8 @@ export interface AuditOverview {
   counts: { fixNow: number; later: number; safe: number; unfinished: number };
   /** Null when no earlier audit of the same scope exists. `notCompared` findings are in none of the other three. */
   changes: { previousId: string; resolved: number; added: number; unchanged: number; notCompared: number } | null;
+  /** What the result does and does not cover, in the order to show. `unlinked` is a warning. */
+  notices: Array<{ id: "unlinked" | "sign_in" | "reach" | "source"; text: string }>;
 }
 
 /** An `AuditRecord` as the API returns it. */
@@ -158,12 +180,15 @@ export type AuditSummary = Pick<AuditRecord, "id" | "mode" | "status" | "started
   overview: AuditOverview;
 };
 
-/** The two test accounts' sign-in headers. Held in memory for one run, never written to disk. */
+/** The test accounts' sign-in headers. Held in memory for one run, never written to disk. */
 export interface AccessControlInput {
   headerA: string;
+  /** Empty when only account A's pages are read. */
   headerB: string;
   /** Resources that belong to account B. */
   urls: string[];
+  /** Also read the pages account A sees after signing in. The user must have approved these extra requests. */
+  walkSignedIn?: boolean;
 }
 
 export interface ScopeResponse {

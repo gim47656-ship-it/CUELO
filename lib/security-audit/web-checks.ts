@@ -5,6 +5,7 @@ import tls from "node:tls";
 import { loggableUrl, type AuditClient, type AuditResponse } from "./http";
 import { findPii, findSecrets } from "./patterns";
 import { baseOf, hostOf } from "./scope";
+import { MAX_PAGES, isHtml, isSignInPage, pageOptions, safeScript, showsSame, walkSite, type SiteWalk } from "./site-walk";
 import type { AccessControlInput, AuditMode, Finding } from "./types";
 
 export type NewFinding = Omit<Finding, "id" | "check" | "isNew">;
@@ -17,13 +18,26 @@ export interface CheckContext {
   /** Something the check could not judge, shown next to its result. */
   note: (text: string) => void;
   accessControl: AccessControlInput | null;
+  /** Shared by the checks of one audit, so the site is walked once. */
+  site: SiteVisits;
 }
+
+export interface SiteVisits {
+  /** By target. */
+  walks: Map<string, Promise<SiteWalk>>;
+  /** The pages read without signing in, by address, and the addresses only test account A could read. */
+  pages: Map<string, AuditResponse>;
+  signedIn: Set<string>;
+  /** Hosts with a page that asks to sign in. */
+  signIn: Set<string>;
+}
+
+export const newSiteVisits = (): SiteVisits => ({ walks: new Map(), pages: new Map(), signedIn: new Set(), signIn: new Set() });
 
 /** Thrown when a check has nothing to look at in this project. */
 export class SkipCheck extends Error {}
 
 const text = (response: AuditResponse) => response.body.toString("utf8");
-const isHtml = (response: AuditResponse) => /html/i.test(response.headers["content-type"] ?? "") || /^\s*<(?:!doctype|html)/i.test(text(response).slice(0, 200));
 const isSuccess = (response: AuditResponse) => response.status >= 200 && response.status < 300;
 const header = (response: AuditResponse, name: string) => {
   const value = response.headers[name];
@@ -33,17 +47,42 @@ const header = (response: AuditResponse, name: string) => {
 /** The server did not say what is there, so the answer is neither a pass nor a finding. */
 const isInconclusive = (response: AuditResponse) => response.status === 429 || response.status >= 500;
 
-/** One page per target, after in-scope redirects. A target that cannot be read makes the check fail. */
-async function eachPage(context: CheckContext, visit: (page: AuditResponse, target: URL) => Promise<void> | void) {
+type Visit = (page: AuditResponse, target: URL) => Promise<void> | void;
+
+/**
+ * The first page of every target after in-scope redirects, then the pages it links to when `visitLinked` is given.
+ * A page that cannot be read makes the check fail.
+ */
+async function eachPage(context: CheckContext, visit: Visit, visitLinked?: Visit) {
+  const { client, site } = context;
   const failures: string[] = [];
-  for (const target of context.client.guard.targets) {
+  for (const target of client.guard.targets) {
     try {
-      const { response, leftScope } = await context.client.follow(target);
+      const { response, leftScope } = await client.follow(target);
       if (leftScope) failures.push(`${target.host}: 범위 밖 ${leftScope}(으)로 이동해 멈췄습니다`);
       else if (isInconclusive(response)) failures.push(`${target.host}: HTTP ${response.status}로 답해 판정하지 못했습니다`);
-      else await visit(response, target);
+      else {
+        site.pages.set(loggableUrl(response.url), response);
+        if (isSignInPage(client, response)) site.signIn.add(target.host);
+        await visit(response, target);
+        if (!visitLinked) continue;
+        let walking = site.walks.get(target.href);
+        if (!walking) {
+          const limit = Math.max(1, Math.floor(MAX_PAGES / client.guard.targets.length));
+          walking = walkSite(client, response, limit);
+          site.walks.set(target.href, walking);
+        }
+        const walk = await walking;
+        failures.push(...walk.failures.map((failure) => `${target.host}${failure}`));
+        for (const page of walk.pages) {
+          site.pages.set(loggableUrl(page.url), page);
+          if (isSignInPage(client, page)) site.signIn.add(target.host);
+          await visitLinked(page, target);
+          if (isInconclusive(page)) failures.push(`${loggableUrl(page.url)}: HTTP ${page.status}로 답해 판정하지 못했습니다`);
+        }
+      }
     } catch (error) {
-      context.client.signal.throwIfAborted();
+      client.signal.throwIfAborted();
       failures.push(`${target.host}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
@@ -270,6 +309,19 @@ async function tryGet(client: AuditClient, url: URL, maxBytes?: number): Promise
 
 const STACK_TRACE = /Traceback \(most recent call last\)|\n?\s+at [\w$.<>\[\] ]+ \(?[^\n()]+:\d+:\d+\)?|SQLSTATE\[|Fatal error:.{0,200} on line|Whitelabel Error Page|Werkzeug Debugger|\bat [\w.$]+\([\w]+\.java:\d+\)/;
 
+/** Problems the page itself shows, whoever reads it. */
+function inspectPage({ report }: CheckContext, page: AuditResponse) {
+  if (STACK_TRACE.test(text(page)) && page.status >= 400) report({
+    ruleId: "stack-trace", severity: "medium", cwe: "CWE-209", target: loggableUrl(page.url), title: "오류 화면에 내부 정보가 나옴",
+    evidence: `HTTP ${page.status} 응답에 스택 추적이나 프레임워크 오류가 있습니다.`,
+    remediation: "운영 환경에서 디버그 모드를 끄고 일반 오류 화면을 보여 주세요.",
+  });
+  if (isHtml(page) && page.url.protocol === "https:" && /<(?:script|iframe)\b[^>]*\bsrc\s*=\s*["']http:\/\//i.test(text(page))) report({
+    ruleId: "mixed-content", severity: "medium", cwe: "CWE-319", target: loggableUrl(page.url), title: "HTTPS 화면이 HTTP 스크립트를 불러옴",
+    evidence: "http://로 시작하는 script 또는 iframe 주소가 있습니다.", remediation: "모든 외부 자원을 HTTPS 주소로 바꾸세요.",
+  });
+}
+
 export async function checkBaseline(context: CheckContext) {
   await eachPage(context, async (page, target) => {
     const where = loggableUrl(page.url);
@@ -294,11 +346,8 @@ export async function checkBaseline(context: CheckContext) {
         remediation: "운영 환경에서 디버그 모드를 끄고 일반 오류 화면을 보여 주세요.",
       });
     }
-    if (isHtml(page) && page.url.protocol === "https:" && /<(?:script|iframe)\b[^>]*\bsrc\s*=\s*["']http:\/\//i.test(text(page))) context.report({
-      ruleId: "mixed-content", severity: "medium", cwe: "CWE-319", target: where, title: "HTTPS 화면이 HTTP 스크립트를 불러옴",
-      evidence: "http://로 시작하는 script 또는 iframe 주소가 있습니다.", remediation: "모든 외부 자원을 HTTPS 주소로 바꾸세요.",
-    });
-  });
+    inspectPage(context, page);
+  }, (page) => inspectPage(context, page));
 }
 
 const PII_PATHS = [
@@ -308,14 +357,17 @@ const PII_PATHS = [
 
 export async function checkPii(context: CheckContext) {
   const { client, report, note } = context;
-  await eachPage(context, (page) => {
+  const readPage = (page: AuditResponse) => {
     const found = findPii(text(page)).filter((match) => match.grave || match.count >= 5);
     if (found.length) report({
       ruleId: "pii-page", severity: found.some((match) => match.grave) ? "critical" : "medium", cwe: "CWE-359", target: loggableUrl(page.url),
       title: "공개 화면에 개인정보가 있음", evidence: describe(found),
       remediation: "화면과 HTML 원본에서 개인정보를 빼고, 필요한 값은 로그인한 본인에게만 보내세요.",
     });
-  });
+  };
+  // What the pages could not tell must not keep the known paths from being read.
+  const pagesFailed = await eachPage(context, readPage, readPage).then(() => null, (error: Error) => error);
+  client.signal.throwIfAborted();
   const paths = new Set([...client.guard.scope.pii_paths, ...PII_PATHS]);
   const urls = [...new Set(client.guard.targets.map((target) => target.origin))].flatMap((origin) => [...paths].map((path) => new URL(path, origin)));
   const inScope = urls.filter((url) => client.guard.contains(url));
@@ -336,33 +388,64 @@ export async function checkPii(context: CheckContext) {
     });
     else if (response.truncated) note(`${loggableUrl(url)}: 응답이 커서 앞부분만 확인했습니다.`);
   }
-  if (failed) throw new Error(`${inScope.length}개 중 ${failed}개 경로에서 판정할 수 있는 응답을 받지 못했습니다.`);
+  const failures = [pagesFailed?.message, failed ? `${inScope.length}개 중 ${failed}개 경로에서 판정할 수 있는 응답을 받지 못했습니다.` : null].filter(Boolean);
+  if (failures.length) throw new Error(failures.join(" / "));
 }
 
 const describe = (matches: ReturnType<typeof findPii>) => matches.map((match) => `${match.label} ${match.count}건 (예: ${match.sample})`).join("\n");
 
-/** Secrets shipped to the browser: the page and up to eight of its own scripts. */
-export async function checkClientSecrets(context: CheckContext) {
-  await eachPage(context, async (page) => {
-    const html = text(page);
-    const inspect = (body: string, url: URL) => {
-      for (const match of findSecrets(body)) context.report({
-        ruleId: `client-secret:${match.kind}`, severity: "critical", cwe: "CWE-798", target: loggableUrl(url),
-        title: `브라우저로 보내는 코드에 ${match.label}가 있음`, evidence: `${match.count}건 (예: ${match.sample})`,
-        remediation: "키를 폐기하고 새로 발급하세요. 새 키는 서버에서만 쓰고 브라우저 코드에는 넣지 마세요.",
-      });
-    };
-    inspect(html, page.url);
-    const scripts = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)]
-      .flatMap((match) => (URL.canParse(match[1], page.url) ? [new URL(match[1], page.url)] : []))
-      .filter((url) => context.client.guard.contains(url));
-    if (scripts.length > 8) context.note(`${page.url.host}: 스크립트 ${scripts.length}개 중 8개만 읽었습니다.`);
-    for (const url of scripts.slice(0, 8)) {
-      const response = await context.client.get(url, { maxBytes: 2 * 1024 * 1024 });
-      if (isInconclusive(response)) throw new Error(`${loggableUrl(url)}: HTTP ${response.status}로 답해 읽지 못했습니다`);
-      if (isSuccess(response)) inspect(text(response), url);
-    }
+/** Scripts read for one target. Every target gets its share first; what others leave unused goes to those with more. */
+const MAX_SCRIPTS = 20;
+const SCRIPTS_PER_TARGET = 8;
+
+function reportSecrets({ report }: CheckContext, body: string, url: URL) {
+  for (const match of findSecrets(body)) report({
+    ruleId: `client-secret:${match.kind}`, severity: "critical", cwe: "CWE-798", target: loggableUrl(url),
+    title: `브라우저로 보내는 코드에 ${match.label}가 있음`, evidence: `${match.count}건 (예: ${match.sample})`,
+    remediation: "키를 폐기하고 새로 발급하세요. 새 키는 서버에서만 쓰고 브라우저 코드에는 넣지 마세요.",
   });
+}
+
+/** Secrets shipped to the browser: the pages and the site's own scripts they load. */
+export async function checkClientSecrets(context: CheckContext) {
+  const { client } = context;
+  const { targets } = client.guard;
+  const byTarget = new Map(targets.map((target) => [target.href, new Map<string, URL>()]));
+  let skipped = 0;
+  const readPage = (page: AuditResponse, target: URL) => {
+    const html = text(page);
+    reportSecrets(context, html, page.url);
+    for (const [, src] of html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) {
+      const named = URL.canParse(src, page.url) ? new URL(src, page.url) : null;
+      if (!named || !client.guard.contains(named)) continue;
+      const url = safeScript(client, named);
+      if (url) byTarget.get(target.href)?.set(url.href, url);
+      else skipped += 1;
+    }
+  };
+  const failures: string[] = [];
+  await eachPage(context, readPage, readPage).catch((error: Error) => {
+    client.signal.throwIfAborted();
+    failures.push(error.message);
+  });
+  if (skipped) context.note(`주소에 무언가를 바꾸는 말이 있는 스크립트 ${skipped}개는 열지 않았습니다.`);
+  const chosen = new Map<string, URL>();
+  for (const scripts of byTarget.values()) for (const [href, url] of [...scripts].slice(0, SCRIPTS_PER_TARGET)) chosen.set(href, url);
+  const all = new Map([...byTarget.values()].flatMap((scripts) => [...scripts]));
+  const budget = targets.length === 1 ? MAX_SCRIPTS : Math.max(2 * MAX_SCRIPTS, SCRIPTS_PER_TARGET * targets.length);
+  for (const [href, url] of all) if (chosen.size < budget) chosen.set(href, url);
+  if (all.size > chosen.size) context.note(`스크립트 ${all.size}개 중 ${chosen.size}개만 읽었습니다.`);
+  for (const url of chosen.values()) {
+    try {
+      const response = await client.get(url, { maxBytes: 2 * 1024 * 1024 });
+      if (isInconclusive(response)) failures.push(`${loggableUrl(url)}: HTTP ${response.status}로 답해 읽지 못했습니다`);
+      else if (isSuccess(response)) reportSecrets(context, text(response), url);
+    } catch (error) {
+      client.signal.throwIfAborted();
+      failures.push(`${loggableUrl(url)}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (failures.length) throw new Error(failures.join(" / "));
 }
 
 export function parseSignInHeader(value: string): Record<string, string> {
@@ -380,11 +463,50 @@ export function signInSecrets(line: string): string[] {
   return parts.filter((part) => part.length >= 4);
 }
 
-/** Read account B's resources as B, as A and signed out. GET only. */
-export async function checkAccessControl({ client, report, note, accessControl }: CheckContext) {
+/** Read the pages account A sees after signing in, and look for ones that need no sign-in at all. GET only. */
+async function checkSignedInPages(context: CheckContext, account: Record<string, string>) {
+  const { client, site, report, note } = context;
+  const [target] = client.guard.targets;
+  // The public walk tells which pages are meant for everyone.
+  await eachPage(context, () => {}, () => {});
+  const { response: first, leftScope } = await client.follow(target, pageOptions(client, target.origin, account));
+  if (leftScope) throw new Error(`${target.host}: 로그인 정보를 보낸 뒤 열 수 없는 주소(${leftScope})로 이동해 멈췄습니다`);
+  const signInFailed = "A 계정으로 로그인한 화면을 열지 못했습니다. 로그인 정보가 맞는지, 만료되지 않았는지 확인해 주세요.";
+  if (!isSuccess(first) || isSignInPage(client, first)) throw new Error(signInFailed);
+  const walk = await walkSite(client, first, MAX_PAGES, account);
+  if (walk.isPartial) note(`로그인한 화면이 더 있지만 ${MAX_PAGES}개까지만 읽었습니다.`);
+  const failures = walk.failures.map((failure) => `${target.host}${failure}`);
+  for (const page of [first, ...walk.pages]) {
+    const where = loggableUrl(page.url);
+    inspectPage(context, page);
+    if (isInconclusive(page)) failures.push(`${where}: HTTP ${page.status}로 답해 판정하지 못했습니다`);
+    if (!isSuccess(page) || isSignInPage(client, page)) continue;
+    reportSecrets(context, text(page), page.url);
+    const known = site.pages.get(where);
+    // A public page proves nothing about the account, even when its text changes; the same address asking visitors to sign in does.
+    if (known && !isSignInPage(client, known)) continue;
+    site.signedIn.add(where);
+    if (known) continue;
+    const signedOut = await tryGet(client, page.url);
+    if (!signedOut) failures.push(`${where}: 로그인 없이 열리는지 확인하지 못했습니다`);
+    else if (isSuccess(signedOut) && !isSignInPage(client, signedOut) && showsSame(page, signedOut)) report({
+      ruleId: "page-public", severity: "medium", cwe: "CWE-306", target: where, title: "로그인해야 보이는 링크의 화면이 로그인 없이 열림",
+      evidence: `A 계정 → HTTP ${page.status}\n로그인 없음 → HTTP ${signedOut.status}, 거의 같은 내용`,
+      remediation: "이 화면이 회원 전용이면 서버에서 로그인을 확인하세요. 모두에게 공개하는 화면이면 그대로 두어도 됩니다.",
+    });
+  }
+  if (!site.signedIn.size) failures.unshift(signInFailed);
+  if (failures.length) throw new Error(failures.join(" / "));
+}
+
+/** Read account B's resources as B, as A and signed out, and the pages A sees when asked to. GET only. */
+export async function checkAccessControl(context: CheckContext) {
+  const { client, report, note, accessControl } = context;
   if (!accessControl) throw new SkipCheck("테스트 계정을 넣지 않았습니다.");
   const accountA = parseSignInHeader(accessControl.headerA);
-  const accountB = parseSignInHeader(accessControl.headerB);
+  const accountB = accessControl.urls.length ? parseSignInHeader(accessControl.headerB) : {};
+  const walkFailed = accessControl.walkSignedIn ? await checkSignedInPages(context, accountA).then(() => null, (error: Error) => error) : null;
+  client.signal.throwIfAborted();
   let undecided = 0;
   for (const value of accessControl.urls) {
     const url = new URL(value);
@@ -417,5 +539,6 @@ export async function checkAccessControl({ client, report, note, accessControl }
         : `${loggableUrl(url)}: A 계정 요청에 서버가 HTTP ${other.status}로 답해 판정하지 않았습니다.`);
     }
   }
-  if (undecided) throw new Error(`${accessControl.urls.length}개 중 ${undecided}개 주소를 판정하지 못했습니다.`);
+  const failures = [walkFailed?.message, undecided ? `${accessControl.urls.length}개 중 ${undecided}개 주소를 판정하지 못했습니다.` : null].filter(Boolean);
+  if (failures.length) throw new Error(failures.join(" / "));
 }
