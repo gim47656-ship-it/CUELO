@@ -1,4 +1,5 @@
 /** 2026 연말 리캡. 데스크톱과 웹이 같은 파일을 쓰므로 프레임워크와 전역 CSS에 기대지 않는다. */
+import { providerMark } from "./recap-marks";
 
 type Recap = {
   prompts: number;
@@ -9,7 +10,7 @@ type Recap = {
   agentTokens: number;
   hours: number[];
   days: Record<string, number>;
-  models: { name: string; months: number[] }[];
+  models: { name: string; months: number[]; tokens: number }[];
 };
 
 const YEAR = 2026;
@@ -19,7 +20,6 @@ const KST_OFFSET = 9 * 3_600_000;
 const DAY = 86_400_000;
 /** 절전 중에는 타이머가 멈추므로 자정까지 한 번에 재지 않는다. */
 const RECHECK = 60_000;
-const NAMED_MODELS = 5;
 
 const CSS = `
 :host { all: initial; font-family: inherit; color-scheme: dark; }
@@ -43,52 +43,47 @@ dialog[open] { animation: rise .24s cubic-bezier(.2, .8, .2, 1); }
 @keyframes rise { from { opacity: 0; transform: translateY(14px); } }
 .poster { padding: 20px; }
 header { display: flex; align-items: center; gap: 16px; padding: 0 2px 16px 6px; }
-h2 { display: flex; flex-wrap: wrap; gap: 0 12px; font-size: 26px; font-weight: 850; line-height: 1.1; letter-spacing: -.025em; }
-h2 span + span { color: #a6a6ae; }
-.thanks { margin-left: auto; font-size: 15px; font-weight: 600; }
+h2 { flex: 1; display: flex; align-items: center; gap: 7px; font-size: 26px; font-weight: 850; letter-spacing: -.03em; }
+h2 span { margin-left: auto; color: #aaaab1; font-size: .72em; }
+.thanks { margin-right: auto; color: #fff; }
 .sources { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 12px 4px 0; color: #c9c9d0; font-size: 12px; overflow-wrap: anywhere; }
 .missing { color: #ffb68f; }
 .close { display: grid; place-items: center; flex: none; width: 36px; height: 36px; padding: 0; border: 0; border-radius: 10px; background: #26262a; color: #fff; }
 .close:hover { background: #3a3a40; }
 
-.grid { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 8px; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .models, .card { container-type: inline-size; border-radius: 14px; }
-.models { display: flex; flex-direction: column; min-height: 540px; padding: 22px; background: #1d1d20; }
-h3 { font-size: 14px; font-weight: 650; }
-.top { margin: 14px 0 0; padding-bottom: .2em; color: #4b86ff; font-size: clamp(32px, calc(158cqi / var(--chars)), 96px); font-weight: 850; line-height: .98; letter-spacing: -.045em; overflow-wrap: anywhere; }
-.top span { display: block; }
+.models { display: flex; flex-direction: column; padding: 20px; background: #14161f; }
+h3 { font-size: 16px; font-weight: 650; }
+.top { display: flex; align-items: center; gap: .18em; margin: 12px 0; font-size: clamp(24px, calc(144cqi / var(--chars)), 68px); font-weight: 850; line-height: 1.08; letter-spacing: -.045em; overflow-wrap: anywhere; }
+.top svg { width: .85em; height: .85em; flex: none; }
 .note { color: #b4b4bc; }
-.usage { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 16px; padding-top: 12px; border-top: 1px solid #ffffff26; font-size: 13px; color: #c7c7ce; }
-.usage b { display: block; color: #fff; font-size: clamp(20px, 5.6cqi, 32px); letter-spacing: -.035em; }
-.usage small { font-size: 12px; }
-.chart { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 6px; flex: 1; min-height: 130px; margin-top: 18px; }
+.usage { line-height: 1.6; font-size: 13px; color: #c7c7ce; }
+.chart { display: grid; grid-auto-columns: minmax(0, 1fr); grid-auto-flow: column; gap: 5px; flex: 1; min-height: 200px; }
 .month { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .track { display: flex; flex-direction: column; justify-content: flex-end; flex: 1; border-bottom: 1px solid #4a4a51; }
-.stack { display: flex; flex-direction: column-reverse; gap: 1px; border-radius: 4px 4px 0 0; overflow: hidden; }
+.stack { display: flex; flex-direction: column-reverse; height: 100%; gap: 2px; border-radius: 5px; overflow: hidden; }
 .stack i { min-height: 1px; flex-basis: 0; }
 .month b { color: #b4b4bc; font-size: 12px; font-weight: 550; text-align: center; }
-.legend { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 18px; margin-top: 18px; list-style: none; font-size: 13px; }
-.legend li { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.legend i { flex: none; width: 10px; height: 10px; border-radius: 3px; }
-.legend span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.legend b { margin-left: auto; color: #b4b4bc; font-weight: 550; font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 20px 0 12px; list-style: none; font-size: 14px; font-weight: 650; }
+.legend li { display: flex; align-items: center; gap: 5px; }
+.legend i { width: 11px; height: 11px; border-radius: 3px; }
 
-.card { display: flex; flex-direction: column; justify-content: space-between; gap: 14px; min-height: 124px; padding: 15px 16px; color: #101011; }
+.card { display: flex; flex-direction: column; justify-content: center; gap: 5px; min-height: 110px; padding: 12px 18px; color: #101011; }
 .wide { grid-column: 1 / -1; }
-.value { font-size: min(54px, calc((100cqi - 24px) / (var(--chars) * .56))); font-weight: 850; line-height: 1; letter-spacing: -.045em; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.value small { margin-left: 4px; font-size: 17px; font-weight: 700; letter-spacing: 0; }
-.blue { background: #2f6bff; color: #fff; }
-.pink { background: #ff7ac6; }
-.lime { background: #c8f43a; }
-.red { background: #ff5346; }
-.mint { background: #6fe7c0; }
-.cream { background: #f6ecd6; }
-.lime .value { font-size: 50px; }
-.busy { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: end; gap: 22px; }
+.value { font-size: min(70px, calc(100cqi / (var(--chars, 4) * .63))); font-weight: 850; line-height: 1; letter-spacing: -.045em; white-space: nowrap; }
+.blue { background: #183cc7; color: #fff; }
+.pink { background: #ffb6d7; color: #330919; }
+.lime { background: #e1fb42; }
+.red { background: #bc210b; color: #fff9ee; }
+.mint { background: #cdf5e5; color: #02281f; }
+.cream { background: #fff4e2; }
+.lime .value { font-size: min(44px, 10cqi); }
+.busy { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 18px; }
 .spark { display: flex; align-items: flex-end; gap: 2px; height: 58px; }
-.spark i { flex: 1; min-height: 2px; border-radius: 2px 2px 0 0; background: #10101152; }
-.spark i.peak { background: #101011; }
+.spark i { flex: 1; min-height: 2px; border-radius: 2px; background: #363918; }
+.spark i.peak { background: #2324b5; }
 .ticks { display: flex; justify-content: space-between; margin-top: 5px; font-size: 12px; }
 .heat { display: grid; grid-template-rows: repeat(7, 1fr); grid-template-columns: repeat(53, minmax(0, 1fr)); grid-auto-flow: column; gap: 2px; }
 .heat i { aspect-ratio: 1; border-radius: 2px; background: #e2d6ba; }
@@ -97,7 +92,20 @@ h3 { font-size: 14px; font-weight: 650; }
 .heat i[data-level="3"] { background: #d93a2b; }
 .heat i[data-level="4"] { background: #7a1410; }
 .heat i.later { background: none; box-shadow: inset 0 0 0 1px #e2d6ba; }
-.cream .title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; }
+details { margin-top: 12px; border-top: 1px solid #ffffff26; }
+summary { cursor: pointer; padding: 12px 4px 2px; font-weight: 650; }
+table { width: 100%; margin-top: 10px; font-size: 13px; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: right; padding: 9px 5px; border-bottom: 1px solid #ffffff20; }
+th { color: #b4b4bc; }
+th:first-child, td:first-child { text-align: left; overflow-wrap: anywhere; }
+td svg { vertical-align: middle; margin-right: 8px; }
+@media (max-width: 560px) {
+  table, tbody, thead { display: block; }
+  tr { display: grid; grid-template-columns: 1fr 1fr 2fr; }
+  th:first-child, td:first-child { grid-column: 1 / -1; border: 0; padding-bottom: 0; }
+  th:first-child { display: none; }
+  th, td { padding: 8px 0; font-size: 12px; }
+}
 
 .state { display: grid; place-content: center; justify-items: center; gap: 14px; min-height: min(540px, 60dvh); padding: 32px; border-radius: 14px; background: #1d1d20; text-align: center; }
 .state strong { font-size: 22px; font-weight: 750; }
@@ -122,7 +130,8 @@ h3 { font-size: 14px; font-weight: 650; }
   .thanks { order: 1; width: 100%; margin: 0; }
   .models { padding: 16px; }
   .chart { gap: 4px; }
-  .legend { grid-template-columns: minmax(0, 1fr); }
+  .card { padding: 12px; min-height: 86px; }
+  h3 { font-size: 13px; }
   .busy { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   .heat { gap: 1px; }
   .heat i { border-radius: 1px; }
@@ -132,8 +141,6 @@ h3 { font-size: 14px; font-weight: 650; }
 }
 `;
 
-const COLORS = ["#4b86ff", "#ff7ac6", "#c8f43a", "#ff5346", "#6fe7c0"];
-const REST_COLOR = "#77777f";
 
 const format = (value: number) => value.toLocaleString("ko-KR");
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
@@ -164,7 +171,7 @@ function parse(value: unknown): Recap {
     if (isCount(prompts) && isCount(sessions) && isCount(maxPrompts) && isCounts(hours, 24)
       && isCount(agents) && isCount(tokens) && isCount(agentTokens) && agentTokens <= tokens
       && isObject(days) && Object.values(days).every(isCount)
-      && Array.isArray(models) && models.every((model: unknown) => isObject(model) && typeof model.name === "string" && isCounts(model.months, 12)))
+      && Array.isArray(models) && models.every((model: unknown) => isObject(model) && typeof model.name === "string" && isCount(model.tokens) && isCounts(model.months, 12)))
       return { prompts, sessions, maxPrompts, agents, tokens, agentTokens, hours, days: days as Recap["days"], models: models as Recap["models"] };
   }
   throw new Error("리캡 응답 형식이 올바르지 않습니다.");
@@ -204,7 +211,7 @@ export async function collectRecap(sources: Source[]) {
   if (!hosts.size) throw new Error("연결된 호스트의 기록이 없습니다.");
   const recap: Recap = { prompts: 0, sessions: 0, maxPrompts: 0, agents: 0, tokens: 0, agentTokens: 0,
     days: Object.create(null), hours: Array(24).fill(0), models: [] };
-  const models = new Map<string, number[]>();
+  const models = new Map<string, Recap["models"][number]>();
   const labels: string[] = [];
   for (const item of hosts.values()) {
     const label = live.get(item.source) || sources.find(s => s.hostname === item.source)?.name || item.source;
@@ -219,37 +226,76 @@ export async function collectRecap(sources: Source[]) {
     recap.maxPrompts = Math.max(recap.maxPrompts, item.maxPrompts);
     for (const [day, count] of Object.entries(item.days)) recap.days[day] = (recap.days[day] ?? 0) + count;
     recap.hours = recap.hours.map((count, i) => count + item.hours[i]!);
-    for (const { name, months } of item.models) {
+    for (const { name, months, tokens } of item.models) {
       const previous = models.get(name);
-      models.set(name, previous ? months.map((count, i) => count + previous[i]!) : months);
+      if (!previous) models.set(name, { name, months: months.slice(), tokens });
+      else {
+        previous.tokens += tokens;
+        months.forEach((count, i) => { previous.months[i] = previous.months[i]! + count; });
+      }
     }
   }
-  recap.models = Array.from(models, ([name, months]) => ({ name, months }));
+  recap.models = [...models.values()];
   const missing = failed.filter(s => !s.hostname || !hosts.has(s.hostname)).map(s => s.name);
   return { recap, labels, missing };
 }
 
-/** 긴 모델 이름은 가장 고르게 나뉘는 하이픈에서 두 줄로 끊어 크게 보여 준다. */
-function splitName(name: string): string[] {
-  let lines = [name];
-  if (name.length <= 8) return lines;
-  let longest = name.length;
-  for (const match of name.matchAll(/[-\s]/g)) {
-    const at = match.index + 1;
-    const width = Math.max(at, name.length - at);
-    if (at < name.length && width < longest) {
-      longest = width;
-      lines = [name.slice(0, at), name.slice(at)];
-    }
+const companies = [
+  { id: "claude", name: "Claude", color: "#ef895a", matches: /claude|opus|sonnet|haiku|fable/i },
+  { id: "openai", name: "OpenAI", color: "#f4efe6", matches: /gpt-|codex|^o\d/i },
+  { id: "gemini", name: "Gemini", color: "#70a0ff", matches: /gemini/i },
+  { id: "deepseek", name: "DeepSeek", color: "#72dfdb", matches: /deepseek/i },
+  { id: "meta", name: "Muse", color: "#ff89b9", matches: /muse/i },
+  { id: "", name: "기타", color: "#a2d972", matches: /.*/ },
+];
+
+function companyIcon(id: string, color: string) {
+  const mark = providerMark(id);
+  if (!mark) {
+    const dot = el("i");
+    dot.style.background = color;
+    return dot;
   }
-  return lines;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "17");
+  svg.setAttribute("height", "17");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("fill", color);
+  path.setAttribute("fill-rule", "evenodd");
+  path.setAttribute("d", mark.path);
+  svg.append(path);
+  return svg;
 }
 
-function modelPanel({ models, agents, tokens, agentTokens }: Recap): HTMLElement {
-  const usage = el("div", "usage",
-    el("div", "", "전체 토큰", el("b", "", format(tokens)), el("small", "", "캐시·서브에이전트 포함")),
-    el("div", "", "서브에이전트 세션", el("b", "", `${format(agents)}개`), el("small", "", `${format(agentTokens)} 토큰`)));
-  const panel = el("section", "models", el("h3", "", "올해 가장 많이 함께한 모델"));
+function modelBreakdown(models: Recap["models"]) {
+  const ranked = models.map(({ name, months, tokens }) => ({ name, count: sum(months), tokens }))
+    .sort((a, b) => b.count - a.count || b.tokens - a.tokens);
+  const total = sum(ranked.map(item => item.count));
+  const body = el("tbody");
+  for (const { name, count, tokens } of ranked) {
+    const company = companies.find(c => c.matches.test(name))!;
+    const id = company.id || (/grok/i.test(name) ? "xai" : /glm/i.test(name) ? "zai" : /kimi/i.test(name) ? "kimi" : "");
+    const label = el("td", "", name);
+    if (id) label.prepend(companyIcon(id, company.color));
+    const share = total ? 100 * count / total : 0;
+    body.append(el("tr", "", label, el("td", "", format(count)), el("td", "", share > 0 && share < .01 ? "<0.01%" : `${share.toFixed(2)}%`), el("td", "", format(tokens))));
+  }
+  const headers = ["모델", "응답 수", "응답 비중", "전체 토큰"].map(text => el("th", "", text));
+  const details = el("details", "", el("summary", "", `기타 포함 전체 모델 ${ranked.length}개 사용량`),
+    el("table", "", el("thead", "", el("tr", "", ...headers)), body),
+    el("p", "note", "응답 수는 대화와 도구 호출 기준입니다. 토큰은 캐시와 보조 호출도 포함합니다."));
+  details.addEventListener("toggle", () => {
+    if (details.open) details.scrollIntoView({ block: "start" });
+  });
+  return details;
+}
+
+function modelPanel({ models, tokens, agentTokens }: Recap): HTMLElement {
+  const usage = el("div", "usage", `전체 ${format(tokens)} 토큰 (캐시 포함)`, el("br"),
+    `그중 서브에이전트 ${format(agentTokens)} 토큰`);
+  const panel = el("section", "models", el("h3", "", "내 주력 모델"));
   const ranked = models
     .map((model) => ({ name: model.name.slice(model.name.lastIndexOf("/") + 1) || model.name, months: model.months, total: sum(model.months) }))
     .filter((model) => model.total > 0)
@@ -259,26 +305,26 @@ function modelPanel({ models, agents, tokens, agentTokens }: Recap): HTMLElement
     panel.append(el("p", "note", "모델 응답 기록이 아직 없어요."), usage);
     return panel;
   }
-  const rest = ranked.slice(NAMED_MODELS);
-  const series = ranked.slice(0, NAMED_MODELS).map((model, index) => ({ ...model, color: COLORS[index] ?? REST_COLOR }));
-  if (rest.length)
-    series.push({
-      name: `그 외 ${rest.length}개`,
-      months: top.months.map((_, month) => sum(rest.map((model) => model.months[month] ?? 0))),
-      total: sum(rest.map((model) => model.total)),
-      color: REST_COLOR,
-    });
-
-  const lines = splitName(top.name);
-  const name = el("p", "top", ...lines.map((line) => el("span", "", line)));
-  name.style.setProperty("--chars", String(Math.max(...lines.map((line) => line.length))));
+  const series = companies.map(company => ({ ...company, months: Array<number>(12).fill(0), total: 0 }));
+  const family = (model: string) => series.find(company => company.matches.test(model))!;
+  for (const model of ranked) {
+    const company = family(model.name);
+    company.total += model.total;
+    model.months.forEach((count, month) => { company.months[month] = company.months[month]! + count; });
+  }
+  const lead = family(top.name);
+  const display = top.name.replace(/(\d)-(\d)(?=-|$)/g, "$1.$2").split("-")
+    .map(word => word.toLowerCase() === "gpt" ? "GPT" : word.charAt(0).toUpperCase() + word.slice(1)).join(" ");
+  const name = el("p", "top", companyIcon(lead.id, lead.color), display);
+  name.style.color = lead.color;
+  name.style.setProperty("--chars", String(display.length));
+  name.title = top.name;
 
   const totals = top.months.map((_, month) => sum(series.map((model) => model.months[month] ?? 0)));
-  const highest = Math.max(...totals);
-  const chart = image(el("div", "chart"), `월별 모델 응답 수. ${totals.map((total, month) => `${month + 1}월 ${format(total)}개`).join(", ")}`);
+  const chart = image(el("div", "chart"), `월별 회사별 응답 비중. ${totals.map((total, month) => `${month + 1}월 ${format(total)}개`).join(", ")}`);
   totals.forEach((total, month) => {
+    if (!total) return;
     const stack = el("div", "stack");
-    stack.style.height = `${(total / highest) * 100}%`;
     for (const model of series) {
       const count = model.months[month] ?? 0;
       if (!count) continue;
@@ -288,25 +334,23 @@ function modelPanel({ models, agents, tokens, agentTokens }: Recap): HTMLElement
       part.title = `${month + 1}월 ${model.name} ${format(count)}개`;
       stack.append(part);
     }
-    chart.append(el("div", "month", el("div", "track", stack), el("b", "", String(month + 1))));
+    chart.append(el("div", "month", el("div", "track", stack), el("b", "", `${month + 1}월`)));
   });
 
-  const legend = el("ol", "legend", ...series.map((model) => {
-    const swatch = el("i");
-    swatch.style.background = model.color;
-    const label = el("span", "", model.name);
-    label.title = model.name;
-    return el("li", "", swatch, label, el("b", "", format(model.total)));
+  const legend = el("ol", "legend", ...series.filter(model => model.total).map(model => {
+    const label = el("li", "", companyIcon(model.id, model.color), model.name);
+    label.title = `${model.name} ${format(model.total)}회`;
+    return label;
   }));
-  panel.append(name, el("p", "note", `서브에이전트 포함 ${format(top.total)}회 응답`), usage, chart, legend);
+  panel.append(name, el("h3", "", `서브에이전트 포함 ${format(top.total)}회 응답`), usage, legend, chart);
   return panel;
 }
 
-function statCard(color: string, title: string, value: number, unit: string): HTMLElement {
+function statCard(color: string, title: string, value: number): HTMLElement {
   const text = format(value);
-  const number = el("p", "value", text, el("small", "", unit));
+  const number = el("p", "value", text);
   number.style.setProperty("--chars", String(text.length));
-  return el("section", `card ${color}`, el("h3", "", title), number);
+  return el("section", `card ${color}`, number, el("h3", "", title));
 }
 
 function hourCard(hours: number[]): HTMLElement {
@@ -321,8 +365,8 @@ function hourCard(hours: number[]): HTMLElement {
   });
   const ticks = el("div", "ticks", ...["0시", "6시", "12시", "18시", "23시"].map((tick) => el("span", "", tick)));
   ticks.setAttribute("aria-hidden", "true");
-  return el("section", "card lime wide", el("h3", "", "가장 바빴던 시간"),
-    el("div", "busy", el("p", "value", highest ? hourLabel(peak) : "기록 없음"), el("div", "", spark, ticks)));
+  return el("section", "card lime wide", el("div", "busy",
+    el("div", "", el("p", "value", highest ? hourLabel(peak) : "기록 없음"), el("h3", "", "가장 바쁜 시간")), el("div", "", spark, ticks)));
 }
 
 function heatCard(days: [string, number][]): HTMLElement {
@@ -341,17 +385,20 @@ function heatCard(days: [string, number][]): HTMLElement {
     cell.title = `${dateLabel(date)} ${format(count)}개`;
     heat.append(cell);
   }
-  return el("section", "card cream wide", el("div", "title", el("h3", "", "하루하루 쌓인 기록"), el("span", "", summary)), heat);
+  const card = el("section", "card cream wide", el("div", "busy",
+    el("div", "", el("p", "value", format(days.length)), el("h3", "", "활동한 날")), heat));
+  card.title = summary;
+  return card;
 }
 
 function posterBody(recap: Recap): HTMLElement {
   const days = Object.entries(recap.days).filter(([date, count]) => date.startsWith(`${YEAR}-`) && count > 0).sort(([a], [b]) => (a < b ? -1 : 1));
   return el("div", "grid", modelPanel(recap), el("div", "cards",
-    statCard("blue", "내 대화 세션", recap.sessions, "개"),
-    statCard("pink", "한 세션 최다 프롬프트", recap.maxPrompts, "개"),
+    statCard("blue", "서브에이전트 세션", recap.agents),
+    statCard("pink", "내 대화 세션", recap.sessions),
     hourCard(recap.hours),
-    statCard("red", "보낸 프롬프트", recap.prompts, "개"),
-    statCard("mint", "함께한 날", days.length, "일"),
+    statCard("red", "프롬프트", recap.prompts),
+    statCard("mint", "프롬프트 (한 세션 최다)", recap.maxPrompts),
     heatCard(days)));
 }
 
@@ -383,11 +430,14 @@ export function mountRecap(host: HTMLElement, sources: () => Source[]): () => vo
   close.type = "button";
   close.setAttribute("aria-label", "닫기");
   close.innerHTML = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13"/></svg>';
-  const title = el("h2", "", el("span", "", "CUELO"), " ", el("span", "", `RECAP ${YEAR}`));
+  const brand = el("span");
+  brand.style.marginLeft = "0";
+  brand.innerHTML = '<svg width="28" height="28" viewBox="0 0 100 100" aria-hidden="true"><path d="M79 16A46 46 0 0 0 17 83L31 69A26 26 0 0 1 65 31Z" fill="white"/><path d="M21 86A46 46 0 0 0 83 81L68 67A26 26 0 0 1 35 72Z M77 30Q79 47 96 49Q79 51 77 68Q75 51 58 49Q75 47 77 30Z" fill="#70a0ff"/></svg>';
+  const title = el("h2", "", brand, "CUELO", el("span", "", `RECAP ${YEAR}`));
   title.id = "title";
   const body = el("div");
   body.setAttribute("aria-live", "polite");
-  const dialog = el("dialog", "", el("div", "poster", el("header", "", title, el("p", "thanks", "올해도 고생 많으셨어요"), close), body));
+  const dialog = el("dialog", "", el("div", "poster", el("header", "", title, close), body));
   dialog.setAttribute("aria-labelledby", "title");
 
   const entryHolder = isolate(host, entry);
@@ -406,9 +456,10 @@ export function mountRecap(host: HTMLElement, sources: () => Source[]): () => vo
       const cards = recap.prompts || recap.sessions || recap.models.length || recap.tokens || recap.agents
         ? posterBody(recap)
         : message("아직 올해 기록이 없어요", "CUELO와 나눈 대화가 생기면 여기에 모아 드릴게요.");
-      const footer = el("div", "sources", ...labels.map(label => el("span", "", label)));
+      const footer = el("div", "sources", el("strong", "thanks", "올해도 고생 많으셨어요"), ...labels.map(label => el("span", "", label)));
       if (missing.length) footer.append(el("span", "missing", `집계 제외: ${missing.join(", ")}`));
       next = el("div", "", cards, footer);
+      if (recap.models.length) next.append(modelBreakdown(recap.models));
     } catch (error) {
       console.error("RECAP 2026", error);
       const retry = el("button", "", "다시 시도");

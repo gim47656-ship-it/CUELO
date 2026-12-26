@@ -60,19 +60,19 @@ export async function summarize(now: number) {
       maxPrompts = Math.max(maxPrompts, count);
     }
 
-    const models = new Map<string, { name: string; months: number[]; total: number }>();
+    const models = new Map<string, { name: string; months: number[]; tokens: number }>();
     // Scan in batches so a year of replies doesn't stall interactive requests.
     const agents = new Set<string>();
     let tokens = 0, agentTokens = 0;
-    type Row = { session_file: string; timestamp: number; model: string | null; agent_type: string; total_tokens: number };
+    type Row = { session_file: string; timestamp: number; model: string; reply: number; agent_type: string; total_tokens: number };
     const replies = db.query<Row, [number, number]>(
       `SELECT session_file, timestamp, agent_type, total_tokens,
-              CASE WHEN purpose IS NULL AND stop_reason NOT IN ('error', 'aborted') THEN model END AS model
+              COALESCE(NULLIF(model, ''), '모델 미기록') AS model, purpose IS NULL AND stop_reason NOT IN ('error', 'aborted') AS reply
        FROM messages NOT INDEXED WHERE timestamp BETWEEN ? AND ?`,
     );
     let rows = 0;
     let yieldAt = performance.now() + 45;
-    for (const { session_file, timestamp, model, agent_type, total_tokens } of replies.iterate(start, now)) {
+    for (const { session_file, timestamp, model, reply, agent_type, total_tokens } of replies.iterate(start, now)) {
       if (++rows % 2048 === 0 && performance.now() >= yieldAt) {
         await yieldLoop();
         yieldAt = performance.now() + 45;
@@ -83,18 +83,18 @@ export async function summarize(now: number) {
         agents.add(session_file);
         agentTokens += total_tokens;
       }
-      if (!model) continue;
+      if (!reply && !total_tokens) continue;
       let data = models.get(model);
       if (!data) {
-        data = { name: model, months: Array<number>(12).fill(0), total: 0 };
+        data = { name: model, months: Array<number>(12).fill(0), tokens: 0 };
         models.set(model, data);
       }
-      data.months[new Date(timestamp + kst).getUTCMonth()]++;
-      data.total++;
+      data.tokens += total_tokens;
+      if (reply) data.months[new Date(timestamp + kst).getUTCMonth()]++;
     }
     return { source: hostname(), at: now, prompts, sessions: sessions.size, maxPrompts, hours, days,
       agents: agents.size, tokens, agentTokens,
-      models: [...models.values()].sort((a, b) => b.total - a.total).map(({ name, months }) => ({ name, months })) };
+      models: [...models.values()] };
   } finally {
     db.close();
   }
