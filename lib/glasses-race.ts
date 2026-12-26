@@ -10,11 +10,8 @@ import { getOmpRuntime } from "./omp-runtime";
 const RIVAL_HELPER = "claude-haiku-5-5";
 const RIVAL_SEARCH = "claude-haiku-4-5";
 const QUICK_HELPER = "deepseek-flash";
-/** 사용자가 고른 세 모델(2026-12-26)과 순서를 정한 측정은 `phonePlanners`에 있다. */
+/** 사용자가 고른 모델(2026-12-26)과 순서를 정한 측정은 `phonePlanners`에 있다. */
 const PHONE_CLAUDE = "claude-opus-5-6";
-const PHONE_DEEPSEEK = "deepseek-ai/deepseek-v4.1-flash-1214";
-/** The same model's earlier build; its entry serves until the catalog lists the new one. */
-const PHONE_DEEPSEEK_LISTED = "deepseek-ai/deepseek-v4.1-flash-1017";
 const PHONE_ASTRA = "gpt-6.3-astra";
 
 /** The first run to succeed wins and the rest are aborted; when all fail, the first run's error is thrown. */
@@ -83,28 +80,24 @@ export async function helperModels(task: "assist" | "scan" = "assist"): Promise<
   return ready;
 }
 
-async function signedIn(model: Model<Api> | undefined, options: SimpleStreamOptions) {
+/** Another provider's model at low effort; undefined without its sign-in. */
+async function signedIn(provider: string, id: string, extra: SimpleStreamOptions = {}): Promise<{ model: Model<Api>; options: SimpleStreamOptions } | undefined> {
+  const { modelRegistry } = await getOmpRuntime();
+  const model = modelRegistry.find(provider, id);
   if (!model) return undefined;
-  const auth = await (await getOmpRuntime()).modelRegistry.getApiKeyAndHeaders(model);
-  return auth.ok && auth.apiKey ? { model, options: { apiKey: auth.apiKey, headers: auth.headers, ...options } } : undefined;
+  const auth = await modelRegistry.getApiKeyAndHeaders(model);
+  return auth.ok && auth.apiKey ? { model, options: { apiKey: auth.apiKey, headers: auth.headers, ...lowEffort(model), ...extra } } : undefined;
 }
 
 /**
- * 폰 화면을 보고 다음 동작을 고르는 모델, 빠른 순. 사용자가 셋을 지정했고(2026-12-26) 화면 14개를 세 번씩 물어
- * 순서를 정했다(정답, 중앙값): opus-5-6 low 42/42 1.3초, Hive deepseek 1214 30/42 1.8초, astra 6.3 low 34/42 2.3초(priority).
- * 틀린 한 단계가 헛걸음 여러 단계가 되므로 동시에 묻지 않고, 앞 모델이 실패하거나 늦을 때만 다음으로 간다.
+ * 폰 화면을 보고 다음 동작을 고르는 모델. 사용자가 셋을 지정했고(2026-12-26, DeepSeek은 공식 API) 화면 14개를
+ * 세 번씩 물었다(low, 정답과 중앙값): opus-5-6 42/42 1.3초, deepseek-flash 31/42 1.0초, astra 6.3 priority 34/42 2.3초.
+ * 틀린 한 단계가 헛걸음 여러 단계가 되므로 맞는 답까지 빠른 순으로 두고, 앞 모델이 실패하거나 늦을 때만 다음으로 간다.
  */
 export const phonePlanners: readonly (() => Promise<{ model: Model<Api>; options: SimpleStreamOptions } | undefined>)[] = [
   () => claude(PHONE_CLAUDE, true),
-  async () => {
-    const { modelRegistry } = await getOmpRuntime();
-    const listed = modelRegistry.find("hive", PHONE_DEEPSEEK) ?? modelRegistry.find("hive", PHONE_DEEPSEEK_LISTED);
-    return signedIn(listed && { ...listed, id: PHONE_DEEPSEEK }, { disableReasoning: true });
-  },
-  async () => {
-    const astra = (await getOmpRuntime()).modelRegistry.find("openai-codex", PHONE_ASTRA);
-    return signedIn(astra, astra ? { ...lowEffort(astra), serviceTier: "priority" } : {});
-  },
+  () => signedIn("deepseek", QUICK_HELPER),
+  () => signedIn("openai-codex", PHONE_ASTRA, { serviceTier: "priority" }),
 ];
 
 /**
