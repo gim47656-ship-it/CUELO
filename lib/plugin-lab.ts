@@ -279,7 +279,11 @@ async function scanPluginDir(dir: string, name: string): Promise<ScannedPlugin |
   }
   try {
     const manifestFile = await resolvePluginFile(dir, MANIFEST);
-    if ("problem" in manifestFile) fail(`plugin.json: ${manifestFile.problem}`);
+    if ("problem" in manifestFile) {
+      // A retired plugin can leave its empty folder behind; there is nothing to load or repair.
+      if ((await readdir(dir)).length === 0) return null;
+      fail(`plugin.json: ${manifestFile.problem}`);
+    }
     const manifest = parseManifest(await readJson(manifestFile.path, MANIFEST_LIMIT_BYTES), name);
     entry.manifest = manifest;
     Object.assign(plugin, {
