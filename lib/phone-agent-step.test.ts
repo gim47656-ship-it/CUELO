@@ -170,26 +170,20 @@ test("untrusted, oversized and malformed requests never reach a model", async ()
   expect(sent).toHaveLength(0);
 });
 
-test("text and screenshots go to the right subscription models, short and with little or no reasoning", async () => {
-  const sent = models({ anthropic: home, "openai-codex": back, deepseek: back });
+test("the chosen models are asked in turn, and the quick helpers only when all of them fail", async () => {
+  const sent = models({ anthropic: home, hive: back, "openai-codex": back, deepseek: back });
   const reply = await post(body);
   expect([reply.status, reply.headers.get("cache-control")]).toEqual([200, "no-store"]);
   expect(await reply.json()).toEqual({ ops: [{ t: "home" }], memo: "", progress: "", needVision: false, done: false, answer: "", askUser: "" });
   await post({ ...body, screenshotJpeg: jpeg });
-  expect(sent.map(({ model, images }) => [model, images]).sort()).toEqual([
-    ["anthropic/claude-haiku-5-5", 0], ["anthropic/claude-haiku-5-5", 1], ["openai-codex/gpt-6.1-terra", 0], ["openai-codex/gpt-6.3-astra", 1],
-  ]);
-  for (const { model, options } of sent) {
-    expect(options.maxTokens).toBeLessThanOrEqual(512);
-    if (model.startsWith("anthropic")) expect(options.disableReasoning).toBe(true);
-    else expect(options.reasoning).toBe("low");
-  }
-  const medium = models({ "openai-codex": back }, ["medium"]);
-  await post({ ...body, screenshotJpeg: jpeg });
-  expect(medium.map(({ options }) => [options.reasoning, options.disableReasoning])).toEqual([[undefined, true]]);
-  const slow = models({ anthropic: home, "openai-codex": back }, ["medium"], true);
-  await post({ ...body, screenshotJpeg: jpeg });
-  expect(slow.map(({ model }) => model)).toEqual(["anthropic/claude-haiku-5-5"]);
+  expect(sent.map(({ model, images, options }) => [model, images, options.reasoning])).toEqual([["anthropic/claude-opus-5-6", 0, "low"], ["anthropic/claude-opus-5-6", 1, "low"]]);
+
+  const failing = models({ anthropic: "모름", hive: "모름", "openai-codex": ["모름", "모름", back] });
+  expect((await (await post(body)).json()).ops).toEqual([{ t: "back" }]);
+  const order = failing.map(({ model }) => model).filter((model, index, all) => all.indexOf(model) === index);
+  expect(order.slice(0, 3)).toEqual(["anthropic/claude-opus-5-6", "hive/deepseek-ai/deepseek-v4.1-flash-1214", "openai-codex/gpt-6.3-astra"]);
+  expect(order.slice(3).sort()).toEqual(["anthropic/claude-haiku-5-5", "openai-codex/gpt-6.1-terra"]);
+  expect(failing.some(({ model }) => model.startsWith("deepseek/"))).toBe(false);
 });
 
 test("an unusable first answer gives way to the other model, and two of them are an error", async () => {
@@ -204,7 +198,7 @@ test("an unusable first answer gives way to the other model, and two of them are
   expect((await post(body)).status).toBe(401);
 });
 
-test("one unusable reply is corrected by the same model, once", async () => {
+test("one unusable reply is corrected by the same model, once, before the next is asked", async () => {
   const prose = "비밀번호는 제가 입력할 수 없어요.";
   const sent = models({ anthropic: [prose, home, back] });
   const fixed = await post(body);
@@ -212,13 +206,13 @@ test("one unusable reply is corrected by the same model, once", async () => {
   expect(sent).toHaveLength(2);
   expect(sent[1].prompt.startsWith(sent[0].prompt)).toBe(true);
   expect(sent[1].prompt).toContain("Planner returned no JSON");
-  const stubborn = models({ anthropic: [prose, prose, home] });
-  expect((await post(body)).status).toBe(502);
-  expect(stubborn).toHaveLength(2);
+  const stubborn = models({ anthropic: [prose, prose], hive: back });
+  expect((await (await post(body)).json()).ops).toEqual([{ t: "back" }]);
+  expect(stubborn.map(({ model }) => model.split("/")[0])).toEqual(["anthropic", "anthropic", "hive"]);
   // Cut off at the token limit: the second try has more room.
   const cut = models({ anthropic: ['{"ops":[', home] }, undefined, undefined, "length");
   expect((await post(body)).status).toBe(200);
-  expect(cut.map(({ options }) => options.maxTokens)).toEqual([320, 512]);
+  expect(cut.map(({ options }) => options.maxTokens)).toEqual([1500, 2500]);
 });
 
 test("the model learns whether sending was agreed to, and an empty app list is fine", async () => {

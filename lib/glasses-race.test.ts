@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { fastest, helperModels, searchModels } from "./glasses-race";
+import { fastest, helperModels, inTurn, searchModels } from "./glasses-race";
 
 const after = (ms: number, value: string | Error, seen?: AbortSignal[]) => async (signal: AbortSignal): Promise<string> => {
   seen?.push(signal);
@@ -29,6 +29,25 @@ test("a hangup reaches both requests", async () => {
   await race;
   await expect(fastest(call.signal, [after(1, "c", seen)])).rejects.toThrow();
   expect(seen).toHaveLength(2);
+});
+
+test("the next one is asked only when the one before failed or is late", async () => {
+  const seen: AbortSignal[] = [];
+  expect(await inTurn(open, 1000, [after(5, "first", seen), after(1, "second", seen)])).toBe("first");
+  expect(seen).toHaveLength(1);
+  const started = performance.now();
+  expect(await inTurn(open, 1000, [after(1, new Error("limit")), after(1, "second")])).toBe("second");
+  expect(performance.now() - started).toBeLessThan(500);
+  expect(await inTurn(open, 10, [after(200, "late", seen), after(1, "second")])).toBe("second");
+  expect(seen[1].aborted).toBe(true);
+  // The wait counts from when the one before started, not from the beginning.
+  expect(await inTurn(open, 100, [after(1, new Error("limit")), after(150, "second"), after(1, "third")])).toBe("third");
+});
+
+test("a run that never settles neither keeps the next one waiting nor outlives the call", async () => {
+  const stuck = () => new Promise<string>(() => {});
+  expect(await inTurn(open, 10, [stuck, after(1, "second")])).toBe("second");
+  await expect(inTurn(AbortSignal.timeout(30), 10, [stuck, stuck])).rejects.toThrow();
 });
 
 const saved = globalThis.__ompRuntimePromise;
