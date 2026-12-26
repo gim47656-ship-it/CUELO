@@ -12,7 +12,8 @@
  * - 공백 coverage의 요청 구간은 `[timestamp, timestamp + (duration ?? 0)]`이다.
  */
 
-import { Database } from "bun:sqlite";
+import type { Database } from "bun:sqlite";
+import { openStatsDb, PARENT_TRANSCRIPT_RE } from "./annual-stats";
 import { syncAllSessions } from "@oh-my-pi/omp-stats/aggregator";
 import { closeDb } from "@oh-my-pi/omp-stats/db";
 import { readdir, readFile, stat } from "node:fs/promises";
@@ -697,23 +698,6 @@ interface UserRow {
   timestamp: number;
 }
 
-/**
- * 코어 sync가 끝나며 체크포인트 후 WAL을 지우는 순간처럼 다른 프로세스가 DB를 잠근 동안 읽기 전용
- * 연결은 대기 설정이 없으면 곧바로 SQLITE_BUSY로 실패한다. 코어 리더(`readDailyActivity`)와 같은 시간만 기다린다.
- */
-const STATS_BUSY_TIMEOUT_MS = 5000;
-
-async function openStatsDb(): Promise<Database | null> {
-  const path = join(homedir(), ".omp", "stats.db");
-  try {
-    await stat(path);
-  } catch {
-    return null;
-  }
-  const db = new Database(path, { readonly: true });
-  db.run(`PRAGMA busy_timeout = ${STATS_BUSY_TIMEOUT_MS}`);
-  return db;
-}
 
 /** 갱신 기록 파일별 파싱 결과. 끝난 갱신의 기록은 바뀌지 않으므로 크기·수정 시각이 같으면 다시 읽지 않는다. */
 const deployLogCache = new Map<string, { size: number; mtimeMs: number; events: HarnessDeployEvent[] }>();
@@ -776,16 +760,6 @@ export function syncStatsDb(): Promise<void> {
   return statsSync;
 }
 
-/**
- * 최상위 transcript는 `<폴더>/<ts>_<sessionId>.jsonl`(예: `2026-09-14T11-34-03-224Z_01a0…`)
- * 이고 SubAgent transcript는 `<폴더>/<ts>_<sessionId>/<역할명>.jsonl`이다. 둘 다
- * `user_messages`에 행을 남기므로(자식에게는 브리프가 사용자 메시지다) 구성 비교에서
- * 자식을 독립 세션으로 세지 않으려면 basename이 `_<sessionId>`로 끝나는지 봐야 한다.
- * `resolveParentSessionFile`의 suffix 규칙과 같은 판정이다. 자식 이름은 `tasks[].name`
- * (CamelCase) 또는 `__advisor`라 이 모양이 되지 않는다.
- */
-const PARENT_TRANSCRIPT_RE =
-  /_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i;
 
 /**
  * basename이 `_<sessionId>.jsonl`로 끝나는 부모 transcript를 찾는다.

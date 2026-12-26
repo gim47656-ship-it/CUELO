@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
+import { YearRecap } from "./YearRecap";
 import type { SessionInfo } from "@/lib/types";
 import type { SessionList } from "@/lib/session-list-client";
 import { type NavigatorMode } from "@/lib/navigator-modes";
@@ -396,6 +397,7 @@ export function SessionSidebar({ sessionList, selectedSessionId, optimisticSessi
         setIssueError={setIssueError}
         handleIssueSession={handleIssueSession}
       />
+      <YearRecap />
       {cloudProjects && !translatorOn && (
         <button type="button" className="navigator-cloud-project" onClick={handleCustomPathClick}
           style={{ margin: "10px 12px 0", minHeight: 44, flexShrink: 0, border: 0, borderRadius: "var(--radius-control)", background: "var(--bg)", color: "var(--text)", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
