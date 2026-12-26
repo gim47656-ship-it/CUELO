@@ -60,11 +60,13 @@ export function appTestFlags(cores, gib) {
 
 export function harnessWidth(cores, gib) {
   const half = Math.max(1, Math.floor(cores / 2));
-  if (gib >= 20) return { extensions: cores >= 8 ? 4 : 1, core: half };
+  // 2026-12-26, 16 cores alone: eight extension workers took 105 s and 4.5 GiB against 147 s and 3.2 GiB for four. Six leave room for the app and core suites beside them.
+  const extensions = cores >= 16 && gib >= 16 ? 6 : 4;
+  if (gib >= 20) return { extensions: cores >= 8 ? extensions : 1, core: half };
   // Measured on a 16-core PC (2026-12-22, anonymous plus tmpfs memory): four extension workers peak at 1.9 GiB, five core workers at 3.4 GiB. The old steps assumed several times that
   // and ran the extension tests one at a time on a PC with 11 GiB available: 377 s against 148 s at width 3.
   // From 10 GiB the finalize runner starts two suites together; below that it starts one, which then has the memory to itself.
-  if (cores >= 8 && gib >= 10) return { extensions: cores >= 12 ? 4 : 2, core: Math.min(half - 1, gib >= 12 ? 5 : 4) };
+  if (cores >= 8 && gib >= 10) return { extensions: cores >= 12 ? extensions : 2, core: Math.min(half - 1, gib >= 12 ? 5 : 4) };
   if (cores >= 8 && gib >= 7) return { extensions: 3, core: 3 };
   return { extensions: 1, core: Math.min(2, half) };
 }
