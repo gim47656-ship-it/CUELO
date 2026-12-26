@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { classifyChanges, decide, parseRawDiff, pickBaseline, runGit } from "./ci-scope.mjs";
+import { APP_JOBS, classifyChanges, decide, parseRawDiff, pickBaseline, runGit } from "./ci-scope.mjs";
 
 const H = "Tools/OMP_Global_Config";
 const mod = (...paths) => paths.map((path) => ({ status: "M", path, oldMode: "100644", newMode: "100644" }));
@@ -117,13 +117,13 @@ describe("parseRawDiff", () => {
 
 describe("pickBaseline", () => {
   const sha = (c) => c.repeat(40);
-  // Job names as ci.yml reports them; Windows smoke is retired and no longer required.
+  // Windows smoke is retired and no longer required.
   const LINUX = "Verify build (Linux)";
-  const ok = [{ name: LINUX, conclusion: "success" }, { name: "Verify app (Linux)", conclusion: "success" }];
+  const ok = APP_JOBS.map((name) => ({ name, conclusion: "success" }));
   const run = (id, over = {}) => ({ id, head_sha: sha(String(id)), head_branch: "main", event: "push", conclusion: "success", ...over });
   const jobsFor = (table) => async (id) => table[id] ?? [];
 
-  test("takes the newest run where both Linux jobs succeeded", async () => {
+  test("takes the newest run where every Linux app job succeeded", async () => {
     const jobs = { 3: ok, 2: ok };
     assert.equal(await pickBaseline({ runs: [run(3), run(2)], currentRunId: 9, jobsOf: jobsFor(jobs) }), sha("3"));
   });
@@ -141,7 +141,8 @@ describe("pickBaseline", () => {
   });
 
   test("a partial run or an old build alone is not a verified app baseline", async () => {
-    for (const partial of [[ok[0]], [ok[1]], [ok[0], { ...ok[1], conclusion: "skipped" }]]) {
+    const without = (index) => ok.filter((_, i) => i !== index);
+    for (const partial of [[ok.at(-1)], ...ok.flatMap((job, i) => [without(i), [...without(i), { ...job, conclusion: "skipped" }]])]) {
       assert.equal(await pickBaseline({ runs: [run(2), run(1)], currentRunId: 9, jobsOf: jobsFor({ 2: partial, 1: ok }) }), sha("1"));
     }
   });
@@ -205,7 +206,7 @@ function fixture() {
 }
 
 // A verified baseline run as the jobs API reports it now that Linux is the only app job.
-const OK_JOBS = [{ name: "Verify app (Linux)", conclusion: "success" }, { name: "Verify build (Linux)", conclusion: "success" }, { name: "Verify harness (Linux, core)", conclusion: "success" }];
+const OK_JOBS = [...APP_JOBS, "Verify harness (Linux, core)"].map((name) => ({ name, conclusion: "success" }));
 function stubApi(baselineSha, jobs = OK_JOBS) {
   const calls = [];
   const api = async (path) => {

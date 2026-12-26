@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 import { matches, selectsCheck } from "../../Tools/OMP_Global_Config/agent/extensions/lib/finalize-checks.ts";
+import { APP_JOBS } from "./ci-scope.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const checks: { name: string; paths: string[]; command: string[] }[] = JSON.parse(readFileSync(join(root, ".finalize-checks.json"), "utf8")).checks;
@@ -97,6 +98,19 @@ test("ci.yml parses; its private job installs before the runner-importing test a
   expect(runs.slice(0, test).some((run) => /^bun install\b/m.test(run))).toBe(true);
   const nodeTests = runs.filter((run) => run.includes("pre-push-scan.test.mjs") && run.includes("public-scan-suite.test.mjs"));
   expect(nodeTests.length).toBe(1);
+});
+
+test("the public matrix names every app job the selector requires and leaves no shard out", () => {
+  type Entry = { task?: string; suite?: string; shard?: string };
+  const { jobs } = parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8")) as { jobs: Record<string, { strategy: { matrix: { include: Entry[] } } }> };
+  const app = jobs["verify-linux"].strategy.matrix.include;
+  expect(app.map(({ task, shard }) => `Verify ${task}${shard ? ` ${shard}` : ""} (Linux)`)).toEqual(APP_JOBS);
+  const shards: Record<string, string[]> = {};
+  for (const { task, suite, shard } of [...app, ...jobs["harness-linux"].strategy.matrix.include]) if (shard) (shards[suite ?? task!] ??= []).push(shard);
+  expect(Object.keys(shards).sort()).toEqual(["app", "core", "extensions"]);
+  for (const [suite, found] of Object.entries(shards)) {
+    expect(found, suite).toEqual(found.map((_, index) => `${index + 1}/${found.length}`));
+  }
 });
 
 test("private-files and the shared install use the same once-per-run helper and cache variable", () => {

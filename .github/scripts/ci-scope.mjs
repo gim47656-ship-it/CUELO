@@ -21,7 +21,8 @@ import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-export const APP_JOBS = ["Verify app (Linux)", "Verify build (Linux)"];
+// Job names as ci.yml reports them; finalize-selection.test.ts compares the two.
+export const APP_JOBS = ["Verify app 1/3 (Linux)", "Verify app 2/3 (Linux)", "Verify app 3/3 (Linux)", "Verify build (Linux)"];
 
 // Files no app job reads. Evidence: app tests and the build read harness files only
 // through temp fixtures or `.ts`/`.js` modules; `prepare:source` reads patches/ and

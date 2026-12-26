@@ -28,6 +28,7 @@ interface SkillMessage {
 }
 import type { AgentSessionLike } from "./omp-types";
 import { AgentSessionWrapper, beginGuardedSessionDeletion, resolveForkEntryId, startNewRpcSession } from "./rpc-manager";
+import { clearImage } from "./harness-contracts/company-mask";
 
 /** Unwraps a value the original test dereferenced directly: a missing value fails the test instead of passing silently. */
 function must<T>(value: T | null | undefined, what = "value"): T {
@@ -491,6 +492,8 @@ test("dispatches an advertised skill as a user-attributed custom prompt with que
   const calls: [string, ...unknown[]][] = [];
   const userSkillBuilds: string[] = [];
   const image = { type: "image", data: "AQID", mimeType: "image/png" };
+  // Company mode on this PC would try to mask the three-byte fixture and refuse the message.
+  clearImage(image.data);
   const skillFile = new URL("./fixtures/slash-skill/SKILL.md", import.meta.url);
   let dispatched = undefined as (() => void) | undefined;
   const dispatchedPromise = new Promise<void>((resolve) => { dispatched = resolve; });

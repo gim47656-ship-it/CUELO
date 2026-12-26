@@ -51,9 +51,11 @@ async function phase(category, name, body) {
 }
 
 // Keep small hosts serial and bound app workers separately from the SDK suites.
+// Measured on a 16-core PC (2026-12-26, anonymous plus tmpfs memory): two workers took 119 s and peaked at 2.9 GiB, four took 69 s and 4.4 GiB.
+// Beside the four extension and five core workers below that stays under 10 GiB, and under 16 GiB the finalize runner starts only two suites together.
 export function appTestFlags(cores, gib) {
   if (cores < 8 || gib < 12) return [];
-  return [gib >= 20 ? "--parallel" : "--parallel=2"];
+  return [gib >= 20 ? "--parallel" : `--parallel=${cores >= 12 ? 4 : 2}`];
 }
 
 export function harnessWidth(cores, gib) {
@@ -75,7 +77,7 @@ export function parseSuites(args) {
   return [...new Set(args)];
 }
 
-/** CUELO_CI_SHARD=<index>/<count> splits harness-extensions and harness-core across CI runners; the union of all shards is the whole suite. */
+/** CUELO_CI_SHARD=<index>/<count> splits app, harness-extensions or harness-core across CI runners; the union of all shards is the whole suite. */
 export function parseShard(value) {
   if (value === undefined || value === "") return undefined;
   const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(value);
@@ -274,22 +276,27 @@ async function prepareHarness(env, signal, coreDir) {
 }
 
 /**
- * The bun test argv every extension shard runs. A shard also isolates each file: bun shares one module registry across
+ * The bun flags of one shard. A shard also isolates each file: bun shares one module registry across
  * the files of a run, and a shard's different file set and order changed which file first loads the core and broke its
  * circular imports (2026-12-05: "Export named 'AuthStorage' not found" in shards 1-3, never unsharded).
+ */
+const bunShardFlags = (shard) => shard && shard.count > 1 ? ["--isolate", `--shard=${shard.index}/${shard.count}`] : [];
+
+/**
+ * The bun test argv every extension shard runs.
  * Local width 4: on a 12-core PC the whole suite took 89 s at --parallel=4 and 135 s at --parallel=2 (2026-12-06,
  * after splitting the long git-finalizer files so none exceeds about 18 s).
  */
 export function extensionTestCommand(shard, githubActions = process.env.GITHUB_ACTIONS === "true", width = harnessWidth(availableParallelism(), sharedGiB).extensions) {
   return ["bun", "test", ...(githubActions ? [] : ["--timeout=60000"]), ...(width > 1 ? [`--parallel=${width}`] : []),
-    ...(shard && shard.count > 1 ? ["--isolate", `--shard=${shard.index}/${shard.count}`] : []), "./agent/extensions/tests", "./agent/extensions/command-guard",
+    ...bunShardFlags(shard), "./agent/extensions/tests", "./agent/extensions/command-guard",
     "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
     "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",
     "./agent/tools/windows-build", "./agent/cuelo-plugins/scratch-dependency-hint", "./skill-cost", "./effort-judge"];
 }
 
-/** Only the first shard (or an unsharded run) runs the fixed extension steps, so each runs exactly once per suite. */
-export const runsFixedExtensionSteps = (shard) => !shard || shard.index === 1;
+/** Only the first shard (or an unsharded run) runs a suite's fixed steps, so each runs exactly once per suite. */
+export const runsFixedSteps = (shard) => !shard || shard.index === 1;
 
 export function setupTestCommands(privateCheckout) {
   return privateCheckout ? [
@@ -300,7 +307,7 @@ export function setupTestCommands(privateCheckout) {
 
 async function runExtensions(env, signal, shard) {
   const tests = () => withPrivateCache(env, (testEnv) => run(extensionTestCommand(shard), harness, testEnv, signal));
-  if (!runsFixedExtensionSteps(shard)) {
+  if (!runsFixedSteps(shard)) {
     await tests();
     return;
   }
@@ -466,14 +473,14 @@ export async function runGates(scripts, env, signal, { cwd, cores, gib } = local
   }
 }
 
-export async function runApp(env, signal, host = localHost()) {
+export async function runApp(env, signal, host = localHost(), shard = undefined) {
   const { cwd, cores, gib } = host;
   // Next typegen writes .next/types and next-env.d.ts, both ignored by ESLint.
-  await runGates(["typecheck", "lint"], env, signal, host);
+  if (runsFixedSteps(shard)) await runGates(["typecheck", "lint"], env, signal, host);
   const localTimeout = env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"];
   const flags = appTestFlags(cores, env.GITHUB_ACTIONS === "true" ? Infinity
     : Math.min(gib, sharedGiB, process.availableMemory() / 1024 ** 3));
-  await phase("test", "app tests", () => run(["bun", "run", "test", ...flags, ...localTimeout], cwd, env, signal));
+  await phase("test", "app tests", () => run(["bun", "run", "test", ...flags, ...bunShardFlags(shard), ...localTimeout], cwd, env, signal));
 }
 
 // Copying keeps later writes to node_modules out of the Bun cache, so this install may use the
@@ -689,8 +696,8 @@ async function main(args) {
   const { CUELO_CI_CORE_DIR: coreDir, OMP_FINALIZE_BUN_CACHE: installCache, OMP_FINALIZE_RUN_ID: runId, CUELO_CI_SHARD: shardSpec, CUELO_CI_CHECKS } = process.env;
   checksFile = CUELO_CI_CHECKS;
   const shard = parseShard(shardSpec);
-  if (shard && (selected.length !== 1 || !["harness-extensions", "harness-core"].includes(selected[0]))) {
-    throw new Error(`CUELO_CI_SHARD splits exactly one of harness-extensions or harness-core, not: ${selected.join(" ")}`);
+  if (shard && (selected.length !== 1 || !["app", "harness-extensions", "harness-core"].includes(selected[0]))) {
+    throw new Error(`CUELO_CI_SHARD splits exactly one of app, harness-extensions or harness-core, not: ${selected.join(" ")}`);
   }
   // Same namespace boundary as the standalone finalize-checks extension, including OpenMP ICVs.
   const openMP = /^OMP_(?:AFFINITY_FORMAT|ALLOCATOR|AVAILABLE_DEVICES|CANCELLATION|DEBUG|DEFAULT_DEVICE|DISPLAY_AFFINITY|DISPLAY_ENV|DYNAMIC|MAX_ACTIVE_LEVELS|MAX_TASK_PRIORITY|NESTED|NUM_TEAMS|NUM_THREADS|PLACES|PROC_BIND|SCHEDULE|STACKSIZE|TARGET_OFFLOAD|TEAMS_THREAD_LIMIT|THREAD_LIMIT|THREADS_RESERVE|TOOL|TOOL_LIBRARIES|TOOL_VERBOSE_INIT|WAIT_POLICY)(?:_ALL|_DEV(?:_\d+)?)?$/i;
@@ -728,7 +735,7 @@ async function main(args) {
         // Mirror condition (public CI has one commit): fail fast, before the install, on a core test that needs private history.
         if (suite === "harness-core") await phase("gate", "pre-push scan", () => run([process.execPath, ".github/scripts/pre-push-scan.mjs"], root, env, signal));
         await phase("setup", "install and prepare:source", () => prepareSource(env, signal, installCache, runId));
-        if (suite === "app") await runApp(env, signal);
+        if (suite === "app") await runApp(env, signal, undefined, shard);
         else {
           if (harnessPreparationError) throw harnessPreparationError;
           if (!preparedHarness) {

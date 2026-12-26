@@ -1,8 +1,8 @@
 name: CI
 
-# The public mirror tests the app and builds it on separate Linux runners. Both jobs
-# must pass for ci-scope.mjs to reuse that revision. On a main push only the selector
-# can skip them. The three extension and two core shards always run on the mirror.
+# The public mirror tests the app in three shards and builds it on another Linux runner. All
+# four jobs must pass for ci-scope.mjs to reuse that revision. On a main push only the selector
+# can skip them. The six extension and two core shards always run on the mirror.
 # CUELO-private is billed per minute. Its `private` job runs on Linux for every
 # `main` push except one that touches only files that job cannot read (`paths-ignore`
 # below: work records, handoff and setup notes) and checks the files the
@@ -79,17 +79,23 @@ jobs:
         run: node .github/scripts/ci-summary.mjs
 
   verify-linux:
-    name: Verify ${{ matrix.task }} (Linux)
+    name: Verify ${{ matrix.task }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }} (Linux)
+    # The app tests ran after typecheck and lint in one serial bun process: 4.3 minutes, against 3 for the
+    # build (2026-12-26). Shard 1 also runs both checks. Names and shard sets: finalize-selection.test.ts.
     strategy:
       fail-fast: false
       matrix:
-        task: [app, build]
+        include:
+          - { task: app, shard: 1/3 }
+          - { task: app, shard: 2/3 }
+          - { task: app, shard: 3/3 }
+          - { task: build }
     needs: scope
     if: >-
       !cancelled() && github.repository == 'gim47656-ship-it/CUELO' &&
       (github.event_name != 'push' || needs.scope.result != 'success' || needs.scope.outputs.app != 'false')
     runs-on: ubuntu-latest
-    # A normal run takes 5-6 minutes; 12-06 run 47622105633 hung in the behavior test until cancelled.
+    # A normal run takes 2-3 minutes; 12-06 run 47622105633 hung in the behavior test until cancelled.
     timeout-minutes: 20
     steps:
       - name: Check out repository
@@ -113,6 +119,7 @@ jobs:
         if: matrix.task == 'app'
         env:
           CUELO_CI_CHECKS: ${{ runner.temp }}/ci-checks.jsonl
+          CUELO_CI_SHARD: ${{ matrix.shard }}
         run: node bin/ci-local.mjs app
 
       - name: Install a clean source SDK
@@ -131,7 +138,7 @@ jobs:
         if: always()
         env:
           STEPS: ${{ toJSON(steps) }}
-          CI_SUMMARY_TITLE: Verify ${{ matrix.task }} (Linux)
+          CI_SUMMARY_TITLE: Verify ${{ matrix.task }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }} (Linux)
           # The build-task steps are skipped by their `if` in the app task, not as checks.
           CI_SUMMARY_EXCLUDE: ${{ matrix.task == 'app' && 'setup-install,test-build' || '' }}
           CUELO_CI_CHECKS: ${{ runner.temp }}/ci-checks.jsonl
@@ -144,15 +151,18 @@ jobs:
     timeout-minutes: 20
     # The 4-core runner runs the extension suite in one bun process (--parallel timed out there,
     # 2026-11-27), 7.5 minutes for about 3,900 tests. Shards on separate runners take the
-    # slowest shard's time instead: CUELO_CI_SHARD splits the files, as finalize-candidate.yml
-    # does (3 extension shards took 4 to 4.7 minutes each there).
+    # slowest shard's time instead: CUELO_CI_SHARD splits the files. With three extension shards
+    # the first, which also type-checks and lints Tools, took 5 minutes and held the whole run (2026-12-26).
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { suite: extensions, shard: 1/3 }
-          - { suite: extensions, shard: 2/3 }
-          - { suite: extensions, shard: 3/3 }
+          - { suite: extensions, shard: 1/6 }
+          - { suite: extensions, shard: 2/6 }
+          - { suite: extensions, shard: 3/6 }
+          - { suite: extensions, shard: 4/6 }
+          - { suite: extensions, shard: 5/6 }
+          - { suite: extensions, shard: 6/6 }
           - { suite: core, shard: 1/2 }
           - { suite: core, shard: 2/2 }
     defaults:

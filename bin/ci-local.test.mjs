@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  appTestFlags, harnessWidth, runApp, runCoreQueue, runsFixedExtensionSteps, setupTestCommands, shardFiles, verifyForkCore, withPrivateCache, withTestScratch } from "./ci-local.mjs";
+  appTestFlags, harnessWidth, runApp, runCoreQueue, runsFixedSteps, setupTestCommands, shardFiles, verifyForkCore, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -66,7 +66,9 @@ test("app tests keep the low-memory and small-host serial paths", () => {
   assert.deepEqual(appTestFlags(12, 11.99), []);
   assert.deepEqual(appTestFlags(7, 32), []);
   assert.deepEqual(appTestFlags(8, 12), ["--parallel=2"]);
-  assert.deepEqual(appTestFlags(12, 19.99), ["--parallel=2"]);
+  assert.deepEqual(appTestFlags(11, 19.99), ["--parallel=2"]);
+  assert.deepEqual(appTestFlags(12, 12), ["--parallel=4"]);
+  assert.deepEqual(appTestFlags(12, 19.99), ["--parallel=4"]);
   assert.deepEqual(appTestFlags(12, 20), ["--parallel"]);
 });
 
@@ -81,10 +83,10 @@ test("app waits for both independent checks and blocks tests on either failure",
     if (name === "test") require("node:fs").writeFileSync("args", process.argv.slice(3).join(" "));
     if (process.env.FAIL_CHECKS.split(",").includes(name)) process.exit(name === "lint" ? 22 : 21);
   `);
-  const run = (gib, failures) => {
+  const run = (gib, failures, shard) => {
     writeFileSync(calls, "");
     return runApp({ ...process.env, GITHUB_ACTIONS: "false", FAIL_CHECKS: failures }, new AbortController().signal,
-      { cwd: dir, cores: 8, gib });
+      { cwd: dir, cores: 8, gib }, shard && parseShard(shard));
   };
   const steps = () => readFileSync(calls, "utf8").trim().split("\n");
   await assert.rejects(run(11, "typecheck"), /typecheck: exit 21/);
@@ -98,6 +100,12 @@ test("app waits for both independent checks and blocks tests on either failure",
   await run(12, "");
   assert.equal(steps().at(-1), "test");
   assert.deepEqual(steps().sort(), ["lint", "test", "typecheck"]);
+  // Across the shards the checks run once and every shard tests its own part.
+  for (const [shard, expected] of [["1/3", ["typecheck", "lint", "test"]], ["2/3", ["test"]], ["3/3", ["test"]]]) {
+    await run(11, "", shard);
+    assert.deepEqual(steps(), expected);
+    assert.match(readFileSync(join(dir, "args"), "utf8"), new RegExp(`--isolate --shard=${shard}`));
+  }
 });
 
 test("only a gate that rejects the files counts as a finding; crashes, kills and failed tests keep their rerun", { skip: process.platform === "win32" }, async (t) => {
@@ -161,7 +169,7 @@ test("extension shards run the same bun test directories, differ only in --isola
   }
   assert.deepEqual(extensionTestCommand(parseShard("1/1"), true, 1), unsharded);
   assert.ok(extensionTestCommand(undefined, false, 1).includes("--timeout=60000"));
-  assert.deepEqual([undefined, "1/3", "2/3", "3/3"].map((spec) => runsFixedExtensionSteps(parseShard(spec))), [true, true, false, false]);
+  assert.deepEqual([undefined, "1/3", "2/3", "3/3"].map((spec) => runsFixedSteps(parseShard(spec))), [true, true, false, false]);
 });
 
 test("a shard's real bun flags keep one test file's module and global state from reaching the next", () => {
