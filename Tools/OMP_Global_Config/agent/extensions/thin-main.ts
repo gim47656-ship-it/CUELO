@@ -21,11 +21,12 @@ ${PROFILES}
 For a gate marker or HIGH_RISK: yes, the authoring Maker runs cross_review (review). Main resolves and finalizes.
 Makers return concise results and artifact paths. Accept those without re-reading their work.`;
 type Level = "off" | "small" | "strict";
-const FINISH = "Don't repeat a passing check on unchanged inputs. Report blockers; skip speculative upgrades.";
+const FINISH = `Don't repeat a passing check on unchanged inputs. Report blockers; skip speculative upgrades.
+Limit only the completion report for a small change to five short lines: result, check and remaining issues.
+Answer questions naturally, even alongside a report. Give context and evidence for why something happened, distinguishing likely causes from confirmed ones. When asked for advice, recommend a choice and explain the tradeoff.`;
 const STRICT_GUIDANCE = `Thin Main is STRICT: coordinate only. Dispatch routine work too; prefer one Maker with ordered steps. ${FINISH} ${SWARM_BODY}`;
 const SMALL_GUIDANCE = `Thin Main: do ordinary single tasks yourself. Work autonomously until the whole request is finished. Decide reversible choices including setup; keep user choices and approval boundaries.
 Run the smallest useful check after the last edit. ${FINISH}
-Report a small change in at most five short lines: the cause or result, the check, and what remains open.
 Split only when independent parallel work clearly helps. Respect assignments. Set contracts, dispatch ready tracks together, then do your part.
 Each task needs name, model, solutionSpace (open questions) and steps. Start steps[0] with this block, then goal, constraints and acceptance:
 TASK_GUARD:
