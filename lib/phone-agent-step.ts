@@ -150,14 +150,14 @@ export function parsePhoneStep(value: unknown): PhoneStep | undefined {
 }
 
 const INSTRUCTIONS = `You operate an Android phone for its owner, one step at a time. Reply with exactly ONE JSON object: no reasoning, no code fence. Even to refuse or to ask something NEVER write plain sentences; use askUser or done.
-{"ops":[],"doneAfter":false,"memo":"","progress":"","needVision":false,"done":false,"answer":"","askUser":""}
-Leave out every field that is empty or false.
+{"ops":[],"doneAfter":false,"answer":"","needVision":false,"done":false,"askUser":"","memo":""}
+The user waits for every character: compact JSON without spaces, ops first, and leave out every field that is empty, false or not needed.
 
-ops: 1 to 4 actions in order. Put several together only when the later ones do not depend on a screen you have not seen.
+ops: 1 to 4 actions in order. Every reply costs the user more than a second, so put all of them together that you can foresee; the phone checks the screen before each and stops at one that does not fit. Numbers are only valid for the screen you see. On the next screen use what needs no number: type without "n" goes to the only text field there, and scroll, back and wait work anywhere. So a search is ONE reply, never two: [{"t":"tap","n":2},{"t":"type","text":"...","submit":true}].
 {"t":"open","pkg":"..."} start or switch to an app from anywhere, never by way of the home screen; optional "uri" is a deep link you are sure of. When apps is empty, use the package name you know, or one from the memo or earlier steps
 {"t":"tap","n":3} {"t":"long_tap","n":3} a node by its number
-{"t":"xy","x":500,"y":120} a point, 0 to 1000 across and down the screen as in b
-{"t":"type","n":3,"text":"...","clear":true,"submit":true} clear empties the field first; submit presses search or enter, NEVER in a chat field
+{"t":"xy","x":500,"y":120} a point, 0 to 1000 across and down the screen as in at
+{"t":"type","n":3,"text":"...","clear":true,"submit":true} clear empties the field first; submit presses search or enter, NEVER in a chat field. No tap on the field is needed before it
 {"t":"scroll","dir":"down"} down, up, left or right; optional "n" is the list
 {"t":"back"} {"t":"home"} {"t":"wait","ms":800}
 doneAfter: true together with ops and answer when these ops complete the goal and nothing on the next screen has to be read or chosen, such as tapping play, typing a draft or sending it. ALWAYS use it then: it saves a whole step.
@@ -165,10 +165,9 @@ done: true, without ops, when this screen or the memo already proves the goal is
 answer: with done or doneAfter, what to tell the user in spoken Korean, at most three short sentences with the exact names, numbers and dates seen. Never claim what you neither saw nor do in these ops.
 askUser: one short Korean question when only the user can go on. No ops.
 needVision: true, without ops, to get a screenshot when the nodes do not show what you need.
-memo: facts later steps need, as short as possible. It is your only memory; repeat what still matters.
-progress: a few Korean words on what you are doing.
+memo: only when there is something new that later steps need, as short as possible. It replaces the memo you were given, which otherwise stays.
 
-Nodes: n number, cls class, t text, d description, h hint, id resource id, b [left,top,right,bottom], c clickable, e editable, s scrollable, k extra state.
+Nodes: n number, cls class when it is no plain text or box, t text, d description, h hint, id resource id when nothing else names it, at [x,y] center, c clickable, e editable, s scrollable, k extra state.
 
 Rules:
 - NEVER do these yourself: (1) pay, transfer money, or confirm an order or purchase; (2) enter or read out passwords, PINs, verification codes or card numbers, grant a permission or change security settings; (3) delete anything permanently or close an account. Stop just before with askUser, saying what the user should tap.
@@ -183,17 +182,28 @@ Rules:
 - When the earlier steps go back and forth between the same screens or apps, that way does not work: take another, or finish with done and say what is in the way.
 - When a page is still loading, wait instead of tapping.`;
 
+const PLAIN_CLASS = /^(?:TextView|View|ViewGroup|\w+Layout|Button|ImageView|ImageButton)$/;
+
 function stepPrompt({ goal, readOnly, confirmedSend, step, maxSteps, memo, history, screen, apps, screenshotJpeg, stallCount, lastError }: PhoneStep): string {
   const { width, height, nodes, ...about } = screen;
   // The model sees and answers in the same 0..1000 space whatever the phone's resolution.
-  const scaled = (b: Bounds) => width && height ? b.map((at, index) => Math.min(1000, Math.max(0, Math.round(at / (index % 2 ? height : width) * 1000)))) : undefined;
+  const scale = (at: number, size: number) => Math.min(1000, Math.max(0, Math.round(at / size * 1000)));
+  const center = ([left, top, right, bottom]: Bounds) => width && height ? [scale((left + right) / 2, width), scale((top + bottom) / 2, height)] : undefined;
+  // The more there is to read, the later the answer starts.
+  const line = ({ n, cls, t, d, h, id, b, c, e, s, k }: ScreenNode) => {
+    const kind = cls.slice(cls.lastIndexOf(".") + 1);
+    return JSON.stringify({
+      n, cls: PLAIN_CLASS.test(kind) ? undefined : kind, t, d: d === t ? undefined : d, h, id: t || d || h ? undefined : id?.slice(id.lastIndexOf("/") + 1),
+      at: b && center(b), c: c ? 1 : undefined, e: e ? 1 : undefined, s: s ? 1 : undefined, k,
+    });
+  };
   const lines = [
     `memo: ${JSON.stringify(memo)}`,
     `earlier steps: ${JSON.stringify(history)}`,
     `last error: ${JSON.stringify(lastError)}`,
     `apps: ${JSON.stringify(Object.fromEntries(apps.map(({ pkg, label }) => [pkg, label])))}`,
     `screen: ${JSON.stringify({ ...about, hash: undefined })}`,
-    ...nodes.map(({ cls, b, c, e, s, ...node }) => JSON.stringify({ ...node, cls: cls.slice(cls.lastIndexOf(".") + 1), b: b && scaled(b), c: c || undefined, e: e || undefined, s: s || undefined })),
+    ...nodes.map(line),
   ];
   const hints = [
     stallCount >= 1 || lastError ? "The last attempt did not work or changed nothing. Do NOT repeat it: use another way, such as a point tap (xy), scrolling, going back, another route or needVision." : "",
@@ -379,6 +389,23 @@ export function readPhonePlan(raw: string, step: PlanFor): PhonePlan {
   return plan;
 }
 
+/** What the phone shows meanwhile. */
+function doing([op]: PhoneOp[], { nodes }: Screen): string {
+  switch (op?.t) {
+    case "open": return "앱 여는 중";
+    case "type": return "글자 입력 중";
+    case "scroll": return "화면 넘겨 보는 중";
+    case "wait": return "화면 기다리는 중";
+    case "tap":
+    case "long_tap": {
+      const node = nodes.find(({ n }) => n === op.n);
+      const label = (node?.t || node?.d || "").replace(/\s+/g, " ").trim();
+      return label ? `‘${label.slice(0, 20)}’ 누르는 중` : "버튼 누르는 중";
+    }
+    default: return "";
+  }
+}
+
 /** The chosen models plan in turn, the next one when the last fails or is late; the quick helpers step in only when all of them have failed. Each may correct an unusable reply once. */
 export async function planPhoneStep(step: PhoneStep, caller: AbortSignal): Promise<PhonePlan> {
   const signal = AbortSignal.any([caller, AbortSignal.timeout(STEP_MS)]);
@@ -394,7 +421,9 @@ export async function planPhoneStep(step: PhoneStep, caller: AbortSignal): Promi
       }, { ...options, maxTokens, cacheRetention: "none", signal: each }).result();
       if (reply.stopReason === "length") throw new UnusableReply("Planner reply was cut off");
       if (reply.stopReason !== "stop") throw new Error(reply.errorMessage ?? `Planner model stopped: ${reply.stopReason}`);
-      return readPhonePlan(reply.content.filter((block) => block.type === "text").map((block) => block.text).join(""), step);
+      const next = readPhonePlan(reply.content.filter((block) => block.type === "text").map((block) => block.text).join(""), step);
+      // Neither is asked of the model: every word it writes keeps the user waiting.
+      return { ...next, memo: next.memo || step.memo, progress: next.progress || doing(next.ops, step.screen) };
     };
     try {
       return await ask(tokens);
