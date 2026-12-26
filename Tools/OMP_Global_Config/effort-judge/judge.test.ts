@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from 'bun:test';
 import * as childProcesses from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdtemp, mkdir, rm, readdir, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -227,13 +227,16 @@ function updaterSuccessScript(host: 'linux' | 'cloud', source: string) {
   `) + fragment + (host === 'linux' ? '\nexit 99\n' : '');
 }
 
-test('both real updater success paths install after sync and complete despite failure or stall', async () => {
+// The public mirror has neither updater; `.publicignore` exists only in the private repository.
+const updater = (host: 'linux' | 'cloud') => join(import.meta.dirname, `../../CUELO_Setup/${host}/update.sh`);
+const publicMirror = ![join(import.meta.dirname, '../../../.publicignore'), updater('linux'), updater('cloud')].some((path) => existsSync(path));
+test.skipIf(publicMirror)('both real updater success paths install after sync and complete despite failure or stall', async () => {
   const bin = await mkdtemp(join(tmpdir(), 'effort-updater-'));
   try {
     for (const program of ['sleep', 'timeout', 'tr']) await symlink(Bun.which(program)!, join(bin, program));
     await writeFile(join(bin, 'bun'), '#!/bin/sh\nprintf "INSTALL %s\\n" "$1"\n[ "$FAKE_BUN" = stall ] && exec sleep 30\nexit 81\n', { mode: 0o755 });
     for (const host of ['linux', 'cloud'] as const) {
-      const script = readFileSync(join(import.meta.dirname, `../../CUELO_Setup/${host}/update.sh`), 'utf8');
+      const script = readFileSync(updater(host), 'utf8');
       const success = updaterSuccessScript(host, script);
       const timeout = 'timeout --kill-after=10s 180s bun ';
       expect(success).toContain(timeout);
