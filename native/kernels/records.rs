@@ -1,4 +1,4 @@
-//! Session file ingestion and search. Offsets are bytes until a JSON string is
+//! Session file ingestion. Offsets are bytes until a JSON string is
 //! measured; that count, like the JS projection, is in UTF-16 code units.
 #![no_std]
 
@@ -272,79 +272,4 @@ pub extern "C" fn ingest(len: usize) -> i32 {
     }
     plan[0] = start as u32;
     used as i32
-}
-
-const OTHER: u8 = 0;
-const CURRENT: u8 = 1;
-const HIDDEN: u8 = 2;
-
-/// Resolve the active branch, including corrupt cycles, and split it at the
-/// newest compaction on that branch. PLAN stores [parent, firstKept] ordinals;
-/// len means missing and u32::MAX means not a compaction. INPUT receives scopes.
-#[unsafe(no_mangle)]
-pub extern "C" fn branch(len: usize, leaf: usize) -> bool {
-    let (plan, output) = unsafe { (&*(&raw const PLAN), &mut *(&raw mut INPUT)) };
-    if len > plan.len() / 2 || leaf > len {
-        return false;
-    }
-    let scopes = &mut output[..len];
-    scopes.fill(OTHER);
-    let mut at = leaf;
-    let mut keep = None;
-    let mut hidden = false;
-    let mut visited = 0;
-    while at < len && scopes[at] == OTHER {
-        visited += 1;
-        scopes[at] = if hidden { HIDDEN } else { CURRENT };
-        if let Some(first) = keep {
-            // A missing firstKept is handled after walking the entire prefix.
-            hidden |= first == at;
-        } else if plan[2 * at + 1] != u32::MAX {
-            keep = Some(plan[2 * at + 1] as usize);
-        }
-        at = plan[2 * at] as usize;
-    }
-    if keep.is_some() && !hidden {
-        // No retained ancestor was found. Hide the entire prefix, stopping at
-        // the visited cycle boundary even if it is after the marker.
-        let mut node = leaf;
-        let mut before = false;
-        for _ in 0..visited {
-            if before {
-                scopes[node] = HIDDEN;
-            }
-            before |= plan[2 * node + 1] != u32::MAX;
-            node = plan[2 * node] as usize;
-        }
-    }
-    true
-}
-
-/// Prefer the current branch over all other matches, but never spend the
-/// visible quota on compacted text. PLAN[0] counts every hidden match.
-#[unsafe(no_mangle)]
-pub extern "C" fn select_hits(len: usize, quota: usize) -> i32 {
-    let (input, plan) = unsafe { (&*(&raw const INPUT), &mut *(&raw mut PLAN)) };
-    if len > input.len() || quota >= plan.len() {
-        return -1;
-    }
-    let mut current = false;
-    let mut count = 0;
-    let mut hidden = 0;
-    for (i, &scope) in input[..len].iter().enumerate() {
-        if scope == HIDDEN {
-            hidden += 1;
-            continue;
-        }
-        if scope == CURRENT && !current {
-            current = true;
-            count = 0;
-        }
-        if (scope == CURRENT || !current) && count < quota {
-            count += 1;
-            plan[count] = i as u32;
-        }
-    }
-    plan[0] = hidden;
-    count as i32
 }

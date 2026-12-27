@@ -1,3 +1,4 @@
+import { requestEffect, RequestEffect, RequestFact, Route } from "@/lib/native/agent";
 import { NextResponse } from "next/server";
 import { parseConfiguredThinkingLevel as parseOmpThinkingLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import type { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
@@ -150,10 +151,20 @@ export async function POST(req: Request) {
     // `initialModel` came directly from this request, unlike configured role
     // references recovered during session startup. Give only this explicit
     // selection one forced discovery pass before the normal role-ref flow.
-    if (provider && modelId) await requireModel(provider, modelId);
-    const guard = useQuotaGuard === true
-      ? provider && modelId ? { applied: false as const, reason: "explicit_model" } : await recommend(cwd)
-      : undefined;
+    const facts = (provider && modelId ? RequestFact.Model : 0) |
+      (useQuotaGuard === true ? RequestFact.Guard : 0) |
+      (promptCommand.type === "ensure_session" ? RequestFact.Ensure : 0);
+    let effect = requestEffect(Route.New, RequestEffect.Done, facts);
+    let guard: QuotaGuardResult | undefined;
+    if (effect === RequestEffect.Model && provider && modelId) {
+      await requireModel(provider, modelId);
+      if (useQuotaGuard) guard = { applied: false, reason: "explicit_model" };
+      effect = requestEffect(Route.New, effect, facts);
+    } else if (effect === RequestEffect.Recommend) {
+      guard = await recommend(cwd);
+      effect = requestEffect(Route.New, effect, facts);
+    }
+    if (effect !== RequestEffect.Create) throw new Error("Unexpected session creation action");
     const { session, realSessionId, cwd: effectiveCwd, worktree, quotaGuard, oauthPosition: pinned } = await startSessionWithWorktree(explicitCreateRequestId, cwd, {
       ...(toolNames ? { toolNames } : {}),
       ...(provider && modelId ? { initialModel: { provider, modelId } } : {}),
@@ -168,6 +179,8 @@ export async function POST(req: Request) {
     allowFileRoot(effectiveCwd);
     invalidateSessionListCache();
 
+    effect = requestEffect(Route.New, effect, facts);
+    if (effect !== RequestEffect.State) throw new Error("Unexpected session state action");
     const state = await session.send({ type: "get_state" }) as {
       model?: { id: string; provider: string };
       thinkingLevel?: string;
@@ -175,26 +188,9 @@ export async function POST(req: Request) {
     };
 
     const sessionReady = performance.now();
-    if (promptCommand.type === "ensure_session") {
-      return NextResponse.json({
-        success: true,
-        sessionId: realSessionId,
-        ...selection,
-        cwd: effectiveCwd,
-        worktree,
-        data: null,
-        model: state.model
-          ? { provider: state.model.provider, modelId: state.model.id }
-          : null,
-        thinkingLevel: state.thinkingLevel,
-        configuredThinkingLevel: state.configuredThinkingLevel,
-      }, { headers: {
-        "Server-Timing": `session_prepare;dur=${(sessionReady - requestStarted).toFixed(2)}`,
-      } });
-    }
-
-    const result = await session.send(promptCommand);
-    promptAccepted = promptCommand.type === "prompt";
+    effect = requestEffect(Route.New, effect, facts);
+    const result = effect === RequestEffect.Send ? await session.send(promptCommand) : null;
+    promptAccepted = effect === RequestEffect.Send && promptCommand.type === "prompt";
     const completed = performance.now();
 
     return NextResponse.json({
@@ -210,7 +206,9 @@ export async function POST(req: Request) {
       thinkingLevel: state.thinkingLevel,
       configuredThinkingLevel: state.configuredThinkingLevel,
     }, { headers: {
-      "Server-Timing": `session_prepare;dur=${(sessionReady - requestStarted).toFixed(2)}, command_accept;dur=${(completed - sessionReady).toFixed(2)}, request;dur=${(completed - requestStarted).toFixed(2)}`,
+      "Server-Timing": `session_prepare;dur=${(sessionReady - requestStarted).toFixed(2)}` +
+        (effect === RequestEffect.Send
+          ? `, command_accept;dur=${(completed - sessionReady).toFixed(2)}, request;dur=${(completed - requestStarted).toFixed(2)}` : ""),
     } });
   } catch (error) {
     return NextResponse.json({

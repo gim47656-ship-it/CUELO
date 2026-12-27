@@ -1,5 +1,6 @@
 import type { ConversationRenderItem } from "./transcript-plan";
 import type { AgentMessage } from "./types";
+import { chatHits, occurrenceCount } from "./native/query";
 
 /**
  * The in-chat search index. The chat renders only a window of the conversation,
@@ -27,18 +28,24 @@ export function conversationItemText(item: ConversationRenderItem, messages: rea
   return blocksText(message.content);
 }
 
+// Rebuilding a live window normally changes only the final answer. The item
+// itself may be reused while its blocks stream, so compare its visible text.
+const encodings = new WeakMap<ConversationRenderItem, { text: string; lower: string }>();
+
 export function buildChatSearchIndex(items: readonly ConversationRenderItem[], messages: readonly AgentMessage[]): string[] {
-  return items.map((item) => conversationItemText(item, messages).toLowerCase());
+  return items.map((item) => {
+    const text = conversationItemText(item, messages);
+    const prior = encodings.get(item);
+    if (prior && prior.text === text) return prior.lower;
+    const lower = text.toLowerCase();
+    encodings.set(item, { text, lower });
+    return lower;
+  });
 }
 
 /** Non-overlapping occurrences of an already lower-cased needle. */
 export function countOccurrences(lowerHaystack: string, lowerNeedle: string): number {
-  if (!lowerNeedle) return 0;
-  let count = 0;
-  for (let at = lowerHaystack.indexOf(lowerNeedle); at !== -1; at = lowerHaystack.indexOf(lowerNeedle, at + lowerNeedle.length)) {
-    count += 1;
-  }
-  return count;
+  return occurrenceCount(lowerHaystack, lowerNeedle);
 }
 
 /** A hit's place in the conversation: the item and its k-th occurrence there. */
@@ -59,14 +66,7 @@ export function listChatSearchHits(
   renderedStart: number,
   renderedEnd: number,
 ): ChatSearchKey[] {
-  const hits: ChatSearchKey[] = [];
-  if (!lowerNeedle) return hits;
-  for (let item = 0; item < index.length; item++) {
-    const rendered = item >= renderedStart && item < renderedEnd;
-    const count = rendered ? (renderedCounts.get(item) ?? 0) : countOccurrences(index[item], lowerNeedle);
-    for (let k = 0; k < count; k++) hits.push({ item, k });
-  }
-  return hits;
+  return chatHits(index, lowerNeedle, renderedCounts, renderedStart, renderedEnd);
 }
 
 /**

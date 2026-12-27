@@ -1,3 +1,4 @@
+import { acquire, Acquire, agent, Boot, Start } from "../native/agent";
 import { cfgEnabledModels } from "@oh-my-pi/pi-coding-agent/config/model-settings";
 import { ConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/utils/render-utils";
 import { createAgentSession, type CreateAgentSessionOptions, getAgentDir, initTheme, SessionManager } from "@oh-my-pi/pi-coding-agent";
@@ -17,7 +18,7 @@ import { companyMode } from "../harness-contracts/company-mask";
 import { workContext } from "./work-card";
 import { deferTerminalCompaction } from "./terminal-compaction";
 import { readConfiguredModelRoleRefs, readDefaultModelRole } from "../model-roles";
-import { getOmpRuntime, getSettingsForCwd, recoverMissingModelRefs } from "../omp-runtime";
+import { getOmpRuntime, recoverMissingModelRefs } from "../omp-runtime";
 import { registerRootReviver } from "../subagent-revive";
 import { AgentSessionLike, ExtensionUiContextLike } from "../omp-types";
 import { prepareResumedWorktree } from "../session-worktree/runtime";
@@ -67,28 +68,15 @@ export async function startRpcSession(
   const registry = getRegistry();
   const locks = getLocks();
 
-  // 삭제가 진행 중인 세션은 다시 띄우지 않는다. 곧 지워질 파일 위에 세션이
-  // 생기면 그 세션에서 한 작업이 그대로 사라진다.
-  if (getClosingSessionIds().has(sessionId)) {
-    throw new Error("Session is closing");
-  }
-
   const existing = registry.get(sessionId);
-  if (existing?.isAlive()) {
-    if (restrictTools !== undefined && (existing.restrictTools === undefined ||
-      restrictTools.length !== existing.restrictTools.length ||
-      restrictTools.some((name) => !existing.restrictTools!.includes(name)))) {
-      throw new Error("Cannot change a live session's tool admission policy");
-    }
-    return { session: existing, realSessionId: sessionId };
-  }
-
   const inflight = locks.get(sessionId);
-  if (inflight) {
-    const result = await inflight;
-    if (restrictTools !== undefined && (result.session.restrictTools === undefined ||
-      restrictTools.length !== result.session.restrictTools.length ||
-      restrictTools.some((name) => !result.session.restrictTools!.includes(name)))) {
+  const intent = acquire(getClosingSessionIds().has(sessionId), !!existing?.isAlive(), !!inflight);
+  if (intent === Acquire.Closing) throw new Error("Session is closing");
+  if (intent !== Acquire.Create) {
+    const result = intent === Acquire.Live && existing ? { session: existing, realSessionId: sessionId } : await inflight;
+    if (!result) throw new Error("Session start lost its owner");
+    const ceiling = result.session.restrictTools;
+    if (restrictTools && (!ceiling || restrictTools.length !== ceiling.length || restrictTools.some(name => !ceiling.includes(name)))) {
       throw new Error("Cannot change a live session's tool admission policy");
     }
     return result;
@@ -99,28 +87,31 @@ export async function startRpcSession(
     // Some extensions access the SDK's global theme even outside the terminal UI.
     initTheme({ watch: false });
     const agentDir = getAgentDir();
-    const sessionManager = sessionFile
-      ? await SessionManager.open(sessionFile, undefined, undefined, options.requireExistingSession ? { throwIfMissing: true } : undefined)
-      : (() => {
-        if (options.requireExistingSession) throw new Error("Original session is missing");
-        if (!cwd) throw new Error("cwd is required for a new session");
-        return SessionManager.create(cwd, undefined);
-      })();
-    if (options.requireExistingSession && sessionManager.getSessionId() !== sessionId) throw new Error("Original session changed");
-    const releaseResumeWorktree = sessionFile
-      ? await prepareResumedWorktree(sessionManager)
-      : undefined;
-    const sessionCwd = sessionManager.getCwd();
-    const finishStartingSession = trackStartingSession(sessionCwd);
-
-    try {
+    const vm = agent();
+    let facts = (sessionFile ? Start.File : 0) | (options.requireExistingSession ? Start.Existing : 0) |
+      (cwd ? Start.Cwd : 0) | (accountOauthPosition !== undefined ? Start.Pin : 0) |
+      (restrictTools ? Start.Restricted : 0);
+    let sessionManager!: SessionManager;
+    let releaseResumeWorktree: (() => void) | undefined;
+    let finishStartingSession: (() => void) | undefined;
+    const prepare = async () => {
+      const sessionCwd = sessionManager.getCwd();
+      finishStartingSession = trackStartingSession(sessionCwd);
       if (isPathWithinRoots(canonicalProjectKey(sessionCwd), getRemovingWorktrees())) {
         throw new Error("Worktree is being removed");
       }
-      const runtime = await getOmpRuntime();
+      // These reads are independent of SDK construction and each other. Use
+      // the same runtime snapshot for the registry and private cwd settings.
+      const [runtime, labEntries, systemPrompts] = await Promise.all([
+        getOmpRuntime(),
+        labExtensionEntries(agentDir).catch((error: unknown) => {
+          console.error("[plugin-lab] failed to list lab extensions:", error instanceof Error ? error.message : error);
+          return [] as LabExtensionEntry[];
+        }),
+        resolveSessionSystemPrompts(sessionCwd),
+      ]);
       const toolNames = sessionFile ? resumedPreset(sessionManager) : initialTools;
-      const scoped = await getSettingsForCwd(sessionCwd);
-      const settings = scoped === runtime.settings ? await scoped.cloneForCwd(sessionCwd) : scoped;
+      const settings = await runtime.settings.cloneForCwd(sessionCwd);
 
       // Determine which tools to pass based on requested toolNames.
       let toolsOption: string[] | undefined;
@@ -136,17 +127,7 @@ export async function startRpcSession(
       }
       if (restrictTools !== undefined) toolsOption = restrictTools;
 
-      // Plugin Lab extensions are user-level code like `~/.omp/agent/extensions`: they load for
-      // every project.
-      const labEntries = await labExtensionEntries(agentDir).catch((error: unknown) => {
-        console.error("[plugin-lab] failed to list lab extensions:", error instanceof Error ? error.message : error);
-        return [] as LabExtensionEntry[];
-      });
       const labPaths = labEntries.map((entry) => entry.path);
-
-      // `SYSTEM.md` / `APPEND_SYSTEM.md` / `TITLE_SYSTEM.md`, resolved against this session's cwd the
-      // way the CLI resolves them against its own (lib/session-system-prompt.ts).
-      const systemPrompts = await resolveSessionSystemPrompts(sessionCwd);
 
       const { modelRegistry } = runtime;
       // Every configured role and the explicitly requested model execute through
@@ -165,7 +146,7 @@ export async function startRpcSession(
       // 대화가 이미 있는 세션은 transcript의 thinking_level_change를 따른다. 여기서 싣지
       // 않으면 세션은 설정 기본값(예: auto)으로 열려 역할 selector의 xhigh가 사라진다.
       const roleThinkingLevel = initialModel ? undefined : defaultRole?.thinkingLevel;
-      const hasExistingMessages = sessionManager.buildSessionContext().messages.length > 0;
+      const hasExistingMessages = !!sessionFile && sessionManager.buildSessionContext().messages.length > 0;
       const initial = selectNewSessionModel(scope, {
         hasExistingMessages,
         ...(initialModel ? { requestedModel: initialModel } : {}),
@@ -204,137 +185,195 @@ export async function startRpcSession(
         // core's automatic title uses its bundled prompt without language guidance.
         ...(systemPrompts.titlePrompt ? { titleSystemPrompt: systemPrompts.titlePrompt } : {}),
       };
-      // The SDK exposes its agent to IRC before createAgentSession returns.
-      // Recheck after startup awaits, before it can publish that raw agent.
-      assertUpdateTurnAdmission(sessionManager.getSessionId());
-      const { session: inner, eventBus, subagentEventBus, setToolUIContext, extensionsResult } = await createAgentSession(sessionOptions);
-      // A lab extension that fails to import or throws in its factory is skipped by omp;
-      // its error becomes the plugin's `problem`, and a clean load clears an old one.
-      if (labEntries.length > 0 && toolsOption === undefined) {
-        const errors = new Map(extensionsResult.errors.map(({ path, error }) => [path, error]));
-        void recordLabLoadResults(
-          Object.fromEntries(labEntries.map((entry) => [entry.id, errors.get(entry.path) ?? null])),
-          agentDir,
-        ).catch((error: unknown) => {
-          console.error("[plugin-lab] failed to record load results:", error instanceof Error ? error.message : error);
-        });
-      }
-
-      const session = inner as unknown as AgentSessionLike;
-      restoreThinkingCeiling(session);
-      const stopResumeToolReplay = await restoreRpcSessionTools(inner, initialTools, restrictTools);
-      if (restrictTools === undefined) deferTerminalCompaction(inner);
-
-      // If specific tool names were requested (non-empty), set the active tools to the
-      // requested builtin coding tools PLUS all extension/package tools, so installed
-      // extensions stay usable in CUELO just like in the `omp` CLI.
-      if (toolNames && !stopResumeToolReplay && (sessionFile || restrictTools === undefined)) {
-        if (toolNames.length > 0 || restrictTools !== undefined) {
-          let active = withExtensionTools(session, toolNames);
-          if (sessionFile) {
-            const enabled = new Set(inner.getEnabledToolNames());
-            const mode = sessionManager.getEntriesView().findLast((entry) => entry.type === "mode_change");
-            active = active.filter((name) => {
-              if (restrictTools !== undefined) return restrictTools.includes(name) && enabled.has(name);
-              if (name === "goal" && (mode?.mode === "none" || mode?.mode === "goal_paused")) return false;
-              return enabled.has(name) || (inner.hasBuiltInTool(name) && (name === "find" || name === "grep" || name === "goal"));
+      return { runtime, settings, toolsOption, toolNames, labEntries, sessionOptions };
+    };
+    let prepared!: Awaited<ReturnType<typeof prepare>>;
+    let sdk!: Awaited<ReturnType<typeof createAgentSession>>;
+    let session!: AgentSessionLike;
+    let wrapper!: AgentSessionWrapper;
+    let stopResumeToolReplay: Awaited<ReturnType<typeof restoreRpcSessionTools>>;
+    let unregisterReviver: (() => void) | undefined;
+    let realSessionId!: string;
+    let effect: number = Boot.Begin;
+    try {
+      for (;;) {
+        if (effect === Boot.Bind || effect === Boot.Pin || effect === Boot.ClearPrompt) {
+          const closing = getClosingSessionIds();
+          facts &= ~(Start.Deleting | Start.Duplicate);
+          if (closing.has(sessionId) || closing.has(realSessionId)) facts |= Start.Deleting;
+          if (registry.get(realSessionId)?.isAlive()) facts |= Start.Duplicate;
+        }
+        effect = vm.start_step(effect, facts);
+        switch (effect) {
+          case -1: throw new Error("Original session is missing");
+          case -2: throw new Error("cwd is required for a new session");
+          case -3: throw new Error("Original session changed");
+          case -4: throw new Error("Session is closing");
+          case -5: throw new Error("Session is already registered");
+          case Boot.Open:
+            sessionManager = await SessionManager.open(sessionFile, undefined, undefined,
+              options.requireExistingSession ? { throwIfMissing: true } : undefined);
+            if (sessionManager.getSessionId() !== sessionId) facts |= Start.WrongId;
+            break;
+          case Boot.Create:
+            if (cwd === undefined) throw new Error("Missing startup cwd");
+            sessionManager = SessionManager.create(cwd, undefined);
+            break;
+          case Boot.Worktree:
+            releaseResumeWorktree = await prepareResumedWorktree(sessionManager);
+            break;
+          case Boot.Settings:
+            prepared = await prepare();
+            if (prepared.toolNames) facts |= Start.Preset;
+            if (prepared.toolNames?.length === 0) facts |= Start.AllOff;
+            break;
+          case Boot.Sdk: {
+            // The SDK exposes its agent to IRC before createAgentSession returns.
+            // Recheck after startup awaits, before it can publish that raw agent.
+            assertUpdateTurnAdmission(sessionManager.getSessionId());
+            sdk = await createAgentSession(prepared.sessionOptions);
+            const { extensionsResult } = sdk;
+            const { labEntries, toolsOption } = prepared;
+            // A lab extension that fails to import or throws in its factory is skipped by omp;
+            // its error becomes the plugin's `problem`, and a clean load clears an old one.
+            if (labEntries.length > 0 && toolsOption === undefined) {
+              const errors = new Map(extensionsResult.errors.map(({ path, error }) => [path, error]));
+              void recordLabLoadResults(
+                Object.fromEntries(labEntries.map((entry) => [entry.id, errors.get(entry.path) ?? null])),
+                agentDir,
+              ).catch((error: unknown) => {
+                console.error("[plugin-lab] failed to record load results:", error instanceof Error ? error.message : error);
+              });
+            }
+            session = sdk.session as unknown as AgentSessionLike;
+            break;
+          }
+          case Boot.Restore:
+            restoreThinkingCeiling(session);
+            stopResumeToolReplay = await restoreRpcSessionTools(sdk.session, initialTools, restrictTools);
+            if (stopResumeToolReplay) facts |= Start.Restored;
+            if (restrictTools === undefined) deferTerminalCompaction(sdk.session);
+            break;
+          case Boot.Activate: {
+            const { toolNames } = prepared;
+            if (!toolNames) throw new Error("Missing startup tool selection");
+            const inner = sdk.session;
+            if (toolNames.length > 0 || restrictTools !== undefined) {
+              let active = withExtensionTools(session, toolNames);
+              if (sessionFile) {
+                const enabled = new Set(inner.getEnabledToolNames());
+                const mode = sessionManager.getEntriesView().findLast((entry) => entry.type === "mode_change");
+                active = active.filter((name) => {
+                  if (restrictTools !== undefined) return restrictTools.includes(name) && enabled.has(name);
+                  if (name === "goal" && (mode?.mode === "none" || mode?.mode === "goal_paused")) return false;
+                  return enabled.has(name) || (inner.hasBuiltInTool(name) && (name === "find" || name === "grep" || name === "goal"));
+                });
+              }
+              await session.setActiveToolsByName(active);
+            }
+            if (!sessionFile && toolNames.every((name) => PRESET_FULL.includes(name))) {
+              sessionManager.appendCustomEntry(STARTUP_PRESET, [...toolNames]);
+            }
+            break;
+          }
+          case Boot.Bind: {
+            const { settings, runtime, labEntries } = prepared;
+            const { eventBus, setToolUIContext } = sdk;
+            wrapper = new AgentSessionWrapper(session, eventBus, stopResumeToolReplay, restrictTools, agentDir);
+            wrapper.bindModelLoop(sdk.session);
+            // The runtime's shared Settings instance must never carry a per-session takeover override.
+            wrapper.sharesRuntimeSettings = settings === runtime.settings;
+            wrapper.labSignature = labSignatureOf(labEntries);
+            wrapper.bindToolUiContext(
+              setToolUIContext as unknown as (uiContext: ExtensionUiContextLike, hasUI: boolean) => void,
+            );
+            realSessionId = sdk.session.sessionId;
+            if (sdk.session.sessionFile) facts |= Start.RealFile;
+            if (realSessionId !== sessionId) facts |= Start.Alias;
+            break;
+          }
+          case Boot.Pin:
+            if (accountOauthPosition === undefined) throw new Error("Missing account position");
+            try {
+              const pinProvider = session.model?.provider;
+              if (!pinProvider) throw new Error("이 세션의 provider를 알 수 없어 OAuth 계정을 지정하지 못했습니다.");
+              if (options.requireRecommendedModel && initialModel && (pinProvider !== initialModel.provider || session.model?.id !== initialModel.modelId)) {
+                throw new Error("요청한 모델이 아니어서 OAuth 계정을 지정하지 못했습니다.");
+              }
+              const pinned = await pinProviderAccount(session, pinProvider, accountOauthPosition);
+              if (!pinned.ok) throw new Error(pinned.reason);
+            } catch (error) {
+              throw new AccountPinError(error instanceof Error ? error.message : String(error), { cause: error });
+            }
+            break;
+          case Boot.ClearPrompt:
+            wrapper.setForceEmptySystemPrompt(true);
+            break;
+          case Boot.Start:
+            wrapper.start(() => sdk.session.startHintCompression());
+            break;
+          case Boot.Reviver: {
+            const { session: inner, eventBus, subagentEventBus } = sdk;
+            const { settings, runtime, toolsOption } = prepared;
+            const { modelRegistry } = runtime;
+            const realSessionFile = inner.sessionFile;
+            if (!realSessionFile) throw new Error("Session file disappeared during startup");
+            cacheSessionPath(realSessionId, realSessionFile);
+            unregisterReviver = registerRootReviver(
+              realSessionFile,
+              inner.getAgentId() ?? MAIN_AGENT_ID,
+              createPersistedSubagentReviverFactory({
+                session: inner,
+                authStorage: runtime.authStorage,
+                modelRegistry,
+                settings,
+                enableLsp: toolsOption === undefined,
+                eventBus,
+                subagentEventBus,
+              }),
+              () => Math.trunc(Number(cfgTaskAgentIdleTtlMs.get(runtime.settings)) || 0),
+            );
+            break;
+          }
+          case Boot.Register: {
+            wrapper.onDestroy(() => {
+              unregisterReviver?.();
+              if (registry.get(realSessionId) === wrapper) registry.delete(realSessionId);
             });
+            registry.set(realSessionId, wrapper);
+            // A Plugin Lab restart parked the stopped wrapper's open event streams for this id.
+            const handover = getListenerHandovers().get(realSessionId);
+            if (handover) {
+              getListenerHandovers().delete(realSessionId);
+              handover.from.handOverListenersTo(wrapper, handover.keepAlive);
+            }
+            // Passive event streams waiting on this id subscribe now, before the caller can run a turn.
+            notifyRpcSessionStarted(realSessionId, wrapper);
+            break;
           }
-          await session.setActiveToolsByName(active);
-        }
-        if (!sessionFile && toolNames.every((name) => PRESET_FULL.includes(name))) {
-          sessionManager.appendCustomEntry(STARTUP_PRESET, [...toolNames]);
-        }
-      }
-
-      const wrapper = new AgentSessionWrapper(session, eventBus, stopResumeToolReplay, restrictTools, agentDir);
-      // The runtime's shared Settings instance must never carry a per-session takeover override.
-      wrapper.sharesRuntimeSettings = settings === runtime.settings;
-      wrapper.labSignature = labSignatureOf(labEntries);
-      wrapper.bindToolUiContext(
-        setToolUIContext as unknown as (uiContext: ExtensionUiContextLike, hasUI: boolean) => void,
-      );
-      // 계정 지정은 세션 등록·기동 전에 끝난다. 실패하면 이 세션을 올리지 않고 요청을
-      // 실패시킨다 — 첫 명령이 provider에 닿기 전에 정해지고, 다른 계정으로 대체하지 않는다.
-      if (accountOauthPosition !== undefined) {
-        try {
-          const pinProvider = session.model?.provider;
-          if (!pinProvider) throw new Error("이 세션의 provider를 알 수 없어 OAuth 계정을 지정하지 못했습니다.");
-          if (options.requireRecommendedModel && initialModel && (pinProvider !== initialModel.provider || session.model?.id !== initialModel.modelId)) {
-            throw new Error("요청한 모델이 아니어서 OAuth 계정을 지정하지 못했습니다.");
-          }
-          const pinned = await pinProviderAccount(session, pinProvider, accountOauthPosition);
-          if (!pinned.ok) throw new Error(pinned.reason);
-        } catch (error) {
-          wrapper.destroy("start-aborted");
-          throw new AccountPinError(error instanceof Error ? error.message : String(error), { cause: error });
+          case Boot.Alias:
+            notifyRpcSessionStarted(sessionId, wrapper);
+            break;
+          case Boot.Extensions:
+            wrapper.beginExtensionBinding({
+              forceEmptySystemPrompt: !!(facts & Start.AllOff) || stopResumeToolReplay?.allOff === true,
+            });
+            break;
+          case 0: return { session: wrapper, realSessionId };
+          default: throw new Error(`Unexpected startup effect: ${effect}`);
         }
       }
-      // When all tools are disabled, clear the system prompt entirely.
-      // omp's buildSystemPrompt always produces a non-empty prompt even with no
-      // tools; keep this forced after extension discovery and reloads as well.
-      if (toolNames?.length === 0) {
-        wrapper.setForceEmptySystemPrompt(true);
-      }
-
-      const realSessionId = inner.sessionId as string;
-      // 기동은 파일 I/O를 여러 번 기다리므로, 그 사이에 삭제가 예약됐을 수 있다.
-      // 레지스트리에 넣기 직전(동기 구간)에 다시 확인해 삭제 대상 위에 세션이
-      // 남지 않게 한다.
-      const closing = getClosingSessionIds();
-      if (closing.has(sessionId) || closing.has(realSessionId)) {
-        wrapper.destroy("start-aborted");
-        throw new Error("Session is closing");
-      }
-      wrapper.start(() => inner.startHintCompression());
-
-      const realSessionFile = inner.sessionFile as string | undefined;
-      if (realSessionFile) cacheSessionPath(realSessionId, realSessionFile);
-
-      // 재시작 뒤 Main이 `write agent://<child>`를 보내면 그 child를 이 세션의 문맥으로 되살린다
-      // (lib/subagent-revive.ts). 설정은 CLI와 같은 `task.agentIdleTtlMs`를 따른다.
-      const unregisterReviver = realSessionFile
-        ? registerRootReviver(
-          realSessionFile,
-          inner.getAgentId() ?? MAIN_AGENT_ID,
-          createPersistedSubagentReviverFactory({
-            session: inner,
-            authStorage: runtime.authStorage,
-            modelRegistry,
-            settings,
-            enableLsp: toolsOption === undefined,
-            eventBus,
-            subagentEventBus,
-          }),
-          () => Math.trunc(Number(cfgTaskAgentIdleTtlMs.get(runtime.settings)) || 0),
-        )
-        : undefined;
-      wrapper.onDestroy(() => {
-        unregisterReviver?.();
-        registry.delete(realSessionId);
-      });
-      registry.set(realSessionId, wrapper);
-      // A Plugin Lab restart parked the stopped wrapper's open event streams for this id.
-      const handover = getListenerHandovers().get(realSessionId);
-      if (handover) {
-        getListenerHandovers().delete(realSessionId);
-        handover.from.handOverListenersTo(wrapper, handover.keepAlive);
-      }
-      // Passive event streams waiting on this id subscribe now, before the caller can run a turn.
-      notifyRpcSessionStarted(realSessionId, wrapper);
-      if (sessionId !== realSessionId) notifyRpcSessionStarted(sessionId, wrapper);
-      wrapper.beginExtensionBinding({
-        forceEmptySystemPrompt: toolNames?.length === 0 ||
-          stopResumeToolReplay?.allOff === true,
-      });
-
-      return { session: wrapper, realSessionId };
+    } catch (error) {
+      if (wrapper) wrapper.destroy("start-aborted");
+      else if (sdk) await sdk.session.dispose();
+      else if (sessionManager) await sessionManager.close();
+      throw error;
     } finally {
-      finishStartingSession();
+      finishStartingSession?.();
       releaseResumeWorktree?.();
     }
   })().finally(() => {
-    locks.delete(sessionId);
+    if (locks.get(sessionId) === starting) locks.delete(sessionId);
   });
 
   locks.set(sessionId, starting);
@@ -358,18 +397,19 @@ export async function startNewRpcSession(
   if (!createRequestId) return start();
 
   const requests = getNewSessionRequests();
+  const vm = agent();
   const now = Date.now();
   for (const [key, entry] of requests) {
-    if (entry.expiresAt <= now) requests.delete(key);
+    if (vm.request_step(1, entry.expiresAt, now) === 2) requests.delete(key);
   }
-
   for (;;) {
     const prior = requests.get(createRequestId);
     if (!prior) break;
     const reused = await prior.starting.catch(() => null);
-    if (reused?.session.isAlive()) return reused;
-    // 기다리는 사이 다른 재전송이 이미 새로 시작했으면 그쪽을 따른다.
-    if (requests.get(createRequestId) === prior) {
+    const state = reused?.session.isAlive() ? 2 : requests.get(createRequestId) === prior ? 3 : 4;
+    const action = vm.request_step(state, prior.expiresAt, now);
+    if (action === 4 && reused) return reused;
+    if (action === 2) {
       requests.delete(createRequestId);
       break;
     }

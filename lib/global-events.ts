@@ -1,3 +1,4 @@
+import { policy, StreamRuntime, Sync } from "./native/agent";
 import { hostInfo, maintenanceState, PROTOCOL_VERSION, serverVersion, type HostInfo, type MaintenanceState } from "./client-contract";
 import { liveSessionStates, type LiveSessionState } from "./inbox";
 import { subscribeUpdateMaintenance } from "./maintenance-heartbeat";
@@ -33,17 +34,7 @@ export interface SessionChangedEvent extends LiveSessionIds {
 
 const IDLE: LiveSessionState = { running: false, pendingUiCount: 0 };
 
-function changeKinds(before: LiveSessionState, after: LiveSessionState): SessionChangeKind[] {
-  const flags = sessionChanges(+before.running, +after.running, before.pendingUiCount, after.pendingUiCount)
-    ?? ((before.running === after.running ? 0 : after.running ? 1 : 8)
-      | (before.pendingUiCount === after.pendingUiCount ? 0 : after.pendingUiCount > 0 ? 2 : 4));
-  const kinds: SessionChangeKind[] = [];
-  if (flags & 1) kinds.push("started");
-  if (flags & 2) kinds.push("waiting");
-  if (flags & 4) kinds.push("waiting_cleared");
-  if (flags & 8) kinds.push("stopped");
-  return kinds;
-}
+const kinds: SessionChangeKind[] = ["started", "waiting", "waiting_cleared", "stopped", "error"];
 
 export interface SessionChange {
   sessionId: string;
@@ -60,23 +51,32 @@ export function watchSessionChanges(
   onChanges: (changes: SessionChange[], states: Map<string, LiveSessionState>) => void,
 ): { states: Map<string, LiveSessionState>; stop: () => void } {
   const initial = liveSessionStates();
+  const observer = new StreamRuntime();
   let states = initial;
   const stop = subscribeRunningChange((failedSessionId) => {
     const previous = states;
     states = liveSessionStates();
     const changes: SessionChange[] = [];
-    for (const sessionId of new Set([...previous.keys(), ...states.keys()])) {
-      const before = previous.get(sessionId) ?? IDLE;
-      const after = states.get(sessionId) ?? IDLE;
-      for (const kind of changeKinds(before, after)) changes.push({ sessionId, kind, before, after });
-    }
-    if (failedSessionId) {
-      const after = states.get(failedSessionId) ?? IDLE;
-      changes.push({ sessionId: failedSessionId, kind: "error", before: previous.get(failedSessionId) ?? IDLE, after });
+    const ids: string[] = [];
+    const enqueue = (id: string, flags: number) => {
+      if (flags) observer.change(ids.push(id) - 1, flags);
+    };
+    const observe = (id: string, before: LiveSessionState, after: LiveSessionState) => {
+      enqueue(id, policy(sessionChanges(+before.running, +after.running, before.pendingUiCount, after.pendingUiCount)));
+    };
+    for (const [id, before] of previous) observe(id, before, states.get(id) ?? IDLE);
+    for (const [id, after] of states) if (!previous.has(id)) observe(id, IDLE, after);
+    if (failedSessionId) enqueue(failedSessionId, 16);
+    for (let effect = observer.nextChange(); effect; effect = observer.nextChange()) {
+      const sessionId = ids[effect >>> 3];
+      changes.push({
+        sessionId, kind: kinds[(effect & 7) - 1],
+        before: previous.get(sessionId) ?? IDLE, after: states.get(sessionId) ?? IDLE,
+      });
     }
     if (changes.length > 0) onChanges(changes, states);
   });
-  return { states: initial, stop };
+  return { states: initial, stop() { stop(); observer.release(); } };
 }
 
 function liveIds(states: Map<string, LiveSessionState>): LiveSessionIds {
@@ -104,7 +104,9 @@ export function createGlobalEventStream(signal: AbortSignal): ReadableStream<Uin
         }
       });
       sse.onClose(sessions.stop);
-      let maintenance = maintenanceState();
+      const maintenance = maintenanceState();
+      const observe = (state: MaintenanceState) => sse.stream.sync(Sync.Maintenance, `${+state.active}:${state.phase}`);
+      observe(maintenance);
       send("snapshot", {
         protocolVersion: PROTOCOL_VERSION,
         serverVersion: serverVersion(),
@@ -114,9 +116,7 @@ export function createGlobalEventStream(signal: AbortSignal): ReadableStream<Uin
       } satisfies GlobalSnapshotEvent);
 
       const setMaintenance = (next: MaintenanceState) => {
-        if (next.active === maintenance.active && next.phase === maintenance.phase) return;
-        maintenance = next;
-        send("maintenance", next);
+        if (observe(next)) send("maintenance", next);
       };
       sse.onClose(subscribeUpdateMaintenance(
         (block) => setMaintenance(maintenanceState(block)),

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { SessionMessageEntry } from "../../../lib/types";
 import { POST as sendAgentCommand } from "../agent/[id]/route";
-import { cacheSessionPath } from "../../../lib/session-reader";
+import { cacheSessionPath, invalidateSessionPathCache, resolveSessionIdByPath } from "../../../lib/session-reader";
 import {
   AgentSessionWrapper,
   beginGuardedSessionDeletion,
@@ -72,7 +72,7 @@ test("live detail and state routes work without a persisted JSONL file", async (
     getCwd: () => "/tmp",
     getEntries: () => [entry],
     getLeafId: () => entry.id,
-    getTree: () => [],
+    getLabel: () => undefined,
     getSessionName: () => undefined,
     getSessionFile: () => `/tmp/pi-web-live-route-not-persisted-${process.pid}.jsonl`,
   };
@@ -216,6 +216,38 @@ test("a prompt that arrives while the delete is shutting the session down is rej
   assert.equal(deleted.status, 200);
   assert.equal(existsSync(filePath), false);
   assert.deepEqual(prompts, []);
+});
+
+test("a path transferred during shutdown cannot delete the new owner's file", async t => {
+  const previous = globalThis.__ompSessions;
+  const id = "delete-during-transfer";
+  const dir = await mkdtemp(join(tmpdir(), "omp-delete-transfer-"));
+  const filePath = join(dir, `${id}.jsonl`);
+  const replacement = `${id}-new`;
+  const header = (id: string) => JSON.stringify({type:"session", id, cwd:dir, timestamp:"2026-09-12T00:00:00.000Z"}) + "\n";
+  t.after(async () => {
+    globalThis.__ompSessions = previous;
+    invalidateSessionPathCache(id);
+    invalidateSessionPathCache(replacement);
+    await rm(dir, { recursive:true, force:true });
+  });
+  for (const change of ["registry","disk","both"]) {
+    await writeFile(filePath, header(id));
+    cacheSessionPath(id, filePath);
+    const { wrapper } = createTestWrapper({ id, dir, filePath, prompts:[], onShutdownEmit: async () => {
+      if (change !== "disk") cacheSessionPath(replacement, filePath);
+      if (change !== "registry") await writeFile(filePath, header(replacement));
+    }});
+    globalThis.__ompSessions = new Map([[id,wrapper]]) as unknown as SessionsRegistry;
+    const response = await deleteSession(new Request(`http://localhost/api/sessions/${id}`, {
+      method:"DELETE",headers:{host:"localhost"}
+    }), { params: Promise.resolve({id}) });
+    assert.equal(response.ok, false, change);
+    assert.match(await response.text(), /ownership changed/);
+    assert.equal(await readFile(filePath,"utf8"), header(change === "registry" ? id : replacement));
+    assert.equal(await resolveSessionIdByPath(filePath), change === "disk" ? id : replacement);
+    assert.equal(globalThis.__ompClosingSessionIds?.has(id) ?? false, false);
+  }
 });
 
 test("a session under guarded deletion cannot be restarted from the agent path", async (t) => {

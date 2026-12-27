@@ -1,10 +1,12 @@
 "use client";
+import { useChannel, useConversation, type Agent, type SessionChannel } from "./studio/session";
+import { ModelPickerRequest } from "./chat-input/ModelPicker";
+import { required, surface, Surface, dom, widget } from "@/components/workbench";
 import { useNewSessionQuotaGuard } from "./chat-input/NewSessionQuotaGuard";
 import { registerAbortHandler } from "@/hooks/useKeyboardShortcuts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type {
-  AgentMessage,
   AssistantContentBlock,
   AssistantMessage,
   BlockingExtensionUiRequest,
@@ -17,7 +19,7 @@ import type {
 } from "@/lib/types";
 import { countToolCallBlocks, latestOutputTokensPerSecond, splitAssistantBlockRuns, withAssistantBlocks, type DisplayOptions } from "@/lib/message-display";
 import { attachReplyTranslations } from "@/lib/reply-translation";
-import { buildTranscriptRenderPlan, partitionTranscriptPlan } from "@/lib/transcript-plan";
+import { renderTranscript } from "@/lib/transcript-plan";
 import { isRunInterrupted } from "@/lib/run-interruption";
 import { isTurnRunning, latestToolCallId, readRunActivity, readTurnProgress } from "@/lib/run-status";
 import { selectCurrentTodo } from "@/lib/todo-state";
@@ -37,9 +39,8 @@ import { QuestionRail, type RailQuestion } from "./QuestionRail";
 import { InterruptedRunNotice } from "./RunStatusBanners";
 import { InlineUtterancesProvider } from "./workspace/InlineUtteranceThread";
 import { useInlineUtterances } from "@/hooks/useInlineUtterances";
-import { useAccountLabel } from "@/hooks/useAccountLabel";
+import { useActivePreset } from "./chat-input/session-options";
 import { useLiveOutputRate } from "@/hooks/useLiveOutputRate";
-import { MAIN_PRESETS } from "@/lib/hanse-resource-client";
 import {
   buildInlineTurns,
   collectCharacterSummons,
@@ -55,7 +56,6 @@ import { TodoStrip } from "./TodoStrip";
 import { OmpWordmark } from "./OmpWordmark";
 import { useI18n } from "@/hooks/useI18n";
 import {
-  useAgentSession,
   type AgentCompletionResult,
   type SessionData,
 } from "@/hooks/useAgentSession";
@@ -68,7 +68,7 @@ import type { OpenFileHandler } from "@/lib/file-links";
 import type { UsageSnapshotController } from "@/hooks/useUsageSnapshot";
 import { latestAnswerCredential } from "@/lib/composer-usage";
 import { ComposerUsageBand } from "./ComposerUsageBand";
-import { parseDocumentPrompt } from "@/lib/document-attachments";
+import { getUserInputText, recentUserInputs } from "./chat-input/completion-data";
 import { ExtensionCustomPanel, ExtensionDialog } from "./chat-window/ExtensionDialog";
 import { QuestionInbox } from "./chat-window/QuestionInbox";
 import { WorkHandoff } from "./chat-window/WorkHandoff";
@@ -83,6 +83,7 @@ export { askSubmissionValue, canSubmitAskAnswers, chooseAskOption, initialAskAns
 export type { ChatJumpRequest } from "./chat-window/useTranscriptWindow";
 
 interface Props {
+  source?: SessionChannel;
   session: SessionInfo | null;
   newSessionCwd: string | null;
   newSessionAutoWorktree?: boolean;
@@ -154,19 +155,6 @@ interface Props {
 
 const CHAT_COLUMN_PADDING = 16;
 
-function getUserInputText(message: AgentMessage): string | null {
-  if (message.role !== "user") return null;
-  const rawText = typeof message.content === "string"
-    ? message.content
-    : message.content
-        .filter((block) => block.type === "text")
-        .map((block) => block.text)
-        .join("\n");
-  const text = (parseDocumentPrompt(rawText)?.message ?? rawText).trim();
-  return text.length > 0 ? text : null;
-}
-
-
 // The interrupted-run notice, once dismissed, stays away for that stopping point.
 function interruptionDismissKey(sessionId: string): string {
   return `omp-web:interrupted-dismissed:${sessionId}`;
@@ -187,21 +175,43 @@ function writeDismissedInterruption(sessionId: string, entryId: string): void {
 }
 
 
-export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, initialSessionData, transitioning = false, onAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked, onNewTask, modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsChange, onSessionStatsPanelOpen, onContextUsageChange, onSubagentsChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList, onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile, transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange, soundEnabled = true, onSoundToggle, playAttention, unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null, onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot }: Props) {
+export function ChatWindow(props: Props) {
+  return props.source ? <AttachedChat {...props} source={props.source} /> : <StandaloneChat {...props} />;
+}
+
+function StandaloneChat(props: Props) {
+  const state = useConversation({ ...props, initialData: props.initialSessionData });
+  return <ChatBody {...props} state={state} />;
+}
+
+function AttachedChat(props: Props & { source: SessionChannel }) {
+  const state = useChannel(props.source);
+  const { transcript } = props.source;
+  const attached = state !== null;
+  useLayoutEffect(() => {
+    if (!attached) return;
+    transcript.publish(true);
+    return () => transcript.publish(false);
+  }, [transcript, attached]);
+  return state ? <ModelPickerRequest.Provider value={props.source.takeModelRequest}>
+    <ChatBody {...props} state={state} />
+  </ModelPickerRequest.Provider> : null;
+}
+
+function ChatBody({
+  state, session, newSessionCwd, transitioning = false, onSessionForked, onNewTask, chatInputRef, onSessionStatsChange,
+  onContextUsageChange, onSubagentsChange, onLabWidgetsChange, onOpenWorkspaceView, onOpenSessionList,
+  onRevealToolCall, composerStartPlace, onOpenMaker, selectedMaker, onProcessLogChange, onOpenFile,
+  transcriptReplacement, onComposerFocusChange, onSessionBusyChange, onWaitingChange, onAttentionChange,
+  soundEnabled = true, onSoundToggle, unlockAudio, jumpRequest = null, onJumpHandled, turnInspectorTarget = null,
+  onShowTurnInspector, turnInspectorFolded = false, shellConnected = true, usageSnapshot,
+}: Props & { state: Agent }) {
   const { t } = useI18n();
   const { st } = useAnswerStatusText();
   // 휴대폰 키보드가 올라와 있으면 dock의 할 일 줄을 잠시 접어 대화가 보이게 한다.
   const softKeyboardOpen = useSoftKeyboardOpen();
   const isMobile = usePhoneComposer();
   const keyboardCompact = softKeyboardOpen && isMobile;
-
-  const cancelEndToneRef = useRef<(() => void) | undefined>(undefined);
-  const handleAgentEnd = useCallback((completion: AgentCompletionResult) => {
-    // The user who just stopped the run needs no notice of it.
-    if (completion.outcome !== "aborted") cancelEndToneRef.current = playAttention?.();
-    onAgentEnd?.(completion);
-  }, [onAgentEnd, playAttention]);
-  const soundedExtensionDialogIdRef = useRef<string | null>(null);
 
   // 稳定化 onEditContent 引用，配合 React.memo 防止历史消息重渲染
   const handleEditContent = useCallback((message: UserMessage) => {
@@ -231,27 +241,14 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     handleRecallQueue, handleRemoveQueuedMessage,
     handleBuiltinSlashCommand,
     handleToolPresetChange, loadTools, handleThinkingLevelChange, loadSlashCommands, ensureNewSession, refreshLiveTranscript,
-  } = useAgentSession({
-    session, newSessionCwd, initialData: initialSessionData, transitioning, onAgentEnd: handleAgentEnd, onAttentionNeeded, onSessionCreated, onSessionForked,
-    newSessionAutoWorktree,
-    modelsRefreshKey, chatInputRef, onBranchDataChange, onSystemPromptChange, onSessionStatsPanelOpen,
-  });
+  } = state;
   // 영어로 나간 답에 연결된 한국어 번역은 그 말풍선 본문이 된다. 라이브와 기록 로드가 같은 목록을 거친다.
   const messages = useMemo(() => attachReplyTranslations(sessionMessages), [sessionMessages]);
   // 지금 대화가 어느 Main 프리셋 자리인지. provider와 계정 자리가 프리셋과 같으면 그 자리다 —
   // 모델 칩으로 같은 provider의 다른 모델을 고르거나 추론 강도를 바꿔도 프리셋은 그대로 보인다.
   // 세션에서는 런타임이 답한 실제 계정 자리를, 새 대화에서는 이 대화에 대기 중인 선택만 본다 —
   // 브라우저 전역 기억이나 「유일한 활성 계정」 추측으로 계정 자리를 메우지 않는다.
-  const sessionAccount = useAccountLabel(session?.id, displayModelValue?.provider, undefined);
-  const mainPresetActiveAlias = useMemo(() => {
-    if (!displayModelValue) return null;
-    return MAIN_PRESETS.find(
-      (entry) =>
-        entry.provider === displayModelValue.provider
-        && (entry.oauthPosition === undefined
-          || (isNew ? entry.oauthPosition === newSessionAccount : entry.alias === sessionAccount?.alias)),
-    )?.alias ?? null;
-  }, [displayModelValue, isNew, newSessionAccount, sessionAccount]);
+  const mainPresetActiveAlias = useActivePreset(session?.id, displayModelValue?.provider, isNew, newSessionAccount)?.alias ?? null;
 
   const sessionBusy = agentRunning || bashRunning;
   const dependencyWaiting = agentRunning
@@ -263,20 +260,6 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   // the whole transcript; MessageView reads the shared store directly.
   const { hideThinkingBlock } = useSyncedDisplaySettings(newSessionCwd ?? session?.cwd ?? null);
   const displayOptions = useMemo<DisplayOptions>(() => ({ hideThinking: hideThinkingBlock }), [hideThinkingBlock]);
-
-  // A new run, another session or a closed chat makes a held-back completion tone stale.
-  useEffect(() => {
-    if (agentRunning) cancelEndToneRef.current?.();
-  }, [agentRunning]);
-  useEffect(() => () => cancelEndToneRef.current?.(), [activeSessionId]);
-
-  const extensionDialogId = extensionDialog?.id;
-  useEffect(() => {
-    if (!extensionDialogId || soundedExtensionDialogIdRef.current === extensionDialogId) return;
-    soundedExtensionDialogIdRef.current = extensionDialogId;
-    // Closing the dialog, by an answer or an abort elsewhere, also drops a tone the browser still holds back.
-    return playAttention?.();
-  }, [extensionDialogId, playAttention]);
 
   // Register the abort handler for the global Esc shortcut. Only the shell-connected chat owns the
   // one global slot; the other pane's cleanup must not clear it.
@@ -302,11 +285,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   // The transcript carries the conversation; thinking, tool calls and process
   // notices are handed to the process view instead of folding inline.
   const { main, process: processGroups } = useMemo(
-    () => partitionTranscriptPlan(
-      messages,
-      buildTranscriptRenderPlan(messages, { sessionBusy, isStreaming: streamState.isStreaming, hideThinking: displayOptions.hideThinking }),
-      displayOptions,
-    ),
+    () => renderTranscript(messages, { sessionBusy, isStreaming: streamState.isStreaming, hideThinking: displayOptions.hideThinking }),
     [messages, sessionBusy, streamState.isStreaming, displayOptions],
   );
   // Dispatches the latest compaction hid that no shown turn carries; 이번 턴 of the latest turn lists them.
@@ -436,18 +415,7 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
     onOpenMaker,
     selectedMaker,
   }), [dispatchLedger, subagents, toolResultsMap, onOpenWorkspaceView, session?.id, session?.cwd, newSessionCwd, onOpenMaker, selectedMaker]);
-  const inputHistory = useMemo(() => {
-    const seen = new Set<string>();
-    const history: string[] = [];
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const text = getUserInputText(messages[i]);
-      if (!text || seen.has(text)) continue;
-      seen.add(text);
-      history.push(text);
-      if (history.length >= 50) break;
-    }
-    return history.reverse();
-  }, [messages]);
+  const inputHistory = useMemo(() => recentUserInputs(messages), [messages]);
   // The composer's goal line reads this session's own todo, so a switched-to session shows its
   // own list and a session without one shows nothing. The tracker's list, when a state refresh has
   // reported one, covers the changes no tool record carries - see selectCurrentTodo.
@@ -581,70 +549,71 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   }, [handleSend, renderWindow.end, snapToTail]);
 
   const chatInputElement = (
-    <div ref={composerRootRef} data-chat-composer="" style={{ display: "contents" }}>
-      <ChatInput
-        ref={chatInputRef}
-        sessionId={activeSessionId ?? undefined}
-        onEnsureSession={isNew && newSessionCwd ? ensureNewSession : undefined}
-        onLiveTranscriptPersisted={refreshLiveTranscript}
-        onSend={sendFromComposer}
-        onAbort={handleAbort}
-        onSteer={agentRunning ? handleSteer : undefined}
-        onFollowUp={agentRunning ? handleFollowUp : undefined}
-        onPromptWithStreamingBehavior={agentRunning ? handlePromptWithStreamingBehavior : undefined}
-        isStreaming={sessionBusy}
-        model={displayModelValue}
-        isAutoModelSelection={isAutoModelSelection}
-        modelNames={modelNames}
-        modelList={modelList}
-        modelError={modelError}
-        modelScopeWarnings={modelScopeWarnings}
-        onModelChange={(provider, model) => {
+    <Surface name="chat_input" bindings={{
+      composerRootRef: () => dom<"div">({ ref: composerRootRef, style: { display: "contents" } }),
+      chatInput: () => widget(ChatInput, {
+        ref: chatInputRef,
+        sessionId: activeSessionId ?? undefined,
+        onEnsureSession: isNew && newSessionCwd ? ensureNewSession : undefined,
+        onLiveTranscriptPersisted: refreshLiveTranscript,
+        onSend: sendFromComposer,
+        onAbort: handleAbort,
+        onSteer: agentRunning ? handleSteer : undefined,
+        onFollowUp: agentRunning ? handleFollowUp : undefined,
+        onPromptWithStreamingBehavior: agentRunning ? handlePromptWithStreamingBehavior : undefined,
+        isStreaming: sessionBusy,
+        model: displayModelValue,
+        isAutoModelSelection,
+        modelNames,
+        modelList,
+        modelError,
+        modelScopeWarnings,
+        onModelChange: (provider, model) => {
           quota.manual();
           return handleModelChange(provider, model);
-        }}
-        onMainPresetChange={session || isNew ? (preset) => {
+        },
+        onMainPresetChange: session || isNew ? (preset) => {
           quota.manual();
           return handleMainPresetChange(preset);
-        } : undefined}
-        mainPresetActiveAlias={mainPresetActiveAlias}
-        modelRoles={modelRoles}
-        onRoleModelChange={handleRoleModelChange}
-        modelSwitching={modelSwitching}
-        onCompact={session || isNew ? handleCompact : undefined}
-        onAbortCompaction={handleAbortCompaction}
-        isCompacting={isCompacting}
-        compactError={compactError}
-        compactResult={compactResult}
-        toolPreset={toolPreset}
-        onLoadTools={loadTools}
-        onToolPresetChange={session || isNew ? handleToolPresetChange : undefined}
-        thinkingLevel={thinkingLevel}
-        effectiveThinkingLevel={effectiveThinkingLevel}
-        thinkingCeiling={thinkingCeiling}
-        onThinkingLevelChange={session || isNew ? handleThinkingLevelChange : undefined}
-        fastMode={fastMode}
-        fastModeBusy={fastModeBusy}
-        onFastModeToggle={session || isNew ? handleFastModeToggle : undefined}
-        availableThinkingLevels={availableThinkingLevels}
-        thinkingLevelMap={currentThinkingLevelMap}
-        retryInfo={retryInfo}
-        deliveryRows={deliveryRows}
-        inputHistory={inputHistory}
-        onRecallQueue={handleRecallQueue}
-        onRemoveQueuedMessage={handleRemoveQueuedMessage}
-        slashCommands={slashCommands}
-        slashCommandsLoading={slashCommandsLoading}
-        onLoadSlashCommands={loadSlashCommands}
-        onBuiltinCommand={handleBuiltinSlashCommand}
-        soundEnabled={soundEnabled}
-        onSoundToggle={onSoundToggle}
-        onAudioUnlock={unlockAudio}
-        draftKey={session?.id ?? (newSessionCwd ? `new:${newSessionCwd}` : undefined)}
-        cwd={session?.cwd ?? newSessionCwd}
-        sessionTitle={session?.name}
-        startPlace={isEmptyNew && !transcriptReplacement ? <>{quota.banner}{composerStartPlace}</> : undefined}
-        usageBand={session ? (
+        } : undefined,
+        mainPresetActiveAlias,
+        modelRoles,
+        onRoleModelChange: handleRoleModelChange,
+        modelSwitching,
+        onCompact: session || isNew ? handleCompact : undefined,
+        onAbortCompaction: handleAbortCompaction,
+        isCompacting,
+        compactError,
+        compactResult,
+        toolPreset,
+        onLoadTools: loadTools,
+        onToolPresetChange: session || isNew ? handleToolPresetChange : undefined,
+        thinkingLevel,
+        effectiveThinkingLevel,
+        thinkingCeiling,
+        onThinkingLevelChange: session || isNew ? handleThinkingLevelChange : undefined,
+        fastMode,
+        fastModeBusy,
+        onFastModeToggle: session || isNew ? handleFastModeToggle : undefined,
+        availableThinkingLevels,
+        thinkingLevelMap: currentThinkingLevelMap,
+        retryInfo,
+        deliveryRows,
+        inputHistory,
+        onRecallQueue: handleRecallQueue,
+        onRemoveQueuedMessage: handleRemoveQueuedMessage,
+        slashCommands,
+        slashCommandsLoading,
+        onLoadSlashCommands: loadSlashCommands,
+        onBuiltinCommand: handleBuiltinSlashCommand,
+        soundEnabled,
+        onSoundToggle,
+        onAudioUnlock: unlockAudio,
+        draftKey: session?.id ?? (newSessionCwd ? `new:${newSessionCwd}` : undefined),
+        cwd: session?.cwd ?? newSessionCwd,
+        sessionTitle: session?.name,
+        startPlace: isEmptyNew && !transcriptReplacement ? <>{quota.banner}{composerStartPlace}</> : undefined,
+        usageBand: session ? (
           <>
           {onNewTask && onSessionForked && !transitioning && !sessionBusy && !isCompacting && (
             <WorkHandoff key={session.id} sessionId={session.id} usage={contextUsage ?? sessionStats?.contextUsage}
@@ -660,9 +629,9 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
             credentialId={answerCredential}
           />
           </>
-        ) : null}
-      />
-    </div>
+        ) : null,
+      }),
+    }} />
   );
 
   // The live tail is one flat message: only its answer runs belong in the
@@ -670,10 +639,10 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   // they are published there while the run streams - not only once it settles.
   const streamingMessage = streamState.streamingMessage;
   const liveRuns = useMemo(
-    () => (streamingMessage
-      ? splitAssistantBlockRuns(streamingMessage as AssistantMessage, { isStreaming: true })
+    () => (streamingMessage?.role === "assistant"
+      ? splitAssistantBlockRuns(streamingMessage, { isStreaming: true, hideThinking: hideThinkingBlock })
       : []),
-    [streamingMessage],
+    [streamingMessage, hideThinkingBlock],
   );
   const liveAnswerBlocks = useMemo<AssistantContentBlock[]>(
     () => liveRuns.filter((run) => run.kind === "answer").flatMap((run) => run.blocks),
@@ -763,17 +732,17 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
   // The compacted dispatches belong to the request the compaction cut into, which is the latest turn.
   const latestShown = shownTurn === null || shownTurn === "live" || shownTurn === latestTurn;
   const turnInspectorPortal = turnInspectorTarget && createPortal(
-    <ToolCallRevealContext.Provider value={onRevealToolCall ?? null}>
-      <AnswerStatusContext.Provider value={answerStatus}>
-        <TurnInspector
-          summary={shownSummary}
-          live={shownTurn === "live"}
-          folded={turnInspectorFolded}
-          compactedCalls={latestShown ? compactedDispatch?.calls : undefined}
-          onOpenFile={onOpenFile}
-        />
-      </AnswerStatusContext.Provider>
-    </ToolCallRevealContext.Provider>,
+    surface("turn_inspector", [], {
+      toolCallRevealContextProvider: () => widget(ToolCallRevealContext.Provider, { value: onRevealToolCall ?? null }),
+      answerStatusContextProvider: () => widget(AnswerStatusContext.Provider, { value: answerStatus }),
+      turnInspector: () => widget(TurnInspector, {
+        summary: shownSummary,
+        live: shownTurn === "live",
+        folded: turnInspectorFolded,
+        compactedCalls: latestShown ? compactedDispatch?.calls : undefined,
+        onOpenFile,
+      }),
+    }),
     turnInspectorTarget,
   );
   const publishProcessLog = useLiveProcessLog({ streamingMessage, liveProcessRuns, pendingBash, agentRunning, agentPhase, bashRunning, t, onProcessLogChange });
@@ -798,290 +767,230 @@ export function ChatWindow({ session, newSessionCwd, newSessionAutoWorktree, ini
 
   if (error) {
     return (
-      <div className="flex h-full items-center justify-center text-red-400">
-        {error}
-      </div>
+      surface("chat_error", [], {
+        error: () => error,
+      })
     );
   }
 
   return (
-    <div
-      className="chat-window relative flex h-full min-w-0 flex-col overflow-hidden"
-      aria-busy={transitionBusy}
-      data-empty-start={isEmptyNew && !transcriptReplacement ? "true" : undefined}
-      style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-      onDragEnter={handleDragEnter}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-    >
-      {transitionBusy ? (
-        <div className="absolute inset-0 z-40 cursor-wait">
-          <div className="absolute right-3 top-3 bg-bg-raised px-3 py-2 text-sm text-text-muted shadow-sm" role="status">
-            {t("chat.loadingSession")}
-          </div>
-        </div>
-      ) : null}
-      {isDragOver && !sessionBusy && (
-        <div
-          className="pointer-events-none absolute inset-0 z-50 flex animate-[drop-zone-in_0.15s_ease_both] items-center justify-center"
-          style={{ background: "var(--accent-soft)" }}
-        >
-          <span
-            className="px-3 py-1 text-sm font-medium"
-            style={{
-              background: "var(--bg-raised)",
-              boxShadow: "var(--shadow-float)",
-              borderRadius: "var(--radius-surface)",
-              color: "var(--text)",
-            }}
-          >
-            {t("chat.attachFile")}
-          </span>
-        </div>
-      )}
-
-      {extensionCustomUi && (
-        <ExtensionCustomPanel
-          request={extensionCustomUi}
-          onInput={sendExtensionCustomInput}
-        />
-      )}
-
-      {isEmptyNew && !transcriptReplacement ? (
-        // 바깥 칸은 0까지 줄 수 있어야 한다: 세로 여백을 여기 두면 그만큼은 줄지 않아, 높이가 낮은 가로 폰에서
-        // 입력란과 도구 줄을 밀어냈다. 여백은 안쪽에 두고 my-auto로 가운데 맞춘다(넘치면 이 칸 안에서 스크롤된다).
-        <div className="flex flex-1 flex-col items-center overflow-y-auto px-4">
-          <div className="chat-empty-start my-auto w-full max-w-[var(--reading-measure)] py-8">
-            <div className="chat-start-heading">
-              <OmpWordmark markSize={30} gap={7} labelStyle={{ fontSize: 21 }} />
-              <div className="chat-start-versions">
-                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  web <span style={{ color: "var(--text)" }}>v{process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0"}</span>
-                </span>
-                <span style={{ fontSize: 11, color: "var(--text-muted)" }}>
-                  omp <span style={{ color: "var(--text)" }}>v{process.env.NEXT_PUBLIC_OMP_VERSION ?? "0.0.0"}</span>
-                </span>
-              </div>
-            </div>
-            {messageCwd && !composerStartPlace && (
-              <section className="empty-workspace-context" aria-label={t("chat.emptyProjectLabel")}>
-                <div className="empty-workspace-context-text">
-                  <span className="empty-workspace-context-kicker">{t("chat.emptyProjectLabel")}</span>
-                  <strong>{getFileName(messageCwd) || messageCwd}</strong>
-                  <code title={messageCwd}>{messageCwd}</code>
-                  <p>{t("chat.emptyProjectHint")}</p>
-                </div>
-                {onOpenSessionList && (
-                  <button type="button" className="empty-workspace-context-action" onClick={onOpenSessionList}>
-                    {t("chat.openSessionList")}
-                  </button>
-                )}
-              </section>
-            )}
-            <NoticeShelf notices={notices} align="right" />
-          </div>
-        </div>
-      ) : (
-      <>
-      {transcriptReplacement && (
-        <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
-          {transcriptReplacement}
-        </div>
-      )}
-      <div
-        className="relative min-w-0 flex-1 overflow-hidden"
-        aria-hidden={Boolean(transcriptReplacement)}
-        style={{ display: transcriptReplacement ? "none" : "flex" }}
-      >
-        <div
-          style={{
-            position: "absolute",
-            top: 12,
-            left: 0,
-            right: 0,
-            zIndex: 40,
-            padding: `0 ${CHAT_COLUMN_PADDING}px`,
-            pointerEvents: "none",
-          }}
-        >
-          <div className="chat-column-cap" style={{ maxWidth: "var(--reading-measure)", margin: "0 auto", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8 }}>
-            <ChatSearchBar
-              open={searchOpen}
-              onClose={closeSearch}
-              containerRef={scrollContainerRef}
-              index={searchIndex}
-              renderedStart={startIndex}
-              renderedEnd={endIndex}
-              contentKey={messages}
-              onReveal={revealSearchItem}
-              onProgrammaticScroll={pauseAutoFollow}
-              focusRequest={searchFocusRequest}
-              t={t}
-            />
-            {jumpMissing && (
-              <div className="chat-jump-missing" role="status">{t("chat.jumpMissing")}</div>
-            )}
-            <NoticeShelf notices={notices} floating align="right" />
-          </div>
-        </div>
-        {/* relative: 메시지 안의 absolute 요소(sr-only 등)가 이 스크롤 상자를 기준으로 잘리게 한다. 아니면 바깥 overflow-hidden 상자가 늘어나고 scrollIntoView가 그 상자를 밀어 대화가 화면 밖으로 사라진다. */}
-        <div ref={scrollContainerRef} className="chat-session-scroll relative min-w-0 flex-1 overflow-x-hidden overflow-y-auto pt-4 [scrollbar-width:none]">
-          <div style={{ minWidth: 0, padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
-            <div className="chat-column-cap" style={{ width: "100%", minWidth: 0, maxWidth: "var(--reading-measure)", margin: "0 auto" }}>
-              <ExtensionWidgets widgets={aboveEditorWidgets} />
-
-            <ToolCallRevealContext.Provider value={onRevealToolCall ?? null}>
-            <AnswerStatusContext.Provider value={answerStatus}>
-            <TurnSelectionContext.Provider value={turnSelection}>
-            <InlineUtterancesProvider utterances={inlineUtterances}>
-              <HistoricalTranscript
-                messages={messages}
-                entryIds={entryIds}
-                toolResultsMap={toolResultsMap}
-                modelNames={modelNames}
-                messageCwd={messageCwd}
-                onOpenFile={onOpenFile}
-                sessionBusy={sessionBusy}
-                isNew={isNew}
-                isStreaming={streamState.isStreaming}
-                handleFork={handleFork}
-                forkingEntryId={forkingEntryId}
-                handleNavigate={handleNavigate}
-                handleEditContent={handleEditContent}
-                sessionId={activeSessionId ?? undefined}
-                main={main}
-                turnSummaries={turnSummaries}
-                process={processGroups}
-                startIndex={startIndex}
-                endIndex={endIndex}
-                sentinelRef={sentinelRef}
-                laterSentinelRef={laterSentinelRef}
-                flashItem={flashItem}
-                t={t}
-                onProcessLogChange={publishProcessLog}
-              />
-            </InlineUtterancesProvider>
-            {/* A detached window ends above the live tail; the run keeps streaming and shows on return. */}
-            {!detached && streamState.isStreaming && streamState.streamingMessage && liveAnswerBlocks.length > 0 && (
-              <MessageView
-                message={withAssistantBlocks(streamState.streamingMessage as AssistantMessage, liveAnswerBlocks)}
-                sessionId={activeSessionId ?? undefined}
-                isStreaming
-                modelNames={modelNames}
-                cwd={messageCwd}
-                onOpenFile={onOpenFile}
-              />
-            )}
-            {!detached && liveSummary && <TurnStreamRow summary={liveSummary} turnKey="live" live />}
-            </TurnSelectionContext.Provider>
-            </AnswerStatusContext.Provider>
-            </ToolCallRevealContext.Provider>
-            {showInterrupted && <InterruptedRunNotice onDismiss={dismissInterrupted} t={t} />}
-
-            <div ref={messagesEndRef} />
-            </div>
-          </div>
-        </div>
-        <QuestionRail questions={railQuestions} containerRef={scrollContainerRef} layoutKey={railLayoutKey} onJump={jumpToItem} label={t("chat.questionRail")} />
-        {((sessionBusy && autoFollowPaused) || detached) && (
-          <button
-            type="button"
-            onClick={returnToLatest}
-            aria-label={t("chat.jumpToBottom")}
-            title={t("chat.jumpToBottom")}
-            style={{
-              position: "absolute",
-              bottom: 16,
-              left: "50%",
-              transform: "translateX(-50%)",
-              zIndex: 40,
-              display: "flex",
-              alignItems: "center",
-              gap: 6,
-              padding: "6px 12px",
-              // 휴대폰에서는 손가락 표적 44px(데스크톱은 그대로).
-              minHeight: isMobile ? 44 : undefined,
-              borderRadius: "var(--radius-control)",
-              border: 0,
-              background: "var(--bg-raised)",
-              boxShadow: "var(--shadow-float)",
-              color: "var(--text-muted)",
-              fontSize: 12,
-              cursor: "pointer",
-            }}
-          >
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M12 5v14" />
-              <path d="m19 12-7 7-7-7" />
-            </svg>
-            {t("chat.jumpToBottom")}
-          </button>
-        )}
-      </div>
-
-      </>
-      )}
-      {/* 높이가 모자라면 배너·할 일 칸이 먼저 줄고 그 안에서 스크롤된다. 입력란과 도구 줄(통화 종료 포함)은 줄지 않는다. */}
-      <div ref={composerDockRef} className="relative chat-composer-dock flex min-h-0 flex-col">
-        {extensionDialog && (
-          <div style={{ padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
-            <div className="chat-column-cap" style={{ maxWidth: "var(--reading-measure)", margin: "0 auto" }}>
-              <ExtensionDialog
-                request={extensionDialog}
-                onRespond={respondToExtensionUi}
-                onActivity={(request, data) => void sendExtensionCustomInput(request, data ?? "activity")}
-                delivery={extensionResponse}
-              />
-            </div>
-          </div>
-        )}
-        <div
-          className="min-h-0 overflow-y-auto"
-          style={{
-            padding: `0 ${CHAT_COLUMN_PADDING}px`,
-          }}
-        >
-          <div className="chat-column-cap" style={{ maxWidth: "var(--reading-measure)", margin: "0 auto" }}>
-            {inboxQuestions.length > 0 && (
-              <QuestionInbox key={session?.id} questions={inboxQuestions} onRespond={respondToInbox}
-                mobile={isMobile} keyboardOpen={keyboardCompact} />
-            )}
-            <GoalBar goal={goalStatus} t={t} />
-            <ExtensionWidgets widgets={belowEditorWidgets} />
-            {todoPhases && !keyboardCompact && <TodoStrip phases={todoPhases} flow={stripFlow} busy={sessionBusy} />}
-          </div>
-        </div>
-        {/* 휴대폰 키보드가 열린 동안은 할 일 줄처럼 접어 입력 중인 대화 칸을 넓힌다. 실행 중인 턴은 아래 상태바가 대신한다. */}
-        {turnInspectorFolded && !turnInspectorTarget && shownSummary && shownTurn !== null && shownTurn !== "live" && !keyboardCompact && (
-          <div className="turn-peek-dock" style={{ padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
-            <div className="chat-column-cap">
-              <AnswerStatusContext.Provider value={answerStatus}>
-                <TurnPeek summary={shownSummary} onOpen={() => turnSelection.select(shownTurn)} />
-              </AnswerStatusContext.Provider>
-            </div>
-          </div>
-        )}
-        {runActivity && (
-          <div className="flex-none" style={{ padding: `0 ${CHAT_COLUMN_PADDING}px` }}>
-            <div className="chat-column-cap" style={{ maxWidth: "var(--reading-measure)", margin: "0 auto" }}>
-              <RunStatusBar
-                activity={runActivity}
-                stage={stripLead(stripFlow, sessionBusy && turnRunning, st)}
-                startedAt={turnRunning ? turnProgress.startedAt : isCompacting ? compaction?.startedAt ?? null : pendingBash?.startedAt ?? null}
-                counts={turnRunning ? {
-                  toolCalls: turnProgress.toolCalls + countToolCallBlocks(streamingTools?.content ?? []),
-                  files: turnProgress.files,
-                } : null}
-                onOpen={onRevealToolCall && (() => onRevealToolCall(turnRunning ? latestToolCallId(agentPhase, streamingTools?.content, stripRequest.blocks) : null))}
-              />
-            </div>
-          </div>
-        )}
-        {chatInputElement}
-        <ExtensionStatusBar statuses={extensionStatuses} />
-      </div>
-      {turnInspectorPortal}
-    </div>
+    <Surface name="chat" facts={[
+        transitionBusy,
+        isDragOver,
+        sessionBusy,
+        extensionCustomUi,
+        isEmptyNew,
+        transcriptReplacement,
+        messageCwd,
+        composerStartPlace,
+        onOpenSessionList,
+        jumpMissing,
+        detached,
+        streamState.isStreaming,
+        streamState.streamingMessage,
+        liveAnswerBlocks.length > 0,
+        liveSummary,
+        showInterrupted,
+        autoFollowPaused,
+        extensionDialog,
+        inboxQuestions.length > 0,
+        todoPhases,
+        keyboardCompact,
+        turnInspectorFolded,
+        turnInspectorTarget,
+        shownSummary,
+        shownTurn !== null,
+        shownTurn !== "live",
+        runActivity
+    ]} bindings={{
+      chatWindow: () => dom<"div">({
+        "aria-busy": transitionBusy,
+        "data-empty-start": isEmptyNew && !transcriptReplacement ? "true" : undefined,
+        style: { paddingBottom: "env(safe-area-inset-bottom)" },
+        onDragEnter: handleDragEnter,
+        onDragOver: handleDragOver,
+        onDragLeave: handleDragLeave,
+        onDrop: handleDrop,
+      }),
+      dragTarget: () => dom<"div">({ style: { background: "var(--accent-soft)" } }),
+      dragLabel: () => dom<"span">({
+        style: {
+          background: "var(--bg-raised)",
+          boxShadow: "var(--shadow-float)",
+          borderRadius: "var(--radius-surface)",
+          color: "var(--text)",
+        },
+      }),
+      extensionCustomPanel: () => widget(ExtensionCustomPanel, { request: required(extensionCustomUi), onInput: sendExtensionCustomInput }),
+      ompWordmark: () => widget(OmpWordmark, { markSize: 30, gap: 7, labelStyle: { fontSize: 21 } }),
+      webVersion: () => dom<"span">({ style: { fontSize: 11, color: "var(--text-muted)" } }),
+      webVersionNumber: () => dom<"span">({ style: { color: "var(--text)" } }),
+      webVersionText: () => process.env.NEXT_PUBLIC_APP_VERSION ?? "0.0.0",
+      ompVersionText: () => process.env.NEXT_PUBLIC_OMP_VERSION ?? "0.0.0",
+      emptyWorkspaceContext: () => dom<"section">({ "aria-label": t("chat.emptyProjectLabel") }),
+      getFileName: () => getFileName(required(messageCwd)) || messageCwd,
+      code: () => dom<"code">({ title: messageCwd }),
+      messageCwd: () => messageCwd,
+      emptyWorkspaceContextAction: () => dom<"button">({ onClick: onOpenSessionList }),
+      noticeShelf: () => widget(NoticeShelf, { notices, align: "right" }),
+      transcriptReplacement: () => transcriptReplacement,
+      historyRegion: () => dom<"div">({
+        "aria-hidden": Boolean(transcriptReplacement),
+        style: { display: transcriptReplacement ? "none" : "flex" },
+      }),
+      findRegion: () => dom<"div">({
+        style: {
+          position: "absolute",
+          top: 12,
+          left: 0,
+          right: 0,
+          zIndex: 40,
+          padding: `0 ${CHAT_COLUMN_PADDING}px`,
+          pointerEvents: "none",
+        },
+      }),
+      chatColumnCap: () => dom<"div">({
+        style: { maxWidth: "var(--reading-measure)", margin: "0 auto", display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 8 },
+      }),
+      chatSearchBar: () => widget(ChatSearchBar, {
+        open: searchOpen,
+        onClose: closeSearch,
+        containerRef: scrollContainerRef,
+        index: searchIndex,
+        renderedStart: startIndex,
+        renderedEnd: endIndex,
+        contentKey: messages,
+        onReveal: revealSearchItem,
+        onProgrammaticScroll: pauseAutoFollow,
+        focusRequest: searchFocusRequest,
+        t,
+      }),
+      noticeShelf2: () => widget(NoticeShelf, { notices, floating: true, align: "right" }),
+      chatSessionScroll: () => dom<"div">({ ref: scrollContainerRef }),
+      history: () => dom<"div">({ style: { minWidth: 0, padding: `0 ${CHAT_COLUMN_PADDING}px` } }),
+      chatColumnCap2: () => dom<"div">({
+        style: { width: "100%", minWidth: 0, maxWidth: "var(--reading-measure)", margin: "0 auto" },
+      }),
+      extensionWidgets: () => widget(ExtensionWidgets, { widgets: aboveEditorWidgets }),
+      toolCallRevealContextProvider: () => widget(ToolCallRevealContext.Provider, { value: onRevealToolCall ?? null }),
+      answerStatusContextProvider: () => widget(AnswerStatusContext.Provider, { value: answerStatus }),
+      turnSelectionContextProvider: () => widget(TurnSelectionContext.Provider, { value: turnSelection }),
+      inlineUtterancesProvider: () => widget(InlineUtterancesProvider, { utterances: inlineUtterances }),
+      historicalTranscript: () => widget(HistoricalTranscript, {
+        messages,
+        entryIds,
+        toolResultsMap,
+        modelNames,
+        messageCwd,
+        onOpenFile,
+        sessionBusy,
+        isNew,
+        isStreaming: streamState.isStreaming,
+        handleFork,
+        forkingEntryId,
+        handleNavigate,
+        handleEditContent,
+        sessionId: activeSessionId ?? undefined,
+        main,
+        turnSummaries,
+        process: processGroups,
+        startIndex,
+        endIndex,
+        sentinelRef,
+        laterSentinelRef,
+        flashItem,
+        t,
+        onProcessLogChange: publishProcessLog,
+      }),
+      messageView: () => widget(MessageView, {
+        message: withAssistantBlocks(streamState.streamingMessage as AssistantMessage, liveAnswerBlocks),
+        sessionId: activeSessionId ?? undefined,
+        isStreaming: true,
+        modelNames,
+        cwd: messageCwd,
+        onOpenFile,
+      }),
+      turnStreamRow: () => widget(TurnStreamRow, { summary: required(liveSummary), turnKey: "live", live: true }),
+      interruptedRunNotice: () => widget(InterruptedRunNotice, { onDismiss: dismissInterrupted, t }),
+      messagesEndRef: () => dom<"div">({ ref: messagesEndRef }),
+      questionRail: () => widget(QuestionRail, {
+        questions: railQuestions,
+        containerRef: scrollContainerRef,
+        layoutKey: railLayoutKey,
+        onJump: jumpToItem,
+        label: t("chat.questionRail"),
+      }),
+      returnToLatest: () => dom<"button">({
+        onClick: returnToLatest,
+        "aria-label": t("chat.jumpToBottom"),
+        title: t("chat.jumpToBottom"),
+        style: {
+          position: "absolute",
+          bottom: 16,
+          left: "50%",
+          transform: "translateX(-50%)",
+          zIndex: 40,
+          display: "flex",
+          alignItems: "center",
+          gap: 6,
+          padding: "6px 12px",
+          // 휴대폰에서는 손가락 표적 44px(데스크톱은 그대로).
+          minHeight: isMobile ? 44 : undefined,
+          borderRadius: "var(--radius-control)",
+          border: 0,
+          background: "var(--bg-raised)",
+          boxShadow: "var(--shadow-float)",
+          color: "var(--text-muted)",
+          fontSize: 12,
+          cursor: "pointer",
+        },
+      }),
+      icon: () => (
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M12 5v14" />
+          <path d="m19 12-7 7-7-7" />
+        </svg>
+      ),
+      composerDock: () => dom<"div">({ ref: composerDockRef }),
+      dialogRegion: () => dom<"div">({ style: { padding: `0 ${CHAT_COLUMN_PADDING}px` } }),
+      chatColumnCap3: () => dom<"div">({ style: { maxWidth: "var(--reading-measure)", margin: "0 auto" } }),
+      extensionDialog: () => widget(ExtensionDialog, {
+        request: required(extensionDialog),
+        onRespond: respondToExtensionUi,
+        onActivity: (request, data) => void sendExtensionCustomInput(request, data ?? "activity"),
+        delivery: extensionResponse,
+      }),
+      widgets: () => dom<"div">({
+        style: {
+          padding: `0 ${CHAT_COLUMN_PADDING}px`,
+        },
+      }),
+      questionInbox: () => widget(QuestionInbox, {
+        key: session?.id,
+        questions: inboxQuestions,
+        onRespond: respondToInbox,
+        mobile: isMobile,
+        keyboardOpen: keyboardCompact,
+      }),
+      goalBar: () => widget(GoalBar, { goal: goalStatus, t }),
+      extensionWidgets2: () => widget(ExtensionWidgets, { widgets: belowEditorWidgets }),
+      todoStrip: () => widget(TodoStrip, { phases: todoPhases, flow: stripFlow, busy: sessionBusy }),
+      turnPeekDock: () => dom<"div">({ style: { padding: `0 ${CHAT_COLUMN_PADDING}px` } }),
+      turnPeek: () => widget(TurnPeek, { summary: required(shownSummary), onOpen: () => turnSelection.select(required(shownTurn)) }),
+      runStatus: () => dom<"div">({ style: { padding: `0 ${CHAT_COLUMN_PADDING}px` } }),
+      runStatusBar: () => widget(RunStatusBar, {
+        activity: required(runActivity),
+        stage: stripLead(stripFlow, sessionBusy && turnRunning, st),
+        startedAt: turnRunning ? turnProgress.startedAt : isCompacting ? compaction?.startedAt ?? null : pendingBash?.startedAt ?? null,
+        counts: turnRunning ? {
+          toolCalls: turnProgress.toolCalls + countToolCallBlocks(streamingTools?.content ?? []),
+          files: turnProgress.files,
+        } : null,
+        onOpen: onRevealToolCall && (() => onRevealToolCall(turnRunning ? latestToolCallId(agentPhase, streamingTools?.content, stripRequest.blocks) : null)),
+      }),
+      chatInputElement: () => chatInputElement,
+      extensionStatusBar: () => widget(ExtensionStatusBar, { statuses: extensionStatuses }),
+      turnInspectorPortal: () => turnInspectorPortal,
+    }} translate={t} />
   );
 }

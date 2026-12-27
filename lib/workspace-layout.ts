@@ -1,3 +1,5 @@
+import { navigatorSurface, workbench } from "./native/workbench";
+
 /**
  * 세션 보기 전체. 이 순서가 곧 Ctrl+숫자 별칭 순서이므로 중간에 끼워 넣으면 기존
  * 사용자가 이미 누르던 숫자가 다른 보기를 가리키게 된다. 덱 자체의 탭 순서는
@@ -93,34 +95,18 @@ export function reduceWorkspaceLayout(
   state: Readonly<WorkspaceLayoutState>,
   action: WorkspaceLayoutAction,
 ): WorkspaceLayoutState {
-  // 넓게 보기는 덱이 열려 있을 때만 뜻이 있다. 대화 보기로 돌아가면(정규화로 돌아간 경우 포함) 지운다.
-  const keepExpanded = (activeView: WorkspaceViewId, expanded: boolean): boolean => activeView !== "chat" && expanded;
-  switch (action.type) {
-    case "select-view": {
-      const activeView = normalizeWorkspaceViewId(action.view);
-      return { activeView, transientLayer: null, deckExpanded: keepExpanded(activeView, state.deckExpanded === true) };
-    }
-    case "open-layer": {
-      const activeView = normalizeWorkspaceViewId(state.activeView);
-      return { activeView, transientLayer: action.layer, deckExpanded: keepExpanded(activeView, state.deckExpanded === true) };
-    }
-    case "toggle-layer": {
-      const activeView = normalizeWorkspaceViewId(state.activeView);
-      return {
-        activeView,
-        transientLayer: state.transientLayer === action.layer ? null : action.layer,
-        deckExpanded: keepExpanded(activeView, state.deckExpanded === true),
-      };
-    }
-    case "close-layer": {
-      const activeView = normalizeWorkspaceViewId(state.activeView);
-      return { activeView, transientLayer: null, deckExpanded: keepExpanded(activeView, state.deckExpanded === true) };
-    }
-    case "set-deck-expanded": {
-      const activeView = normalizeWorkspaceViewId(state.activeView);
-      return { activeView, transientLayer: state.transientLayer, deckExpanded: keepExpanded(activeView, action.expanded) };
-    }
-  }
+  const event = { "select-view": 0, "open-layer": 1, "toggle-layer": 2, "close-layer": 3, "set-deck-expanded": 4 };
+  const value = "view" in action ? WORKSPACE_VIEW_IDS.indexOf(action.view)
+    : "layer" in action ? WORKSPACE_TRANSIENT_LAYERS.indexOf(action.layer) + 1
+    : +("expanded" in action && action.expanded);
+  const snapshot = workbench().layout(WORKSPACE_VIEW_IDS.indexOf(state.activeView),
+    state.transientLayer ? WORKSPACE_TRANSIENT_LAYERS.indexOf(state.transientLayer) + 1 : 0,
+    state.deckExpanded === true, event[action.type], value);
+  return {
+    activeView: WORKSPACE_VIEW_IDS[snapshot & 255],
+    transientLayer: WORKSPACE_TRANSIENT_LAYERS[((snapshot >> 8) & 255) - 1] ?? null,
+    deckExpanded: Boolean(snapshot >> 16),
+  };
 }
 
 /**
@@ -135,14 +121,8 @@ export function getDeckPresentation(input: {
   pinDecision: WorkspacePinDecision;
   deckExpanded: boolean;
 }): { replacesTranscript: boolean; expandable: boolean; expanded: boolean; staleExpansion: boolean } {
-  const expandable = input.deckVisible && input.pinDecision.deck === "pinned";
-  const expanded = expandable && input.deckExpanded;
-  return {
-    replacesTranscript: input.deckVisible && (input.pinDecision.deck === "view-stack" || expanded),
-    expandable,
-    expanded,
-    staleExpansion: input.deckExpanded && !expandable,
-  };
+  const deck = workbench().deck(input.deckVisible, input.pinDecision.deck === "pinned", input.deckExpanded);
+  return { replacesTranscript: !!(deck & 1), expandable: !!(deck & 2), expanded: !!(deck & 4), staleExpansion: !!(deck & 8) };
 }
 
 export interface WorkspacePinDecision {
@@ -197,11 +177,6 @@ export function getNavigatorPresentation(input: {
   compactWorkspace: boolean;
   requestedOpen: boolean;
 }): NavigatorPresentation {
-  const presented = input.requestedOpen && input.clientPainted;
-
-  return {
-    laidOut: input.requestedOpen && (!input.compactWorkspace || input.clientPainted),
-    presented,
-    drawer: presented && input.compactWorkspace,
-  };
+  const mode = navigatorSurface(input.clientPainted, input.compactWorkspace, input.requestedOpen);
+  return { laidOut: mode > 0, presented: mode > 1, drawer: mode === 3 };
 }

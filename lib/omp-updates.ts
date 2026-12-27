@@ -1,4 +1,5 @@
 import type { CueloReleaseInfo, CueloUpdateResponse } from "@/lib/api-types";
+import { processGlobal } from "./process-globals";
 
 export const CUELO_RELEASES_URL = "https://github.com/gim47656-ship-it/CUELO/releases";
 export const CUELO_GITHUB_RELEASE_API_URL = "https://api.github.com/repos/gim47656-ship-it/CUELO/releases/latest";
@@ -27,8 +28,10 @@ interface GitHubReleasePayload {
 interface UpdateStatusOptions {
   currentAppVersion?: string;
   fetcher?: Fetcher;
-  /** Skip the shared Next.js data cache. A stale hit there answers with the old release and refreshes only in the background. */
+  /** A scheduled check must consult the upstream release, not a cached result. */
   fresh?: boolean;
+  /** Display only: an installation must not select an expired target on error. */
+  allowStale?: boolean;
 }
 
 function parseVersion(value: unknown): ParsedVersion | null {
@@ -115,7 +118,7 @@ function releaseFromPayload(payload: GitHubReleasePayload): CueloReleaseInfo {
 }
 
 /** Latest CUELO release, or null when the repository has not published one (HTTP 404). */
-async function fetchLatestRelease(fetcher: Fetcher, fresh: boolean): Promise<GitHubReleasePayload | null> {
+async function fetchLatestRelease(fetcher: Fetcher): Promise<CueloReleaseInfo | null> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -125,29 +128,78 @@ async function fetchLatestRelease(fetcher: Fetcher, fresh: boolean): Promise<Git
         "User-Agent": "cuelo-update-check",
       },
       signal: controller.signal,
-      // Next.js caches this server-side request so every browser tab does not
-      // consume a GitHub API request. The injected fetcher in tests ignores it.
-      ...(fresh ? { cache: "no-store" as const } : { next: { revalidate: RELEASE_CACHE_SECONDS } }),
-    } as RequestInit & { next?: { revalidate: number } });
+      cache: "no-store",
+    });
     if (response.status === 404) return null;
     if (!response.ok) throw new Error(`Update source returned HTTP ${response.status}`);
-    return await response.json() as GitHubReleasePayload;
+    return releaseFromPayload(await response.json());
   } finally {
     clearTimeout(timeout);
   }
 }
 
-export async function getCueloUpdateStatus(options: UpdateStatusOptions = {}): Promise<CueloUpdateResponse> {
+interface ReleaseSnapshot {
+  release: CueloReleaseInfo | null;
+  checkedAt: number;
+}
+
+interface Source {
+  last?: ReleaseSnapshot;
+  pending?: Promise<ReleaseSnapshot>;
+  retryAt?: number;
+}
+
+declare global {
+  var __cueloReleaseRequests: WeakMap<Fetcher, Source> | undefined;
+}
+
+// Both the client handshake and web tabs use this source. Bun does not
+// implement Next's fetch revalidation; share only verified release metadata,
+// never the version comparison, request headers, or a consumed Response.
+async function lookup(options: UpdateStatusOptions): Promise<ReleaseSnapshot> {
   const fetcher = options.fetcher ?? fetch;
+  const sources = processGlobal("__cueloReleaseRequests", () => new WeakMap());
+  const source: Source = sources.get(fetcher) ?? {};
+  sources.set(fetcher, source);
+  const now = Date.now();
+  if (!options.fresh && source.last && (
+    now < source.last.checkedAt + RELEASE_CACHE_SECONDS * 1000 ||
+    (options.allowStale && now < (source.retryAt ?? 0))
+  )) return source.last;
+
+  // A forced check can overtake a regular lookup. The older response must
+  // never undo the newer decision, even if it arrives last.
+  const request = !options.fresh && source.pending || fetchLatestRelease(fetcher)
+    .then(release => ({ release, checkedAt: Date.now() }));
+  source.pending = request;
+  try {
+    const snapshot = await request;
+    if (source.pending === request) {
+      source.last = snapshot;
+      source.retryAt = undefined;
+    }
+    return snapshot;
+  } catch (error) {
+    if (!options.fresh && options.allowStale && source.last) {
+      if (source.pending === request) source.retryAt = Date.now() + 60_000;
+      return source.last;
+    }
+    throw error;
+  } finally {
+    if (source.pending === request) source.pending = undefined;
+  }
+}
+
+export async function getCueloUpdateStatus(options: UpdateStatusOptions = {}): Promise<CueloUpdateResponse> {
   const currentAppVersion = canonicalVersion(options.currentAppVersion ?? process.env.NEXT_PUBLIC_APP_VERSION) ?? "unknown";
 
-  const payload = await fetchLatestRelease(fetcher, options.fresh === true);
-  const latestRelease = payload ? releaseFromPayload(payload) : null;
+  const { release, checkedAt } = await lookup(options);
+  const latestRelease = release && { ...release };
 
   return {
     currentAppVersion,
     latestRelease,
     updateAvailable: isNewerVersion(latestRelease?.version ?? null, currentAppVersion),
-    checkedAt: new Date().toISOString(),
+    checkedAt: new Date(checkedAt).toISOString(),
   };
 }

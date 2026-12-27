@@ -149,3 +149,22 @@ test("deleting a session that is still opening cancels the opening", async () =>
   expect(globalThis.__ompSessions?.has(id)).toBe(false);
   expect(existsSync(file)).toBe(false);
 });
+
+// The core discards the file of a session that only ever held a draft while it closes.
+test("deleting a session whose close already removed its file succeeds", async () => {
+  const { id, file, session } = await openFinishedSession();
+  const finishClose = await holdIdleClose(session);
+  const manager = session.inner.sessionManager;
+  const close = manager.close.bind(manager);
+  Object.assign(manager, {
+    close: async () => {
+      Object.assign(manager, { close });
+      await close();
+      rmSync(file, { force: true });
+    },
+  });
+
+  expect((await deleteSession(id)).status).toBe(200);
+  await finishClose();
+  expect(existsSync(file)).toBe(false);
+});

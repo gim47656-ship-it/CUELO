@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { SessionInfo } from "@/lib/types";
 import { rememberWorktreeNotice, type SessionWorktreeNotice } from "@/lib/session-worktree/client";
 import { useI18n } from "@/hooks/useI18n";
@@ -59,10 +59,12 @@ export function useNewSession({
   selectedCwd,
   setSelectedCwd,
   onNewSession,
+  scratchScope,
 }: {
   selectedCwd: string | null;
   setSelectedCwd: Dispatch<SetStateAction<string | null>>;
   onNewSession?: (sessionId: string, cwd: string) => void;
+  scratchScope?: string | null;
 }) {
   const { t } = useI18n();
   const handleNewSession = useCallback((project = selectedCwd) => {
@@ -78,17 +80,24 @@ export function useNewSession({
 
   const [scratchSessionBusy, setScratchSessionBusy] = useState(false);
   const [scratchSessionError, setScratchSessionError] = useState<string | null>(null);
+  const scratch = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => scratch.current?.abort(), [selectedCwd, scratchScope]);
   const handleNewScratchSession = useCallback(async () => {
+    if (scratch.current) return;
+    const request = new AbortController();
+    scratch.current = request;
     setScratchSessionBusy(true);
     setScratchSessionError(null);
     try {
-      const res = await fetch("/api/default-cwd", { method: "POST" });
+      const res = await fetch("/api/default-cwd", { method: "POST", signal: request.signal });
       const data = await res.json().catch(() => ({})) as { cwd?: string; error?: string };
+      if (request.signal.aborted) return;
       if (!res.ok || !data.cwd) throw new Error(data.error ?? `HTTP ${res.status}`);
       handleNewSession(data.cwd);
     } catch (err) {
-      setScratchSessionError(t("sidebar.newScratchSessionFailed", { error: err instanceof Error ? err.message : String(err) }));
+      if (!request.signal.aborted) setScratchSessionError(t("sidebar.newScratchSessionFailed", { error: err instanceof Error ? err.message : String(err) }));
     } finally {
+      scratch.current = null;
       setScratchSessionBusy(false);
     }
   }, [handleNewSession, t]);

@@ -7,6 +7,7 @@ import { Tokenizer, type AgentMessage as OmpAgentMessage } from "@oh-my-pi/pi-ag
 import { calculatePromptTokens, hasContextTokenUsage } from "@oh-my-pi/pi-agent-core/compaction";
 import { closeSync, openSync, readSync } from "fs";
 import { access, open, realpath, stat, type FileHandle } from "fs/promises";
+import { Catalog, branch, forgetPath, locateSession, mergeRows, ownsPath, rememberPath, scanDirectory, sessionAtPath, visibleFrom } from "../native/server/engine";
 import { processGlobal } from "./process-globals";
 import { dirname, join, normalize as normalizePath, resolve, sep } from "path";
 import type { AgentMessage, CompactedWork, SessionEntry, SessionHeader, SessionInfo, SessionContext, TrackerTodoRecords } from "./types";
@@ -26,7 +27,7 @@ import { peekSessionProject, rememberPlainSessionProject, resolveProject, type S
 import { getDocumentPromptUserMessage } from "./document-attachments";
 import { LIVE_TRANSCRIPT_MESSAGE_TYPE, parseLiveTranscriptContent, parseLiveTranscriptSpeaker } from "./live-types";
 import { latestThinkingCeiling } from "./thinking-ceiling";
-import { buildTranscriptRenderPlan, partitionTranscriptPlan } from "./transcript-plan";
+import { renderTranscript, partitionTranscriptPlan } from "./transcript-plan";
 
 export { getAgentDir };
 
@@ -129,11 +130,8 @@ export function mergeSessionLists(
   persistedSessions: SessionInfo[],
   supplementalSessions: SessionInfo[],
 ): SessionInfo[] {
-  const byId = new Map(supplementalSessions.map((session) => [session.id, session]));
-  // A disk scan is authoritative once the JSONL exists. In particular, this
-  // replaces a transient registry snapshot without briefly rendering two rows.
-  for (const session of persistedSessions) byId.set(session.id, session);
-  return [...byId.values()].sort((a, b) => b.modified.localeCompare(a.modified));
+  // Preserve the SDK's locale-sensitive timestamp order, including ties.
+  return mergeRows(persistedSessions, supplementalSessions).sort((a, b) => b.modified.localeCompare(a.modified));
 }
 
 const ACTIVITY_TAIL_CHUNK_BYTES = 64 * 1024;
@@ -153,7 +151,7 @@ export async function readSessionActivity(filePath: string): Promise<SessionActi
   const finish = () => {
     messages.reverse();
     timestamps.reverse();
-    const { main } = partitionTranscriptPlan(messages, buildTranscriptRenderPlan(messages));
+    const { main } = renderTranscript(messages);
     const imageResultTimes = new Map<string, number>();
     messages.forEach((message, index) => {
       if (message.role === "toolResult") imageResultTimes.set(message.toolCallId, Date.parse(timestamps[index]));
@@ -341,152 +339,68 @@ async function sessionActivityTimes(session: OmpSessionInfo): Promise<Pick<Sessi
   };
 }
 
-async function loadAllSessions(): Promise<SessionInfo[]> {
-  // Property access (not a bound import) so tests can stub SessionManager.listAll.
-  const ompSessions: OmpSessionInfo[] = await SessionManager.listAll();
-  const pathToId = new Map<string, string>();
-  for (const s of ompSessions) pathToId.set(sessionPathKey(s.path), s.id);
-  // Only scans fill these two caches, so a key the current scan did not list belongs to a deleted or moved file.
-  for (const cache of [globalThis.__ompSessionActivityCache, globalThis.__ompSessionFirstMessageCache]) {
-    if (cache) for (const key of cache.keys()) if (!pathToId.has(key)) cache.delete(key);
-  }
+const directory = {
+  get files() { return processGlobal("__ompSessionPathCache", () => new Map()); },
+  get ids() { return processGlobal("__ompPathToSessionIdCache", () => new Map()); },
+  normalize: normalizePath,
+  key: sessionPathKey,
+  exists: (path: string) => access(path).then(() => true, () => false),
+  discover: () => SessionManager.listAll(),
+  scan: () => listAllSessions(),
+  projects: attachSessionProjectInfo,
+  prune(paths: ReadonlyMap<string, string>) {
+    // Deleted or moved SDK files must not leave stale metadata in memory.
+    for (const cache of [globalThis.__ompSessionActivityCache, globalThis.__ompSessionFirstMessageCache]) {
+      if (cache) for (const key of cache.keys()) if (!paths.has(key)) cache.delete(key);
+    }
+  },
+  async metadata(s: OmpSessionInfo, parentSessionId?: string): Promise<SessionInfo> {
+    const firstMessage = sessionFirstMessage(s);
+    return {
+      path: s.path, id: s.id, cwd: s.cwd, name: s.title,
+      created: s.created instanceof Date ? s.created.toISOString() : String(s.created),
+      ...await sessionActivityTimes(s),
+      messageCount: firstMessage ? Math.max(s.messageCount, 1) : s.messageCount,
+      firstMessage: getDocumentPromptUserMessage(firstMessage ?? "") || NO_MESSAGES,
+      parentSessionId, transient: false,
+    };
+  },
+};
+export type DirectoryIO = typeof directory;
 
-  const sessions: SessionInfo[] = [];
-  for (let start = 0; start < ompSessions.length; start += 8) {
-    const batch = await Promise.all(ompSessions.slice(start, start + 8).map(async (s) => {
-      cacheSessionPath(s.id, s.path);
-      const firstMessage = sessionFirstMessage(s);
-      return {
-        path: s.path,
-        id: s.id,
-        cwd: s.cwd,
-        name: s.title,
-        created: s.created instanceof Date ? s.created.toISOString() : String(s.created),
-        ...await sessionActivityTimes(s),
-        // A user message found past the SDK window proves the session is not empty.
-        messageCount: firstMessage ? Math.max(s.messageCount, 1) : s.messageCount,
-        firstMessage: getDocumentPromptUserMessage(firstMessage ?? "") || NO_MESSAGES,
-        parentSessionId: s.parentSessionPath ? pathToId.get(sessionPathKey(s.parentSessionPath)) : undefined,
-        transient: false,
-      };
-    }));
-    sessions.push(...batch);
-  }
-  return attachSessionProjectInfo(sessions);
+function loadAllSessions(): Promise<SessionInfo[]> {
+  return scanDirectory(directory);
 }
 
-export async function listAllSessions(options: { force?: boolean } = {}): Promise<SessionInfo[]> {
-  if (options.force) invalidateSessionListCache();
-  const generation = globalThis.__ompSessionListGeneration ?? 0;
-
-  // Return cached result if still fresh (avoids re-scanning session files
-  // and re-spawning git processes on every page load).
-  if (globalThis.__ompSessionListCache && Date.now() - globalThis.__ompSessionListCache.ts < SESSION_LIST_CACHE_TTL_MS) {
-    return globalThis.__ompSessionListCache.data;
-  }
-
-  // Coalescing dedup: concurrent callers share the same in-flight promise
-  // only while it belongs to the current cache generation.
-  if (globalThis.__ompSessionListPromise && globalThis.__ompSessionListPromiseGeneration === generation) {
-    return globalThis.__ompSessionListPromise;
-  }
-
-  const loadPromise = loadAllSessions().then((data) => {
-    // If a mutation invalidated this scan, make this caller join (or start) a
-    // scan for the current generation. Returning the stale result here made a
-    // refresh race indistinguishable from a successful refresh.
-    if ((globalThis.__ompSessionListGeneration ?? 0) !== generation) {
-      return listAllSessions();
-    }
-    globalThis.__ompSessionListCache = { data, ts: Date.now() };
-    return data;
-  });
-  const trackedPromise = loadPromise.finally(() => {
-    if (globalThis.__ompSessionListPromise === trackedPromise) {
-      globalThis.__ompSessionListPromise = undefined;
-      globalThis.__ompSessionListPromiseGeneration = undefined;
-    }
-  });
-
-  globalThis.__ompSessionListPromise = trackedPromise;
-  globalThis.__ompSessionListPromiseGeneration = generation;
-  return trackedPromise;
+export function listAllSessions(options: { force?: boolean } = {}): Promise<SessionInfo[]> {
+  return processGlobal("__cueloSessionCatalog", () => new Catalog()).list(loadAllSessions, !!options.force);
 }
 
 // ============================================================================
 // Session path caches, stored in globalThis for hot-reload safety.
 // ============================================================================
-const SESSION_LIST_CACHE_TTL_MS = 30_000;
-
 export function invalidateSessionListCache(): void {
-  globalThis.__ompSessionListGeneration = (globalThis.__ompSessionListGeneration ?? 0) + 1;
-  globalThis.__ompSessionListCache = undefined;
+  globalThis.__cueloSessionCatalog?.invalidate();
 }
 
-function getPathCache(): Map<string, string> {
-  return processGlobal("__ompSessionPathCache", () => new Map());
+export function resolveSessionPath(sessionId: string): Promise<string | null> {
+  return locateSession(directory, sessionId);
 }
 
-function getPathToIdCache(): Map<string, string> {
-  return processGlobal("__ompPathToSessionIdCache", () => new Map());
+export function isCurrentSessionPath(sessionId: string, filePath: string): boolean {
+  return ownsPath(directory, sessionId, filePath);
 }
 
-export async function resolveSessionPath(sessionId: string): Promise<string | null> {
-  const cached = getPathCache().get(sessionId);
-  // A cached path can outlive its file: a transient session that was never
-  // persisted, or one deleted behind our back. Trust the cache only while the
-  // file is still there, and fall through to a rescan otherwise.
-  if (cached && await access(cached).then(() => true, () => false)) return cached;
-  // Another request may have re-registered this id while the probe was pending; only drop the entry we tested.
-  if (cached && getPathCache().get(sessionId) === cached) invalidateSessionPathCache(sessionId);
-
-  // Cache miss: scan all sessions to populate cache, then retry
-  await listAllSessions();
-  return getPathCache().get(sessionId) ?? null;
-}
-
-export async function resolveSessionIdByPath(filePath: string): Promise<string | undefined> {
-  const pathKey = sessionPathKey(filePath);
-  const cached = getPathToIdCache().get(pathKey);
-  if (cached) return cached;
-
-  await listAllSessions();
-  return getPathToIdCache().get(pathKey);
+export function resolveSessionIdByPath(filePath: string): Promise<string | undefined> {
+  return sessionAtPath(directory, filePath);
 }
 
 export function cacheSessionPath(sessionId: string, filePath: string): void {
-  const normalizedPath = normalizePath(filePath);
-  const pathKey = sessionPathKey(normalizedPath);
-  const pathCache = getPathCache();
-  const reverseCache = getPathToIdCache();
-  const previousPath = pathCache.get(sessionId);
-  const previousPathKey = previousPath ? sessionPathKey(previousPath) : undefined;
-  const previousSessionId = reverseCache.get(pathKey);
-  const previousOwnerPath = previousSessionId ? pathCache.get(previousSessionId) : undefined;
-  if (previousPathKey && previousPathKey !== pathKey && reverseCache.get(previousPathKey) === sessionId) {
-    reverseCache.delete(previousPathKey);
-  }
-  if (
-    previousSessionId &&
-    previousSessionId !== sessionId &&
-    previousOwnerPath &&
-    sessionPathKey(previousOwnerPath) === pathKey
-  ) {
-    pathCache.delete(previousSessionId);
-  }
-  pathCache.set(sessionId, normalizedPath);
-  reverseCache.set(pathKey, sessionId);
+  rememberPath(directory, sessionId, filePath);
 }
 
 export function invalidateSessionPathCache(sessionId: string): void {
-  const pathCache = getPathCache();
-  const reverseCache = getPathToIdCache();
-  const filePath = pathCache.get(sessionId);
-  pathCache.delete(sessionId);
-  const pathKey = filePath ? sessionPathKey(filePath) : undefined;
-  if (pathKey && reverseCache.get(pathKey) === sessionId) {
-    reverseCache.delete(pathKey);
-  }
+  forgetPath(directory, sessionId);
 }
 
 /** Current SDK files start with a padded `title` slot; the `session` header is the first other line. */
@@ -560,26 +474,51 @@ export function collectBranchPath<T extends BranchLink>(
   byId: ReadonlyMap<string, T>,
   leafId?: string | null,
 ): T[] {
-  if (leafId === null) return [];
-
-  const leaf = (leafId ? byId.get(leafId) : undefined) ?? entries[entries.length - 1];
-  if (!leaf) return [];
-
-  const path: T[] = [];
-  const seen = new Set<string>();
-  let current: T | undefined = leaf;
-  while (current && !seen.has(current.id)) {
-    seen.add(current.id);
-    path.push(current);
-    current = current.parentId ? byId.get(current.parentId) : undefined;
+  const count = entries.length;
+  if (leafId === null || !count) return [];
+  // Translate opaque SDK identities once. A linear history needs no ordinal
+  // map. Forks and duplicate IDs use the caller's exact last-key-wins index.
+  let positions: Map<T, number> | undefined;
+  let lookups = 0;
+  function ordinal(id: string) {
+    const target = byId.get(id);
+    if (!target) return count;
+    if (++lookups <= 3) {
+      const position = entries.lastIndexOf(target);
+      return position < 0 ? count : position;
+    }
+    if (!positions) {
+      positions = new Map();
+      for (let i = 0; i < count; i++) positions.set(entries[i], i);
+    }
+    return positions.get(target) ?? count;
   }
-  return path.reverse();
+  const parents = new Uint32Array(count);
+  const unique = byId.size === count;
+  for (let i = 0; i < count; i++) {
+    const parent = entries[i].parentId;
+    parents[i] = !parent ? count : unique && i > 0 && entries[i - 1].id === parent ? i - 1 : ordinal(parent);
+  }
+  const last = count - 1;
+  const leaf = leafId && leafId !== entries[last].id ? ordinal(leafId) : last;
+  const spans = branch(parents, leaf === count ? last : leaf);
+  if (spans.length === 2) return entries.slice(spans[1], spans[0]);
+  const path: T[] = [];
+  for (let end = spans.length - 2; end >= 0; end -= 2) {
+    for (let i = spans[end + 1]; i < spans[end]; i++) path.push(entries[i]);
+  }
+  return path;
 }
 
 /** What the compaction split reads; compaction entries carry `firstKeptEntryId`. */
 export interface DisplayLink extends BranchLink {
   type: string;
   firstKeptEntryId?: string;
+}
+
+function firstOrdinal(path: DisplayLink[], id: string) {
+  for (let i = 0; i < path.length; i++) if (path[i].id === id) return i;
+  return path.length;
 }
 
 /**
@@ -597,27 +536,10 @@ export interface DisplayLink extends BranchLink {
 export function collectDisplayEntries<T extends DisplayLink>(
   path: T[],
 ): { displayed: T[]; hidden: T[] } {
-  // Only the latest compaction on the path is active; earlier ones were
-  // themselves superseded.
-  let compactionIdx = -1;
-  for (let i = path.length - 1; i >= 0; i--) {
-    if (path[i].type === "compaction") {
-      compactionIdx = i;
-      break;
-    }
-  }
-  if (compactionIdx === -1) return { displayed: path, hidden: [] };
-
-  const compaction = path[compactionIdx];
-  const kept: T[] = [];
-  const hidden: T[] = [];
-  let foundFirstKept = false;
-  for (let i = 0; i < compactionIdx; i++) {
-    if (path[i].id === compaction.firstKeptEntryId) foundFirstKept = true;
-    (foundFirstKept ? kept : hidden).push(path[i]);
-  }
-
-  return { displayed: [...kept, compaction, ...path.slice(compactionIdx + 1)], hidden };
+  const markers = new Uint8Array(path.length);
+  for (let i = 0; i < path.length; i++) markers[i] = +(path[i].type === "compaction");
+  const start = visibleFrom(path, markers, firstOrdinal);
+  return start === 0 ? { displayed: path, hidden: [] } : { displayed: path.slice(start), hidden: path.slice(0, start) };
 }
 
 /**

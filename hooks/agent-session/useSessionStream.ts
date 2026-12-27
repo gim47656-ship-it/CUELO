@@ -24,12 +24,12 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
     compactionReasonRef, setAgentPhase, setInboxQuestions, extensionDialogIdRef, deferredExtensionDialogRef,
     statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setQueuedMessages, setSubagents, dispatchDelivery,
     sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, messagesRef, entryIdsRef, localCommandOutputsRef,
-    agentRunningRef, liveToolKeysRef, sdkAgentActiveRef, rpcPromptPendingRef, notifiedPromptRunIdRef,
+    run, liveToolKeysRef,
     completionOutcomeRef, completionAssistantRef, handleAgentEventRef, setGoalStatus, liveThinkingSessionRef,
-    thinkingEventSeqRef, promptRunIdRef, optimisticUserMessageKeyRef, todoSeqRef, applyTodoChange,
+    thinkingEventSeqRef, optimisticUserMessageKeyRef, todoSeqRef, applyTodoChange,
     applyTodoSnapshot, updateMessages, updateEntryIds, loadSession, clearExtensionDialog, addNotice,
     handleExtensionUiRequest, cancelEventStreamGrace, settleUiStage, resetCompletion, notifyAgentEnd,
-    notifyPromptStage, scheduleEventStreamClose, refreshContextUsage,
+    scheduleEventStreamClose, refreshContextUsage,
   } = ctx;
 
   const handleAgentEvent = useCallback((event: AgentEvent) => {
@@ -38,20 +38,17 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         // Answers may have been missed while the stream was down. One received before that is no longer known to be the last.
         if (event.streaming || completionOutcomeRef.current === "completed") completionOutcomeRef.current = "unknown";
         if (event.sessionId === sessionIdRef.current && sessionIdRef.current && Array.isArray(event.pendingToolCalls)) {
-          if (event.streaming && !agentRunningRef.current) {
-            cancelEventStreamGrace();
-            resetCompletion();
-            agentRunningRef.current = true;
-            setAgentRunning(true);
-          }
-          // Replace the pre-connect reading: starts and ends can both fall in
-          // the gap. The following frames restore the active names and lines.
-          releaseToolProgress(liveToolKeysRef.current);
-          registerRestoredToolProgress(liveToolKeysRef.current, sessionIdRef.current, event.pendingToolCalls);
-          if (event.streaming) {
-            sdkAgentActiveRef.current = true;
-            dispatch({ type: "start" });
-            setAgentPhase({ kind: "waiting_model" });
+          for (const effect of run.step("connected", Boolean(event.streaming))) {
+            switch (effect) {
+              case "cancelGrace": cancelEventStreamGrace(); break;
+              case "resetAnswer": resetCompletion(); break;
+              case "showRunning": setAgentRunning(true); break;
+              case "restoreTools":
+                releaseToolProgress(liveToolKeysRef.current);
+                registerRestoredToolProgress(liveToolKeysRef.current, sessionIdRef.current, event.pendingToolCalls);
+                break;
+              case "start": dispatch({ type: "start" }); setAgentPhase({ kind: "waiting_model" }); break;
+            }
           }
         }
         const pending = event.pendingExtensionUiIds;
@@ -87,86 +84,58 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         setCompactedWork(merged.compactedWork);
         break;
       }
-      case "agent_start": {
-        const startingNewRun = !agentRunningRef.current;
-        cancelEventStreamGrace();
-        if (startingNewRun) resetCompletion();
-        sdkAgentActiveRef.current = true;
-        agentRunningRef.current = true;
-        setAgentRunning(true);
-        setAgentPhase({ kind: "waiting_model" });
-        dispatch({ type: "start" });
-        break;
-      }
+      case "agent_start":
       case "agent_end":
-        // One logical prompt can emit multiple agent_end events before retrying,
-        // compacting, or continuing messages queued by extension handlers.
-        // Keep the stream open until prompt_done/agent_settled and the idle grace.
-        if (!agentRunningRef.current) break;
-        setAgentPhase(null);
-        releaseToolProgress(liveToolKeysRef.current);
-        setRetryInfo(null);
-        dispatch({ type: "end" });
-        if (sessionIdRef.current) {
-          const sid = sessionIdRef.current;
-          const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid);
-          loadSession(sid);
-          const stateToken = todoSeqRef.current;
-          const statusSeq = statusEventSeqRef.current;
-          fetch(`/api/agent/${encodeURIComponent(sid)}`)
-            .then((r) => r.json())
-            .then((d: { state?: AgentStateResponse }) => {
-              if (!load.isCurrent()) return;
-              if (d.state?.contextUsage !== undefined) setContextUsage(d.state.contextUsage ?? null);
-              if (d.state?.systemPrompt !== undefined) setSystemPrompt(d.state.systemPrompt ?? null);
-              if (statusSeq === statusEventSeqRef.current && d.state?.extensionStatuses !== undefined) setExtensionStatuses(d.state.extensionStatuses ?? []);
-              if (d.state?.extensionWidgets !== undefined) setExtensionWidgets(d.state.extensionWidgets ?? []);
-              if (d.state?.subagents !== undefined) setSubagents((current) => mergeSubagentSnapshots(current, d.state?.subagents ?? []));
-              if (sessionIdRef.current) applyTodoSnapshot(sessionIdRef.current, d.state?.todoPhases, stateToken);
-              if (d.state?.goal !== undefined) setGoalStatus(d.state.goal ?? null);
-              // Aborted turns can leave messages queued in pi (delivered with the
-              // next turn); dead wrapper (no state) means the queue is gone.
-              setQueuedMessages(normalizeQueuedMessages(d.state?.queuedMessages));
-            })
-            .catch(() => {});
-        }
-        break;
-      case "goal_status":
-        setGoalStatus((event.status as GoalStatusInfo | null | undefined) ?? null);
-        break;
-      case "agent_settled": {
-        const agentWasActive = sdkAgentActiveRef.current;
-        sdkAgentActiveRef.current = false;
-        if (!agentWasActive || rpcPromptPendingRef.current) break;
-
+      case "agent_settled":
+      case "prompt_done": {
         const sid = sessionIdRef.current;
-        const wasRunning = settleUiStage();
-        setIsCompacting(false);
-        const reload = sid ? loadSession(sid) : undefined;
-        if (sid) scheduleEventStreamClose(sid);
-        if (wasRunning) notifyAgentEnd(reload);
-        break;
-      }
-      case "prompt_done":
-        {
-          const runId = promptRunIdRef.current;
-          const promptWasPending = rpcPromptPendingRef.current;
-          rpcPromptPendingRef.current = false;
-          optimisticUserMessageKeyRef.current = null;
-          const firstNotification = notifiedPromptRunIdRef.current !== runId;
-          if (!promptWasPending && !firstNotification) break;
-
-          const sid = sessionIdRef.current;
-          const reload = sid ? loadSession(sid) : undefined;
-          notifyPromptStage(runId, reload);
-          // An extension-injected agent may already have started before the
-          // command's prompt_done. Keep that active stage visible and let its
-          // agent_settled event perform the next completion transition.
-          if (!sdkAgentActiveRef.current) {
-            settleUiStage();
-            if (sid) scheduleEventStreamClose(sid);
+        let reload: Promise<unknown> | undefined;
+        const effects = run.step(event.type, event.type === "agent_end" && event.isTerminal === true);
+        if (effects.includes("endSegment")) {
+          setAgentPhase(null);
+          releaseToolProgress(liveToolKeysRef.current);
+          setRetryInfo(null);
+          dispatch({ type: "end" });
+          if (sid) {
+            const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid);
+            reload = loadSession(sid);
+            const stateToken = todoSeqRef.current;
+            const statusSeq = statusEventSeqRef.current;
+            fetch(`/api/agent/${encodeURIComponent(sid)}`)
+              .then((r) => r.json())
+              .then((d: { state?: AgentStateResponse }) => {
+                if (!load.isCurrent()) return;
+                if (d.state?.contextUsage !== undefined) setContextUsage(d.state.contextUsage ?? null);
+                if (d.state?.systemPrompt !== undefined) setSystemPrompt(d.state.systemPrompt ?? null);
+                if (statusSeq === statusEventSeqRef.current && d.state?.extensionStatuses !== undefined) setExtensionStatuses(d.state.extensionStatuses ?? []);
+                if (d.state?.extensionWidgets !== undefined) setExtensionWidgets(d.state.extensionWidgets ?? []);
+                if (d.state?.subagents !== undefined) setSubagents((current) => mergeSubagentSnapshots(current, d.state?.subagents ?? []));
+                applyTodoSnapshot(sid, d.state?.todoPhases, stateToken);
+                if (d.state?.goal !== undefined) setGoalStatus(d.state.goal ?? null);
+                // An aborted turn may leave messages queued for the next turn.
+                setQueuedMessages(normalizeQueuedMessages(d.state?.queuedMessages));
+              })
+              .catch(() => {});
           }
         }
+        for (const effect of effects) {
+          switch (effect) {
+            case "cancelGrace": cancelEventStreamGrace(); break;
+            case "resetAnswer": resetCompletion(); break;
+            case "showRunning": setAgentRunning(true); break;
+            case "start": setAgentPhase({ kind: "waiting_model" }); dispatch({ type: "start" }); break;
+            case "clearEcho": optimisticUserMessageKeyRef.current = null; break;
+            case "settle": settleUiStage(); break;
+            case "clearCompaction": setIsCompacting(false); break;
+            case "reload": if (sid) reload = loadSession(sid); break;
+            case "notify": notifyAgentEnd(reload); break;
+            case "scheduleClose": if (sid) scheduleEventStreamClose(sid); break;
+          }
+        }
+        break;
+      }
+      case "goal_status":
+        setGoalStatus((event.status as GoalStatusInfo | null | undefined) ?? null);
         break;
       case "prompt_error":
         // An input rejected while its run goes on is reported, but the run's own ending still decides the outcome.
@@ -183,30 +152,15 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         break;
       case "message_start":
       case "message_update": {
-        // Ignore streaming events arriving after this run already finished
-        // (e.g. SSE data buffered while the tab was frozen, flushed after
-        // reconcile) — they would resurrect a ghost streaming bubble.
-        if (!agentRunningRef.current) break;
         const msg = event.message as Partial<AgentMessage> | undefined;
-        // The live bubble projection only consumes assistant block arrays;
-        // custom/user/toolResult messages carry legitimate string-or-array
-        // shapes that throw in splitAssistantBlockRuns.
-        if (msg?.role !== "assistant") {
-          break;
-        }
-        // A new answer is on its way (a retry, or the next step), so the one before it does not end the run.
+        if (!run.step("update", msg?.role === "assistant").length) break;
         completionOutcomeRef.current = "unknown";
-        if (msg) {
-          dispatch({ type: "update", message: normalizeToolCalls(msg as AgentMessage) });
-        }
+        dispatch({ type: "update", message: normalizeToolCalls(msg as AgentMessage) });
         setAgentPhase(null);
         break;
       }
       case "message_end": {
-        // Same late-event guard: after reconcile finished this run,
-        // loadSession already loaded this message from the session file —
-        // appending it again would duplicate it.
-        if (!agentRunningRef.current) break;
+        if (!run.step("message_end").length) break;
         const completed = event.message as AgentMessage | undefined;
         if (completed?.role === "assistant") {
           completionAssistantRef.current = {
@@ -445,6 +399,6 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         handleExtensionUiRequest(event as ExtensionUiRequest, event.replayed === true);
         break;
     }
-  }, [addNotice, applyTodoChange, applyTodoSnapshot, cancelEventStreamGrace, clearExtensionDialog, handleExtensionUiRequest, loadSession, notifyAgentEnd, notifyPromptStage, refreshContextUsage, resetCompletion, scheduleEventStreamClose, settleUiStage, updateEntryIds, updateMessages, agentRunningRef, compactionReasonRef, completionAssistantRef, completionOutcomeRef, deferredExtensionDialogRef, dispatch, dispatchDelivery, entryIdsRef, extensionDialogIdRef, liveThinkingSessionRef, liveToolKeysRef, localCommandOutputsRef, messagesRef, notifiedPromptRunIdRef, optimisticUserMessageKeyRef, promptRunIdRef, rpcPromptPendingRef, sdkAgentActiveRef, sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, setAgentPhase, setAgentRunning, setCompactError, setCompactResult, setCompactedWork, setCompaction, setContextUsage, setEffectiveThinkingLevel, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setGoalStatus, setInboxQuestions, setIsCompacting, setQueuedMessages, setRetryInfo, setSubagents, setSystemPrompt, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
+  }, [addNotice, applyTodoChange, applyTodoSnapshot, cancelEventStreamGrace, clearExtensionDialog, handleExtensionUiRequest, loadSession, notifyAgentEnd, refreshContextUsage, resetCompletion, scheduleEventStreamClose, settleUiStage, updateEntryIds, updateMessages, run, compactionReasonRef, completionAssistantRef, completionOutcomeRef, deferredExtensionDialogRef, dispatch, dispatchDelivery, entryIdsRef, extensionDialogIdRef, liveThinkingSessionRef, liveToolKeysRef, localCommandOutputsRef, messagesRef, optimisticUserMessageKeyRef, sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, setAgentPhase, setAgentRunning, setCompactError, setCompactResult, setCompactedWork, setCompaction, setContextUsage, setEffectiveThinkingLevel, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setGoalStatus, setInboxQuestions, setIsCompacting, setQueuedMessages, setRetryInfo, setSubagents, setSystemPrompt, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
   handleAgentEventRef.current = handleAgentEvent;
 }

@@ -1,8 +1,10 @@
+import { workbench } from "@/lib/native/workbench";
 import { useCallback, useEffect, useImperativeHandle, type Dispatch, type ForwardedRef, type RefObject, type SetStateAction } from "react";
 import {
   getDraft,
   insertDraftIfEmpty,
   mergeRestoredSubmissionDraft,
+  restoreDraftSubmission,
   rekeyDraft as rekeyStoredDraft,
   setDraft,
   type ChatDraftDocument,
@@ -45,7 +47,7 @@ export interface ChatInputHandle {
  * (every other switch remounts the chat), so this key change is still the same conversation.
  */
 export function isDraftPromotion(previousKey: string | undefined, nextKey: string | undefined): boolean {
-  return Boolean(previousKey?.startsWith("new:") && nextKey && !nextKey.startsWith("new:"));
+  return workbench().draft_change(previousKey === nextKey, !!previousKey?.startsWith("new:"), !!nextKey, !!nextKey?.startsWith("new:")) === 1;
 }
 
 /**
@@ -187,7 +189,6 @@ export function useComposerDraft({
       targetDraftKey?: string,
     ) {
       const { text, superMode: restoredSuperMode } = stripSuperModeHeader(submittedText);
-      if (!text.trim() && !images?.length && !documents?.length) return;
 
       // clearInput is queued before the submission handler runs. Compose with
       // that queued state so a fast rejection cannot observe stale DOM text and
@@ -195,31 +196,25 @@ export function useComposerDraft({
       const currentDraftKey = draftKeyRef.current;
       const destinationDraftKey = targetDraftKey ?? currentDraftKey;
       const targetsCurrentComposer = destinationDraftKey === currentDraftKey;
+      const action = workbench().recovery(!!text.trim(), !!images?.length, !!documents?.length, !!destinationDraftKey,
+        targetsCurrentComposer, restoredSuperMode, !!valueRef.current, !!attachedImagesRef.current.length || !!attachedDocumentsRef.current.length);
+      if (!action) return;
       const storedDraft = !targetsCurrentComposer && destinationDraftKey
         ? getDraft(destinationDraftKey)
         : null;
-      const currentText = targetsCurrentComposer ? valueRef.current : (storedDraft?.value ?? "");
-      const mergedDraft = mergeRestoredSubmissionDraft(
-        text,
-        images,
-        currentText,
-        targetsCurrentComposer
-          ? attachedImagesRef.current.map(imageToDraftImage)
-          : (storedDraft?.images ?? []),
-        documents,
-        targetsCurrentComposer
-          ? attachedDocumentsRef.current
-              .filter((document) => document.status === "ready")
-              .map(toDraftDocument)
-          : (storedDraft?.documents ?? []),
-      );
-      const restoredDraft = mergedDraft;
-      // The first optimistic message switches ChatWindow out of its empty-state
-      // layout and remounts this component. Persist synchronously so recovery is
-      // not lost if this instance is the one being unmounted.
-      if (destinationDraftKey) setDraft(destinationDraftKey, restoredDraft);
-      if (!targetsCurrentComposer) return;
-      if (restoredSuperMode && !currentText && !attachedImagesRef.current.length && !attachedDocumentsRef.current.length) onSuperModeRestored();
+      const current = targetsCurrentComposer ? {
+        value: valueRef.current,
+        images: attachedImagesRef.current.map(imageToDraftImage),
+        documents: attachedDocumentsRef.current.filter(document => document.status === "ready").map(toDraftDocument),
+      } : storedDraft ?? { value: "", images: [], documents: [] };
+      // Persist before the optimistic message can remount this composer.
+      // Over-cap recoveries are kept separately; don't replace live chips.
+      const restoredDraft = destinationDraftKey
+        ? restoreDraftSubmission(destinationDraftKey, text, images, documents, current)
+        : mergeRestoredSubmissionDraft(text, images, current.value, current.images, documents, current.documents);
+      if (restoredDraft === current) return;
+      if (!(action & 2)) return;
+      if (action & 4) onSuperModeRestored();
       const restoredImages = images?.length
         ? [
             ...draftImagesToAttachedImages(images).slice(
@@ -241,7 +236,7 @@ export function useComposerDraft({
       setValue(restoredDraft.value);
       setAtQuery(null);
       setHistoryMenuOpen(false);
-      if (images?.length) {
+      if ((action & 8) && images) {
         setAttachedImages((current) => {
           const available = Math.max(0, MAX_ATTACHED_IMAGES - current.length);
           const restored = draftImagesToAttachedImages(images)

@@ -40,13 +40,14 @@ test("without WebAssembly a failed reply, paging and keyboard shortcuts still wo
   const result = spawnSync(process.execPath, ["-e", `
     import assert from 'node:assert/strict';
     globalThis.WebAssembly = undefined;
-    const {buildTranscriptRenderPlan, partitionTranscriptPlan} = await import('./lib/transcript-plan');
+    const {buildTranscriptRenderPlan, partitionTranscriptPlan, renderTranscript} = await import('./lib/transcript-plan');
     const {moveWindow, scrollFollow} = await import('./lib/native/render');
     const {handleGlobalKeyboardShortcut} = await import('./hooks/useKeyboardShortcuts');
     for (const turns of [1, 10, 24]) {
       const messages = Array.from({length:turns}, () => [{role: 'user'}, {role: 'assistant', content: [], stopReason: 'error'}]).flat();
       const result = partitionTranscriptPlan(messages, buildTranscriptRenderPlan(messages));
       assert.deepEqual(result.main.map(x => x.kind), Array.from({length:turns}, () => ['message', 'answer']).flat());
+      assert.deepEqual(renderTranscript(messages), result);
     }
     assert.equal(scrollFollow(225, 50, true, true), -1);
     assert.deepEqual(moveWindow({count: 12, end: null}, 80, 5), {count: 12, end: 13});

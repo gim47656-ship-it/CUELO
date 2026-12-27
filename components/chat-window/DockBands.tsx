@@ -1,4 +1,5 @@
 "use client";
+import { surface, dom } from "@/components/workbench";
 import type { NoticeItem } from "@/hooks/useAgentSession";
 import { formatTokenCount } from "@/lib/format-tokens";
 import type { GoalStatusInfo } from "@/lib/omp-types";
@@ -14,41 +15,43 @@ export function GoalBar({ goal, t }: { goal: GoalStatusInfo | null; t: (key: str
     ? t("chat.goalBudgetLeft", { left: formatTokenCount(Math.max(0, goal.tokenBudget - goal.tokensUsed)) })
     : t("chat.goalTokensUsed", { used: formatTokenCount(goal.tokensUsed) });
   return (
-    <div
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 8,
-        marginBottom: 8,
-        padding: "5px 10px",
-        border: 0,
-        borderRadius: "var(--radius-control)",
-        background: "var(--bg-panel)",
-        color: "var(--text-muted)",
-        fontSize: 11,
-        fontFamily: "var(--font-mono)",
-        opacity: paused ? 0.7 : 1,
-      }}
-    >
-      <span style={{ color: paused ? "var(--text-dim)" : "var(--accent)", fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", flexShrink: 0 }}>
-        {t("chat.goalLabel")}
-      </span>
-      <span style={{ minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text)" }}>
-        {goal.objective}
-      </span>
-      <span style={{ flexShrink: 0, color: "var(--text-dim)" }}>
-        {paused ? t("chat.goalPaused") : goal.status}
-      </span>
-      <span style={{ flexShrink: 0, color: "var(--text-dim)" }}>{budget}</span>
-    </div>
+    surface("goal", [paused], {
+      goal: () => dom<"div">({
+        style: {
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          marginBottom: 8,
+          padding: "5px 10px",
+          border: 0,
+          borderRadius: "var(--radius-control)",
+          background: "var(--bg-panel)",
+          color: "var(--text-muted)",
+          fontSize: 11,
+          fontFamily: "var(--font-mono)",
+          opacity: paused ? 0.7 : 1,
+        },
+      }),
+      label: () => dom<"span">({
+        style: { color: paused ? "var(--text-dim)" : "var(--accent)", fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase", flexShrink: 0 },
+      }),
+      title: () => dom<"span">({
+        style: { minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", color: "var(--text)" },
+      }),
+      goalObjective: () => goal.objective,
+      status: () => dom<"span">({ style: { flexShrink: 0, color: "var(--text-dim)" } }),
+      goalStatus: () => goal.status,
+      budget: () => budget,
+    }, t)
   );
 }
 
 export function ExtensionWidgets({ widgets }: { widgets: Array<{ key: string; lines: string[] }> }) {
   if (widgets.length === 0) return null;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 }}>
-      {widgets.map((widget) => (
+    surface("widgets", [], {
+      div: () => dom<"div">({ style: { display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 } }),
+      widgetsRows: () => widgets.map((widget) => (
         <div
           key={widget.key}
           style={{
@@ -65,23 +68,24 @@ export function ExtensionWidgets({ widgets }: { widgets: Array<{ key: string; li
             {widget.lines.join("\n")}
           </pre>
         </div>
-      ))}
-    </div>
+      )),
+    })
   );
 }
 
 export function NoticeShelf({ notices, floating = false, align = "left" }: { notices: NoticeItem[]; floating?: boolean; align?: "left" | "right" }) {
   if (notices.length === 0) return null;
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: align === "right" ? "flex-end" : "stretch",
-        marginBottom: floating ? 0 : 10,
-      }}
-    >
-      {notices.map((notice, index) => {
+    surface("notices", [], {
+      div: () => dom<"div">({
+        style: {
+          display: "flex",
+          flexDirection: "column",
+          alignItems: align === "right" ? "flex-end" : "stretch",
+          marginBottom: floating ? 0 : 10,
+        },
+      }),
+      noticesRows: () => notices.map((notice, index) => {
         const color = notice.type === "error"
           ? "var(--danger)"
           : notice.type === "warning"
@@ -132,7 +136,7 @@ export function NoticeShelf({ notices, floating = false, align = "left" }: { not
             </span>
           </div>
         );
-      })}
-    </div>
+      }),
+    })
   );
 }

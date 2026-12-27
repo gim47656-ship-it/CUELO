@@ -28,7 +28,8 @@ function packageDir({ coreFork, dependencies, overrides, installed }) {
   mkdirSync(join(dir, "bin"));
   copyFileSync(script, join(dir, "bin", "prepare-runtime.js"));
   copyFileSync(join(binDir, "core-fork-tree.js"), join(dir, "bin", "core-fork-tree.js"));
-  mkdirSync(join(dir, ".next"));
+  mkdirSync(join(dir, ".next", "cuelo"), { recursive: true });
+  writeFileSync(join(dir, ".next", "cuelo", "serve.js"), "test");
   writeFileSync(join(dir, ".next", "BUILD_ID"), "test");
   const root = join(dir, "node_modules", "@oh-my-pi");
   for (const [name, manifest] of Object.entries(installed)) {
@@ -76,6 +77,15 @@ test("a package that declares no fork is refused before anything runs", () => {
     assert.match(result.stderr, /@oh-my-pi\/pi-coding-agent: must be the fork build; the stock npm core is not supported/);
     assert.deepEqual(result.calls, []);
   }
+});
+
+test("a static build without its application server is not installable", () => {
+  const dir = packageDir({ coreFork: { commit }, dependencies: forkDependencies, installed: forkInstalled });
+  rmSync(join(dir, ".next", "cuelo", "serve.js"));
+  const result = prepare(dir, "--check");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /no application server/);
+  assert.deepEqual(result.calls, []);
 });
 
 test("a verified agent fork needs only notices for package, source and check", () => {

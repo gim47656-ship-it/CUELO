@@ -1,4 +1,5 @@
 "use client";
+import { workbench } from "@/lib/native/workbench";
 
 import {
   useCallback,
@@ -164,12 +165,12 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
   }, [commitWidth, followDefault, restoreBodyState, widthRef]);
 
   const onPointerDown = useCallback((event: PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const drag = dragRef.current;
+    const action = workbench().resize_pointer(true, event.pointerType === "mouse", event.button, event.buttons, !!drag, false);
+    if (!action) return;
     event.preventDefault();
     event.stopPropagation();
-
-    const activeDrag = dragRef.current;
-    if (activeDrag) finishResize(activeDrag.pointerId);
+    if (action === 2 && drag) finishResize(drag.pointerId);
 
     const target = event.currentTarget;
     target.focus({ preventScroll: true });
@@ -189,8 +190,10 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
 
   const onPointerMove = useCallback((event: PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    if (event.pointerType === "mouse" && event.buttons === 0) {
+    const action = workbench().resize_pointer(false, event.pointerType === "mouse", event.button, event.buttons,
+      !!drag, drag?.pointerId === event.pointerId);
+    if (!action || !drag) return;
+    if (action === 4) {
       finishResize(event.pointerId);
       return;
     }
@@ -236,26 +239,13 @@ export function useResizablePanel(options: UseResizablePanelOptions) {
   }, [commitWidth, defaultWidth, followDefault, getDefaultWidth, widthRef]);
 
   const onKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
-    const step = event.shiftKey ? 32 : 12;
-    const growKey = growthDirection === "right" ? "ArrowRight" : "ArrowLeft";
-    const shrinkKey = growthDirection === "right" ? "ArrowLeft" : "ArrowRight";
-
-    if (event.key === growKey) {
-      event.preventDefault();
-      commitWidth(widthRef.current + step, { forcePersist: true });
-    } else if (event.key === shrinkKey) {
-      event.preventDefault();
-      commitWidth(widthRef.current - step, { forcePersist: true });
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      commitWidth(minWidth, { forcePersist: true });
-    } else if (event.key === "End") {
-      event.preventDefault();
-      commitWidth(effectiveMaxWidth(), { forcePersist: true });
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      resetWidth();
-    }
+    const key = ["ArrowLeft", "ArrowRight", "Home", "End", "Enter"].indexOf(event.key) + 1;
+    const action = workbench().resize_key(key, growthDirection === "right", event.shiftKey);
+    if (!action) return;
+    event.preventDefault();
+    if (action === 3) { resetWidth(); return; }
+    const target = action === 1 ? minWidth : action === 2 ? effectiveMaxWidth() : widthRef.current + action;
+    commitWidth(target, { forcePersist: true });
   }, [commitWidth, effectiveMaxWidth, growthDirection, minWidth, resetWidth, widthRef]);
 
   useEffect(() => {

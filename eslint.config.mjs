@@ -21,7 +21,8 @@ const eslintConfig = [
   ...typescript,
   {
     // doc/history holds past work records (evidence scripts, report pages with third-party bundles), not maintained source.
-    ignores: ["Tools/**", ".omp/**", ".runtime-patch-home/**", ".gitnexus/**", ".next-verify/**", "doc/history/**"],
+    // Rune's generated web entry bundles the upstream compiler and platform glue.
+    ignores: ["Tools/**", ".omp/**", ".runtime-patch-home/**", ".gitnexus/**", ".next-verify/**", "doc/history/**", "public/studio/studio.js"],
   },
   {
     // Ratchet: new violations fail lint; existing ones are recorded in eslint-suppressions.json.

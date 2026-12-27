@@ -1,4 +1,5 @@
 "use client";
+import { surface, Surface, dom, widget } from "@/components/workbench";
 
 import type { Dispatch, MutableRefObject, RefObject, SetStateAction } from "react";
 import type { SessionInfo } from "@/lib/types";
@@ -243,13 +244,24 @@ export function ProjectGroup({ group, tree }: { group: ProjectGroupEntry; tree: 
   const showMore = sessions.length > PROJECT_SESSION_LIMIT;
 
   return (
-    <section className="navigator-project-group" style={{ marginBottom: isCollapsed ? 3 : 9 }}>
-      <div
-        className={`navigator-project-row${isSelectedProject ? " is-selected" : ""}`}
-        ref={projectMenuOpen === project ? wtDropdownRef : undefined}
-        onMouseEnter={() => setHoveredProject(project)}
-        onMouseLeave={() => setHoveredProject((current) => current === project && projectMenuOpen !== project ? null : current)}
-        style={{
+    <Surface name="project" facts={[
+        isEditingAlias,
+        parentPath === null,
+        isMobile,
+        isCollapsed,
+        sessions.length === 0,
+        isSelectedProject,
+        sessionTree.length > 0,
+        showMore,
+        isExpanded
+    ]} bindings={{
+      navigatorProjectGroup: () => dom<"section">({ style: { marginBottom: isCollapsed ? 3 : 9 } }),
+      projectMenuOpen: () => dom<"div">({
+        className: `navigator-project-row${isSelectedProject ? " is-selected" : ""}`,
+        ref: projectMenuOpen === project ? wtDropdownRef : undefined,
+        onMouseEnter: () => setHoveredProject(project),
+        onMouseLeave: () => setHoveredProject((current) => current === project && projectMenuOpen !== project ? null : current),
+        style: {
           display: "flex",
           alignItems: "center",
           minHeight: 34,
@@ -257,234 +269,213 @@ export function ProjectGroup({ group, tree }: { group: ProjectGroupEntry; tree: 
           borderRadius: "var(--radius-control)",
           background: isSelectedProject ? "var(--bg-hover)" : "transparent",
           opacity: hidden ? 0.55 : 1,
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => toggleProjectCollapsed(project)}
-          title={isCollapsed ? t("sidebar.expandProject") : t("sidebar.collapseProject")}
-          aria-label={isCollapsed ? t("sidebar.expandProject") : t("sidebar.collapseProject")}
-          aria-expanded={!isCollapsed}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            width: 24,
-            height: 28,
-            marginLeft: 2,
-            padding: 0,
-            border: "none",
-            background: "transparent",
-            color: "var(--text-dim)",
-            cursor: "pointer",
-            flexShrink: 0,
-          }}
+        },
+      }),
+      isCollapsed: () => dom<"button">({
+        onClick: () => toggleProjectCollapsed(project),
+        title: isCollapsed ? t("sidebar.expandProject") : t("sidebar.collapseProject"),
+        "aria-label": isCollapsed ? t("sidebar.expandProject") : t("sidebar.collapseProject"),
+        "aria-expanded": !isCollapsed,
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 24,
+          height: 28,
+          marginLeft: 2,
+          padding: 0,
+          border: "none",
+          background: "transparent",
+          color: "var(--text-dim)",
+          cursor: "pointer",
+          flexShrink: 0,
+        },
+      }),
+      expandIcon: () => (
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 12 12"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+          style={{ transform: isCollapsed ? "rotate(-90deg)" : "rotate(0deg)", transition: "transform 0.12s" }}
         >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 12 12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            style={{ transform: isCollapsed ? "rotate(-90deg)" : "rotate(0deg)", transition: "transform 0.12s" }}
-          >
-            <polyline points="2.5 4 6 7.5 9.5 4" />
-          </svg>
-        </button>
-        {isEditingAlias ? (
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              flex: 1,
-              minWidth: 0,
-              height: 34,
-              padding: "0 4px",
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, color: "var(--accent)" }}>
-              <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z" />
-            </svg>
-            <input
-              ref={projectAliasInputRef}
-              value={projectAliasDraft}
-              onChange={(event) => setProjectAliasDraft(event.target.value)}
-              onBlur={() => void commitProjectAliasEdit(project)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  event.currentTarget.blur();
-                } else if (event.key === "Escape") {
-                  event.preventDefault();
-                  projectAliasCancelRef.current = true;
-                  setEditingProjectAlias(null);
-                }
-              }}
-              aria-label={t("sidebar.projectAlias")}
-              style={{
-                flex: 1,
-                minWidth: 0,
-                height: 24,
-                padding: "2px 6px",
-                border: 0,
-                borderRadius: "var(--radius-control)",
-                outline: "none",
-                background: "var(--bg)",
-                color: "var(--text)",
-                fontFamily: "var(--font-mono)",
-                fontSize: 12,
-                fontWeight: 600,
-              }}
-            />
-          </div>
-        ) : (
-          <button
-            className="navigator-project-name"
-            type="button"
-            onClick={() => setSelectedCwd(project)}
-            title={project}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              flex: 1,
-              minWidth: 0,
-              height: 34,
-              padding: "0 4px",
-              border: "none",
-              background: "transparent",
-              color: isSelectedProject ? "var(--text)" : "var(--text-muted)",
-              cursor: "pointer",
-              textAlign: "left",
-              fontSize: 12.5,
-              fontWeight: isSelectedProject ? 600 : 500,
-            }}
-          >
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, color: isSelectedProject ? "var(--accent)" : "var(--text-dim)" }}>
-              <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z" />
-            </svg>
-            <span style={{ flexShrink: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</span>
-            {parentPath === null ? null : (
-              // 같은 이름의 다른 폴더를 가르는 값. 호버 title 이 아니라 화면에 남긴다 —
-              // 터치 화면에는 title 이 닿지 않고 사이드바는 늘 열려 있다.
-              <span
-                style={{
-                  flexShrink: 2,
-                  minWidth: 0,
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                  color: "var(--text-dim)",
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 10,
-                }}
-              >
-                {parentPath}
-              </span>
-            )}
-            {showProjectActivity(projectActivity.get(projectKey), t)}
-          </button>
-        )}
-
-        {/* 휴대폰에서는 + 를 따로 두지 않고 ⋯ 메뉴 첫 항목으로 옮긴다(사용자 결정 2026-11-15). 이름 칸이 44px 넓어진다. */}
-        {!isMobile && <button
-          type="button"
-          onClick={() => handleNewSession(project)}
-          title={t("sidebar.newSessionTitle", { path: project })}
-          aria-label={t("sidebar.newSessionTitle", { path: project })}
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            width: 28,
-            height: 28,
-            padding: 0,
-            border: "none",
-            borderRadius: "var(--radius-control)",
-            background: "transparent",
-            color: "var(--text-dim)",
-            cursor: "pointer",
-            // 휴대폰에서는 이 버튼 대신 ⋯ 메뉴의 「새 세션」을 쓴다. 여기서는 호버로 드러난다.
-            opacity: hoveredProject === project ? 1 : 0,
-            pointerEvents: hoveredProject === project ? "auto" : "none",
-            transition: "opacity 0.12s, background 0.12s, color 0.12s",
-            flexShrink: 0,
-          }}
-          onFocus={() => setHoveredProject(project)}
-          onMouseEnter={(event) => {
-            event.currentTarget.style.background = "var(--bg-selected)";
-            event.currentTarget.style.color = "var(--accent)";
-          }}
-          onMouseLeave={(event) => {
-            event.currentTarget.style.background = "transparent";
-            event.currentTarget.style.color = "var(--text-dim)";
-          }}
-        >
-          <svg width="13" height="13" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-            <line x1="6" y1="1.5" x2="6" y2="10.5" />
-            <line x1="1.5" y1="6" x2="10.5" y2="6" />
-          </svg>
-        </button>}
-        <ProjectActionsMenu group={group} isSelectedProject={isSelectedProject} moveUpDisabled={moveUpDisabled} moveDownDisabled={moveDownDisabled} tree={tree} />
-      </div>
-
-      {!isCollapsed && sessions.length === 0 && isSelectedProject && (
-        <div style={{ padding: "6px 12px 7px 32px", color: "var(--text-dim)", fontSize: 11 }}>
-          {t("sidebar.noSessions")}
-        </div>
-      )}
-      {!isCollapsed && sessionTree.length > 0 && (
-        <div style={{ paddingLeft: 12 }}>
-          {sessionTree.map((node) => (
-            <SessionTreeItem
-              key={node.session.id}
-              node={node}
-              selectedSessionId={selectedSessionId}
-              runningSessionIds={runningSessionIds}
-              unreadSessionIds={unreadSessionIds}
-              pinnedSessionIds={pinnedSessionIds}
-              onSelectSession={handleSelectSessionFromList}
-              onTogglePinnedSession={togglePinnedSession}
-              onRenamed={loadSessions}
-              onSessionDeleted={handleSessionDeleted}
-              onSessionArchived={handleSessionArchived}
-              depth={0}
-            />
-          ))}
-        </div>
-      )}
-      {!isCollapsed && showMore && (
-        <button
-          type="button"
-          onClick={() => {
-            setExpandedProjects((current) => {
-              const next = new Set(current);
-              if (next.has(project)) next.delete(project);
-              else next.add(project);
-              return next;
-            });
-          }}
-          style={{
-            display: "block",
-            margin: "3px 0 3px 32px",
-            padding: "5px 8px",
-            border: "none",
-            background: "transparent",
-            color: "var(--text-muted)",
-            cursor: "pointer",
-            fontSize: 12,
-            textAlign: "left",
-          }}
-        >
-          {isExpanded ? t("sidebar.showLess") : t("sidebar.showMore")}
-        </button>
-      )}
-    </section>
+          <polyline points="2.5 4 6 7.5 9.5 4" />
+        </svg>
+      ),
+      aliasField: () => dom<"div">({
+        style: {
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          flex: 1,
+          minWidth: 0,
+          height: 34,
+          padding: "0 4px",
+        },
+      }),
+      folderIcon: () => (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, color: "var(--accent)" }}>
+          <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z" />
+        </svg>
+      ),
+      projectAliasInputRef: () => dom<"input">({
+        ref: projectAliasInputRef,
+        value: projectAliasDraft,
+        onChange: (event) => setProjectAliasDraft(event.target.value),
+        onBlur: () => void commitProjectAliasEdit(project),
+        onKeyDown: (event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            event.currentTarget.blur();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            projectAliasCancelRef.current = true;
+            setEditingProjectAlias(null);
+          }
+        },
+        "aria-label": t("sidebar.projectAlias"),
+        style: {
+          flex: 1,
+          minWidth: 0,
+          height: 24,
+          padding: "2px 6px",
+          border: 0,
+          borderRadius: "var(--radius-control)",
+          outline: "none",
+          background: "var(--bg)",
+          color: "var(--text)",
+          fontFamily: "var(--font-mono)",
+          fontSize: 12,
+          fontWeight: 600,
+        },
+      }),
+      navigatorProjectName: () => dom<"button">({
+        onClick: () => setSelectedCwd(project),
+        title: project,
+        style: {
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          flex: 1,
+          minWidth: 0,
+          height: 34,
+          padding: "0 4px",
+          border: "none",
+          background: "transparent",
+          color: isSelectedProject ? "var(--text)" : "var(--text-muted)",
+          cursor: "pointer",
+          textAlign: "left",
+          fontSize: 12.5,
+          fontWeight: isSelectedProject ? 600 : 500,
+        },
+      }),
+      directoryIcon: () => (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{ flexShrink: 0, color: isSelectedProject ? "var(--accent)" : "var(--text-dim)" }}>
+          <path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9l2 2h7.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5v-9Z" />
+        </svg>
+      ),
+      projectName: () => dom<"span">({
+        style: { flexShrink: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+      }),
+      name: () => name,
+      parent: () => dom<"span">({
+        style: {
+          flexShrink: 2,
+          minWidth: 0,
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+          color: "var(--text-dim)",
+          fontFamily: "var(--font-mono)",
+          fontSize: 10,
+        },
+      }),
+      parentPath: () => parentPath,
+      showProjectActivity: () => showProjectActivity(projectActivity.get(projectKey), t),
+      sidebarNewSessionTitle: () => dom<"button">({
+        onClick: () => handleNewSession(project),
+        title: t("sidebar.newSessionTitle", { path: project }),
+        "aria-label": t("sidebar.newSessionTitle", { path: project }),
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 28,
+          height: 28,
+          padding: 0,
+          border: "none",
+          borderRadius: "var(--radius-control)",
+          background: "transparent",
+          color: "var(--text-dim)",
+          cursor: "pointer",
+          // 휴대폰에서는 이 버튼 대신 ⋯ 메뉴의 「새 세션」을 쓴다. 여기서는 호버로 드러난다.
+          opacity: hoveredProject === project ? 1 : 0,
+          pointerEvents: hoveredProject === project ? "auto" : "none",
+          transition: "opacity 0.12s, background 0.12s, color 0.12s",
+          flexShrink: 0,
+        },
+        onFocus: () => setHoveredProject(project),
+        onMouseEnter: (event) => {
+          event.currentTarget.style.background = "var(--bg-selected)";
+          event.currentTarget.style.color = "var(--accent)";
+        },
+        onMouseLeave: (event) => {
+          event.currentTarget.style.background = "transparent";
+          event.currentTarget.style.color = "var(--text-dim)";
+        },
+      }),
+      addIcon: () => (
+        <svg width="13" height="13" viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+          <line x1="6" y1="1.5" x2="6" y2="10.5" />
+          <line x1="1.5" y1="6" x2="10.5" y2="6" />
+        </svg>
+      ),
+      projectActionsMenu: () => widget(ProjectActionsMenu, { group, isSelectedProject, moveUpDisabled, moveDownDisabled, tree }),
+      empty: () => dom<"div">({ style: { padding: "6px 12px 7px 32px", color: "var(--text-dim)", fontSize: 11 } }),
+      sessions: () => dom<"div">({ style: { paddingLeft: 12 } }),
+      sessionTreeRows: () => sessionTree.map((node) => (
+        <SessionTreeItem
+          key={node.session.id}
+          node={node}
+          selectedSessionId={selectedSessionId}
+          runningSessionIds={runningSessionIds}
+          unreadSessionIds={unreadSessionIds}
+          pinnedSessionIds={pinnedSessionIds}
+          onSelectSession={handleSelectSessionFromList}
+          onTogglePinnedSession={togglePinnedSession}
+          onRenamed={loadSessions}
+          onSessionDeleted={handleSessionDeleted}
+          onSessionArchived={handleSessionArchived}
+          depth={0}
+        />
+      )),
+      showMore: () => dom<"button">({
+        onClick: () => {
+          setExpandedProjects((current) => {
+            const next = new Set(current);
+            if (next.has(project)) next.delete(project);
+            else next.add(project);
+            return next;
+          });
+        },
+        style: {
+          display: "block",
+          margin: "3px 0 3px 32px",
+          padding: "5px 8px",
+          border: "none",
+          background: "transparent",
+          color: "var(--text-muted)",
+          cursor: "pointer",
+          fontSize: 12,
+          textAlign: "left",
+        },
+      }),
+    }} translate={t} />
   );
 }
 
@@ -502,14 +493,12 @@ export function TemporaryProjectsRow({
 }) {
   const { t } = useI18n();
   return (
-    <div className="navigator-project-group">
-      <button
-        type="button"
-        className="navigator-project-row"
-        aria-expanded={temporaryProjectsVisible}
-        title={t("sidebar.temporaryProjects")}
-        onClick={() => setTemporaryProjectsOpen((open) => !open)}
-        style={{
+    surface("temporary", [], {
+      navigatorProjectRow: () => dom<"button">({
+        "aria-expanded": temporaryProjectsVisible,
+        title: t("sidebar.temporaryProjects"),
+        onClick: () => setTemporaryProjectsOpen((open) => !open),
+        style: {
           display: "flex",
           alignItems: "center",
           gap: 6,
@@ -523,45 +512,46 @@ export function TemporaryProjectsRow({
           textAlign: "left",
           fontSize: "var(--seed-font-size-t2-static)",
           fontWeight: 600,
-        }}
-      >
-        <span
+        },
+      }),
+      span: () => dom<"span">({
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 24,
+          height: 28,
+          flexShrink: 0,
+          color: "var(--text-dim)",
+        },
+      }),
+      icon: () => (
+        <svg
+          width="12"
+          height="12"
+          viewBox="0 0 12 12"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.6"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
           style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            width: 24,
-            height: 28,
-            flexShrink: 0,
-            color: "var(--text-dim)",
+            transform: temporaryProjectsVisible ? "rotate(0deg)" : "rotate(-90deg)",
+            transition: "transform 0.12s",
           }}
         >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 12 12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-            style={{
-              transform: temporaryProjectsVisible ? "rotate(0deg)" : "rotate(-90deg)",
-              transition: "transform 0.12s",
-            }}
-          >
-            <polyline points="2.5 4 6 7.5 9.5 4" />
-          </svg>
-        </span>
-        <span style={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-          {t("sidebar.temporaryProjects")}
-        </span>
-        <span style={{ color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 11, flexShrink: 0 }}>
-          {temporaryProjectCount}
-        </span>
-        {showProjectActivity(temporaryProjectActivity, t)}
-      </button>
-    </div>
+          <polyline points="2.5 4 6 7.5 9.5 4" />
+        </svg>
+      ),
+      span2: () => dom<"span">({
+        style: { minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+      }),
+      span3: () => dom<"span">({
+        style: { color: "var(--text-muted)", fontFamily: "var(--font-mono)", fontSize: 11, flexShrink: 0 },
+      }),
+      temporaryProjectCount: () => temporaryProjectCount,
+      showProjectActivity: () => showProjectActivity(temporaryProjectActivity, t),
+    }, t)
   );
 }

@@ -19,7 +19,8 @@ import {
   type SessionDumpToolInfo,
 } from "@oh-my-pi/pi-coding-agent/session/session-dump-format";
 import { RunXrayError, classifyToolError, type RunTranscriptLocation } from "./run-xray";
-import { toolNonSuccess, type ToolNonSuccess } from "./tool-outcome";
+import { TurnBatch } from "./native/workload";
+import { toolNonSuccess } from "./tool-outcome";
 import {
   RUN_PRELUDE_MAX_CHARS,
   RUN_TURN_ARGS_PREVIEW_CHARS,
@@ -150,14 +151,6 @@ function newEvent(
   };
 }
 
-interface ToolResultRecord {
-  entryId: string;
-  at: number | null;
-  nonSuccess: ToolNonSuccess | null;
-  synthetic: boolean;
-  text: string;
-}
-
 export interface BuiltRunTurns {
   turns: RunTurn[];
   trailing: RunTurnEvent[];
@@ -176,16 +169,25 @@ export interface BuiltRunTurns {
  * `trailing`이다.
  */
 export function buildRunTurns(records: readonly StoredRecord[]): BuiltRunTurns {
+  return assembleTurns(records);
+}
+
+function assembleTurns(records: readonly StoredRecord[], byId?: Map<string, StoredRecord>, times?: number[]): BuiltRunTurns {
   const turns: RunTurn[] = [];
+  const batch = new TurnBatch();
   const callsById = new Map<string, { call: RunTurnToolCall; command: string | null }>();
   const starts = new Map<string, number>();
-  const results = new Map<string, ToolResultRecord>();
+  // Keep references only. A duplicate result supersedes its predecessor,
+  // and a call outside this window never needs its text or timestamp.
+  const results = new Map<string, StoredRecord>();
   const digests: RunPreludeDigest[] = [];
   let pending: RunTurnEvent[] = [];
   let previousActive: string[] | null = null;
   let memoryRecall: StoredRecord | null = null;
 
-  for (const record of records) {
+  for (let i = 0; i < records.length; i++) {
+    const record = records[i];
+    if (byId && typeof record.id === "string") byId.set(record.id, record);
     const type = record.type;
     if (type === "message" && isRecord(record.message)) {
       const message = record.message;
@@ -223,15 +225,22 @@ export function buildRunTurns(records: readonly StoredRecord[]): BuiltRunTurns {
         const usage = isRecord(message.usage) ? message.usage : null;
         const cost = usage && isRecord(usage.cost) ? usage.cost : null;
         const requestStart = finiteNumber(message.timestamp);
-        const recordedAt = isoTime(record.timestamp);
+        const recordedAt = times ? times[i] : isoTime(record.timestamp);
         const previous = previousActive;
-        turns.push({
+        // Usually the same tool set is recorded on every request. Do not
+        // rebuild membership sets for unchanged snapshots. Preserve order
+        // and duplicates in changed snapshots, including an empty one.
+        const toolsAdded: string[] = [], toolsRemoved: string[] = [];
+        if (active && previous && (active.length !== previous.length || active.some((name, i) => name !== previous[i]))) {
+          const before = new Set(previous), after = new Set(active);
+          for (const name of active) if (!before.has(name)) toolsAdded.push(name);
+          for (const name of previous) if (!after.has(name)) toolsRemoved.push(name);
+        }
+        const turn: RunTurn = {
           index: turns.length + 1,
           entryId: typeof record.id === "string" ? record.id : "",
           at: requestStart ?? recordedAt ?? 0,
-          durationMs: requestStart !== null && recordedAt !== null && recordedAt >= requestStart
-            ? recordedAt - requestStart
-            : null,
+          durationMs: null,
           model: typeof message.model === "string" ? message.model : null,
           stopReason: typeof message.stopReason === "string" ? message.stopReason : null,
           effort: effortInfo && typeof effortInfo.topLevel === "string" ? effortInfo.topLevel : null,
@@ -246,22 +255,18 @@ export function buildRunTurns(records: readonly StoredRecord[]): BuiltRunTurns {
               }
             : null,
           activeTools: active ? active.length : null,
-          toolsAdded: active && previous ? active.filter((name) => !previous.includes(name)) : [],
-          toolsRemoved: active && previous ? previous.filter((name) => !active.includes(name)) : [],
+          toolsAdded,
+          toolsRemoved,
           textChars,
           before: pending,
           toolCalls,
-        });
+        };
+        turns.push(turn);
+        batch.request(turn, requestStart, recordedAt);
         pending = [];
         if (active) previousActive = active;
       } else if (role === "toolResult" && typeof message.toolCallId === "string") {
-        results.set(message.toolCallId, {
-          entryId: typeof record.id === "string" ? record.id : "",
-          at: finiteNumber(message.timestamp) ?? isoTime(record.timestamp),
-          nonSuccess: toolNonSuccess(message),
-          synthetic: isRecord(message.details) && message.details.__synthetic === true,
-          text: contentText(message.content),
-        });
+        results.set(message.toolCallId, record);
       } else if (role === "user") {
         pending.push(newEvent(record, "user", "user", contentText(message.content)));
       } else if (role === "developer") {
@@ -311,46 +316,29 @@ export function buildRunTurns(records: readonly StoredRecord[]): BuiltRunTurns {
     }
   }
 
-  let toolFailures = 0;
-  let refused = 0;
-  let scriptError = 0;
   for (const [id, { call, command }] of callsById) {
     const start = starts.get(id);
     if (start !== undefined) call.startedAt = start;
     const result = results.get(id);
-    if (!result) continue;
-    call.resultEntryId = result.entryId;
-    call.resultChars = result.text.length;
-    if (start !== undefined && result.at !== null && result.at >= start) call.durationMs = result.at - start;
-    const status: RunTurnToolStatus = result.nonSuccess === "failed"
-      ? result.synthetic ? "cancelled" : classifyToolError(call.name, command, result.text)
-      : result.nonSuccess ?? "ok";
+    const message = result?.message;
+    if (!result || !message) continue;
+    call.resultEntryId = typeof result.id === "string" ? result.id : "";
+    const text = contentText(message.content);
+    call.resultChars = text.length;
+    const nonSuccess = toolNonSuccess(message);
+    const status: RunTurnToolStatus = nonSuccess === "failed"
+      ? isRecord(message.details) && message.details.__synthetic === true ? "cancelled" : classifyToolError(call.name, command, text)
+      : nonSuccess ?? "ok";
     call.status = status;
-    if (status === "failed") toolFailures += 1;
-    if (status === "refused") refused++;
-    if (status === "scriptError") scriptError++;
+    // Successful calls without a recorded start add neither a duration
+    // nor a failure. Their call count is already in the request row.
+    if (start !== undefined || nonSuccess) batch.result(call, finiteNumber(message.timestamp) ?? isoTime(result.timestamp));
   }
-
-  const bySource: Record<string, number> = {};
-  let injections = 0;
-  let toolCallCount = 0;
-  const countEvents = (events: readonly RunTurnEvent[]) => {
-    for (const event of events) {
-      if (event.kind !== "injection" && event.kind !== "developer") continue;
-      injections += 1;
-      bySource[event.source] = (bySource[event.source] ?? 0) + 1;
-    }
-  };
-  for (const turn of turns) {
-    countEvents(turn.before);
-    toolCallCount += turn.toolCalls.length;
-  }
-  countEvents(pending);
 
   return {
     turns,
     trailing: pending,
-    counts: { turns: turns.length, injections, bySource, toolCalls: toolCallCount, toolFailures, refused, scriptError },
+    counts: batch.finish(pending),
     digests,
     lastActiveTools: previousActive,
     memoryRecall,
@@ -434,10 +422,15 @@ function isPreludeLine(line: string): boolean {
  */
 export function readRunWindow(raw: string, window: TranscriptWindow): RunWindowData {
   const inside: StoredRecord[] = [];
+  const times: number[] = [];
   let priorDigest: RunPreludeDigest | null = null;
   let priorMemory: StoredRecord | null = null;
   let phase: "before" | "inside" | "after" = "before";
-  for (const line of raw.split("\n")) {
+  // Stop at the boundary without allocating slices for the rest of the file.
+  for (let next = 0; next < raw.length;) {
+    const newline = raw.indexOf("\n", next);
+    const line = raw.slice(next, newline < 0 ? raw.length : newline);
+    next = newline < 0 ? raw.length : newline + 1;
     if (!line) continue;
     if (window.kind === "entries") {
       const id = messageLineId(line);
@@ -466,6 +459,7 @@ export function readRunWindow(raw: string, window: TranscriptWindow): RunWindowD
     if (window.end !== null && at >= window.end) break;
     if (at >= window.start) {
       inside.push(record);
+      times.push(at);
     } else if (record.type === "custom" && record.customType === "memory_recall") {
       priorMemory = record;
     } else if (record.type === "custom" && record.customType === "system-prompt-digest" && typeof record.data === "string") {
@@ -473,10 +467,7 @@ export function readRunWindow(raw: string, window: TranscriptWindow): RunWindowD
     }
   }
   const byId = new Map<string, StoredRecord>();
-  for (const record of inside) {
-    if (typeof record.id === "string") byId.set(record.id, record);
-  }
-  return { built: buildRunTurns(inside), byId, priorDigest, priorMemory };
+  return { built: assembleTurns(inside, byId, window.kind === "time" ? times : undefined), byId, priorDigest, priorMemory };
 }
 
 /**

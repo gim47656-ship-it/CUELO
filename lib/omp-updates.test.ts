@@ -83,3 +83,37 @@ test("reports an unavailable update source as an error", async () => {
     /HTTP 503/,
   );
 });
+
+test("tabs share one release lookup but compare their own version; a forced lookup bypasses it", async () => {
+  let reads = 0;
+  const source = async () => response({ ...release, tag_name: `v0.1.${8 + reads++}` });
+  const options = { fetcher: source, currentAppVersion: "0.1.8" };
+  const [a, b] = await Promise.all([
+    getCueloUpdateStatus(options),
+    getCueloUpdateStatus({ ...options, currentAppVersion: "0.1.7" }),
+  ]);
+  assert.equal(a.updateAvailable, false);
+  assert.equal(b.updateAvailable, true);
+  assert.equal(reads, 1);
+  assert.equal((await getCueloUpdateStatus(options)).latestRelease?.version, "0.1.8");
+  assert.equal((await getCueloUpdateStatus({ ...options, fresh: true })).latestRelease?.version, "0.1.9");
+  assert.equal((await getCueloUpdateStatus(options)).latestRelease?.version, "0.1.9");
+  assert.equal(reads, 2);
+});
+
+test("malformed metadata and failed refreshes cannot poison or overwrite a later release", async () => {
+  const first = Promise.withResolvers<Response>();
+  const replies = [first.promise, response({}, 200), response(release), response({}, 403)];
+  const options = { fetcher: async () => {
+    const reply = replies.shift();
+    assert.ok(reply);
+    return reply;
+  } };
+  const slow = getCueloUpdateStatus(options);
+  await assert.rejects(getCueloUpdateStatus({ ...options, fresh: true }), /valid version tag/);
+  assert.equal((await getCueloUpdateStatus(options)).latestRelease?.version, "0.1.8");
+  first.resolve(response({ ...release, tag_name: "v0.1.7" }));
+  await slow;
+  await assert.rejects(getCueloUpdateStatus({ ...options, fresh: true, allowStale: true }), /HTTP 403/);
+  assert.equal((await getCueloUpdateStatus(options)).latestRelease?.version, "0.1.8");
+});

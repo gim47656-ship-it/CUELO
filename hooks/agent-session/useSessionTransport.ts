@@ -1,3 +1,4 @@
+import { graceAction } from "@/lib/native/workbench";
 import { useCallback, useEffect } from "react";
 import { UPDATE_WAKE_EVENT } from "@/lib/update-maintenance-client";
 import { answerOutcome } from "@/lib/run-outcome";
@@ -17,10 +18,10 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     setExtensionWidgets, setQueuedMessages, setSubagents, eventSourceRef, eventSourceSessionIdRef,
     eventConnectionAttemptRef, sessionSnapshotSourceRef, sessionSnapshotEntryIdRef, eventStreamGraceTimerRef,
     eventStreamGraceGenerationRef, eventStreamGraceActiveRef, sessionIdRef, messagesRef, entryIdsRef,
-    agentRunningRef, liveToolKeysRef, sdkAgentActiveRef, rpcPromptPendingRef, notifiedPromptRunIdRef,
+    run, liveToolKeysRef,
     completionOutcomeRef, completionAssistantRef, completionBaselineRef, completionGenerationRef,
     bashRunningRef, bashRecoveryIdRef, handleAgentEventRef, serverRunStartRef, serverRunAdoptRef,
-    promptRunIdRef, contextUsageRequestIdRef, optimisticUserMessageKeyRef, todoSeqRef, applyTodoSnapshot,
+    contextUsageRequestIdRef, optimisticUserMessageKeyRef, todoSeqRef, applyTodoSnapshot,
     loadSession, transcriptMissedRef, clearExtensionDialog,
   } = ctx;
 
@@ -55,15 +56,16 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       if (sessionSnapshotSourceRef.current !== source) return;
       try {
         const event = JSON.parse(message.data) as AgentEvent;
-        if (event.type === "session_snapshot") handleAgentEventRef.current?.(event);
-        else if (event.type === "agent_start" || (event.type === "connected" && event.streaming)) serverRunStartRef.current?.(sid);
-        // The server just answered, so a transcript read that failed is repeated, once per (re)connection.
-        else if (event.type === "connected" && transcriptMissedRef.current && !agentRunningRef.current) void loadSession(sid, false, true);
+        switch (run.receive(true, event, false, false, transcriptMissedRef.current)) {
+          case "dispatch": handleAgentEventRef.current?.(event); break;
+          case "adopt": serverRunStartRef.current?.(sid); break;
+          case "reload": void loadSession(sid, false, true); break;
+        }
       } catch {
         // EventSource reconnect와 다음 persisted snapshot이 복구를 맡는다.
       }
     };
-  }, [agentRunningRef, closeSessionSnapshots, handleAgentEventRef, loadSession, serverRunStartRef, sessionSnapshotEntryIdRef, sessionSnapshotSourceRef, transcriptMissedRef]);
+  }, [run, closeSessionSnapshots, handleAgentEventRef, loadSession, serverRunStartRef, sessionSnapshotEntryIdRef, sessionSnapshotSourceRef, transcriptMissedRef]);
 
   const connectEvents = useCallback((sid: string): Promise<EventStreamConnectionResult> => {
     closeEvents();
@@ -90,13 +92,10 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
           const event = JSON.parse(e.data) as AgentEvent;
           if (event.type === "connected") settle("connected");
           if (eventSourceRef.current !== es) return;
-          if (event.type === "connected") {
-            // A native retry of just the chat stream misses persisted messages
-            // even if the separate entries socket stayed healthy.
-            if (connected && sessionSnapshotSourceRef.current) connectSessionSnapshots(sid);
-            connected = true;
-          }
-          if (event.type === "update_maintenance") {
+          const route = run.receive(false, event, connected, Boolean(sessionSnapshotSourceRef.current), false);
+          if (event.type === "connected") connected = true;
+          if (route === "refreshEntries") connectSessionSnapshots(sid);
+          if (route === "maintenance") {
             window.dispatchEvent(new CustomEvent("ompweb:update-maintenance", { detail: event }));
           }
           handleAgentEventRef.current?.(event);
@@ -110,7 +109,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
           // auto-reconnect. Settle the Promise and manually reconnect for
           // already-running sessions or an active idle grace window.
           settle("closed");
-          if (eventSourceRef.current === es && (agentRunningRef.current || eventStreamGraceActiveRef.current)) {
+          if (eventSourceRef.current === es && (run.running || eventStreamGraceActiveRef.current)) {
             eventSourceRef.current = null;
             eventSourceSessionIdRef.current = null;
             eventConnectionAttemptRef.current = null;
@@ -119,7 +118,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
               if (
                 reconnectGeneration === eventStreamGraceGenerationRef.current
                 && !eventSourceRef.current
-                && (agentRunningRef.current || eventStreamGraceActiveRef.current)
+                && (run.running || eventStreamGraceActiveRef.current)
               ) {
                 void connectEvents(sid);
               }
@@ -133,7 +132,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     });
     eventConnectionAttemptRef.current = { source: es, promise, pending: true };
     return promise;
-  }, [closeEvents, connectSessionSnapshots, sessionSnapshotSourceRef, agentRunningRef, eventConnectionAttemptRef, eventSourceRef, eventSourceSessionIdRef, eventStreamGraceActiveRef, eventStreamGraceGenerationRef, handleAgentEventRef]);
+  }, [closeEvents, connectSessionSnapshots, sessionSnapshotSourceRef, run, eventConnectionAttemptRef, eventSourceRef, eventSourceSessionIdRef, eventStreamGraceActiveRef, eventStreamGraceGenerationRef, handleAgentEventRef]);
 
   const ensureEventsConnected = useCallback(async (sid: string) => {
     const current = eventSourceRef.current;
@@ -156,15 +155,12 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
   }, [connectEvents, eventConnectionAttemptRef, eventSourceRef, eventSourceSessionIdRef]);
 
   const settleUiStage = useCallback(() => {
-    const wasRunning = agentRunningRef.current;
-    agentRunningRef.current = false;
     setAgentRunning(false);
     setAgentPhase(null);
     releaseToolProgress(liveToolKeysRef.current);
     setRetryInfo(null);
     dispatch({ type: "end" });
-    return wasRunning;
-  }, [agentRunningRef, dispatch, liveToolKeysRef, setAgentPhase, setAgentRunning, setRetryInfo]);
+  }, [dispatch, liveToolKeysRef, setAgentPhase, setAgentRunning, setRetryInfo]);
 
   /** 새 run의 완료 판정을 시작한다. 지금 기록된 마지막 항목은 이 run의 응답 후보에서 뺀다. */
   const resetCompletion = useCallback(() => {
@@ -234,13 +230,6 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     });
   }, [onAgentEnd, readCompletionResult, completionGenerationRef, completionOutcomeRef, sessionIdRef, transcriptMissedRef]);
 
-  const notifyPromptStage = useCallback((runId: number, reload?: Promise<unknown>) => {
-    if (notifiedPromptRunIdRef.current === runId) return false;
-    notifiedPromptRunIdRef.current = runId;
-    notifyAgentEnd(reload);
-    return true;
-  }, [notifyAgentEnd, notifiedPromptRunIdRef]);
-
   const scheduleEventStreamClose = useCallback((sid: string) => {
     cancelEventStreamGrace();
     eventStreamGraceActiveRef.current = true;
@@ -269,29 +258,23 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
         const state = data.state;
         setSubagents((current) => mergeSubagentSnapshots(current, state?.subagents ?? []));
         applyTodoSnapshot(sid, state?.todoPhases, stateToken);
-        const promptActive = Boolean(
-          data.running
-          && state
-          && (state.isStreaming || state.isPromptRunning || state.isHandoffRunning)
-        );
-        if (promptActive) {
+        const action = graceAction(data.running, state);
+        if (action === "adopt") {
           eventStreamGraceActiveRef.current = false;
           eventStreamGraceTimerRef.current = null;
-          sdkAgentActiveRef.current = Boolean(state?.isStreaming);
-          rpcPromptPendingRef.current = Boolean(state?.isPromptRunning);
-          agentRunningRef.current = true;
+          run.step("adopt", Boolean(state?.isStreaming), Boolean(state?.isPromptRunning));
           setAgentRunning(true);
           setAgentPhase(state?.isStreaming ? { kind: "waiting_model" } : { kind: "running_command" });
           return;
         }
 
-        if (data.running && state?.isCompacting) {
+        if (action === "compacting") {
           setIsCompacting(true);
           setCompaction(adoptServerCompaction(state));
           eventStreamGraceTimerRef.current = setTimeout(() => void checkServerIdle(), PROMPT_SETTLE_POLL_MS);
           return;
         }
-        if (data.running && (state?.subagents?.length ?? 0) > 0) {
+        if (action === "agents") {
           eventStreamGraceTimerRef.current = setTimeout(
             () => void checkServerIdle(),
             CONTEXT_USAGE_REFRESH_MS,
@@ -327,40 +310,35 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     };
 
     eventStreamGraceTimerRef.current = setTimeout(() => void checkServerIdle(), EVENT_STREAM_IDLE_GRACE_MS);
-  }, [applyTodoSnapshot, cancelEventStreamGrace, clearExtensionDialog, closeEvents, agentRunningRef, deferredExtensionDialogRef, eventStreamGraceActiveRef, eventStreamGraceGenerationRef, eventStreamGraceTimerRef, extensionDialogIdRef, rpcPromptPendingRef, sdkAgentActiveRef, sessionIdRef, setAgentPhase, setAgentRunning, setCompaction, setIsCompacting, setSubagents, todoSeqRef]);
+  }, [applyTodoSnapshot, cancelEventStreamGrace, clearExtensionDialog, closeEvents, run, deferredExtensionDialogRef, eventStreamGraceActiveRef, eventStreamGraceGenerationRef, eventStreamGraceTimerRef, extensionDialogIdRef, sessionIdRef, setAgentPhase, setAgentRunning, setCompaction, setIsCompacting, setSubagents, todoSeqRef]);
 
-  const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId = promptRunIdRef.current) => {
+  const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId = run.id) => {
     // Bail out before loadSession too: a stale finish for a previous run
     // must not overwrite the messages of the run currently streaming.
-    if (promptRunIdRef.current !== runId) return;
+    if (run.id !== runId) return;
     const reload = sid ? loadSession(sid) : undefined;
     try {
       await reload;
     } finally {
-      if (promptRunIdRef.current !== runId) return;
-      const promptWasPending = rpcPromptPendingRef.current;
-      const agentWasActive = sdkAgentActiveRef.current;
-      rpcPromptPendingRef.current = false;
-      sdkAgentActiveRef.current = false;
-      optimisticUserMessageKeyRef.current = null;
-      // 끝 이벤트를 놓쳤으니 마지막으로 받은 완료 뒤에 응답이 더 있었을 수 있다. 방금 읽은 기록으로 판정한다.
-      if (completionOutcomeRef.current === "completed") completionOutcomeRef.current = "unknown";
-      const wasRunning = settleUiStage();
-      if (promptWasPending) {
-        notifyPromptStage(runId, reload);
-      } else if (agentWasActive && wasRunning) {
-        notifyAgentEnd(reload);
+      if (run.id !== runId) return;
+      for (const effect of run.step("reconciled")) {
+        switch (effect) {
+          case "clearEcho": optimisticUserMessageKeyRef.current = null; break;
+          case "forgetSuccess": if (completionOutcomeRef.current === "completed") completionOutcomeRef.current = "unknown"; break;
+          case "settle": settleUiStage(); break;
+          case "notify": notifyAgentEnd(reload); break;
+          case "scheduleClose": if (sid) scheduleEventStreamClose(sid); break;
+        }
       }
-      if (sid) scheduleEventStreamClose(sid);
     }
-  }, [loadSession, notifyAgentEnd, notifyPromptStage, scheduleEventStreamClose, settleUiStage, completionOutcomeRef, optimisticUserMessageKeyRef, promptRunIdRef, rpcPromptPendingRef, sdkAgentActiveRef, sessionIdRef]);
+  }, [loadSession, notifyAgentEnd, scheduleEventStreamClose, settleUiStage, completionOutcomeRef, optimisticUserMessageKeyRef, run, sessionIdRef]);
 
   const waitForPromptSettlement = useCallback(async (sid: string, runId?: number) => {
     await delay(PROMPT_SETTLE_INITIAL_DELAY_MS);
     const startedAt = Date.now();
 
-    while (agentRunningRef.current && Date.now() - startedAt < PROMPT_SETTLE_MAX_MS) {
-      if (runId !== undefined && promptRunIdRef.current !== runId) return;
+    while (run.running && Date.now() - startedAt < PROMPT_SETTLE_MAX_MS) {
+      if (runId !== undefined && run.id !== runId) return;
       try {
         const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
         if (res.ok) {
@@ -376,7 +354,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       }
       await delay(PROMPT_SETTLE_POLL_MS);
     }
-  }, [finishPromptWithoutStream, agentRunningRef, promptRunIdRef]);
+  }, [finishPromptWithoutStream, run]);
 
   const waitForBashSettlement = useCallback(async (sid: string) => {
     const recoveryId = bashRecoveryIdRef.current + 1;
@@ -412,8 +390,8 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
   // If the server reports idle while we still think it's running, finish
   // through the same settlement path used by non-streaming prompts.
   const reconcileAgentState = useCallback(async (sid: string) => {
-    if (!agentRunningRef.current) return;
-    const runId = promptRunIdRef.current;
+    if (!run.running) return;
+    const runId = run.id;
     try {
       const stateToken = todoSeqRef.current;
       const statusSeq = statusEventSeqRef.current;
@@ -423,7 +401,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       // A slow response can straddle a run boundary (previous run finished
       // and the user already started the next one while this request was in
       // flight) — everything in it is stale, drop it.
-      if (promptRunIdRef.current !== runId) return;
+      if (run.id !== runId) return;
       const state = data.state;
       // Mirror compaction state unconditionally: a missed compaction_end
       // would otherwise leave the "Stop compaction" UI stuck. No state
@@ -436,7 +414,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       applyTodoSnapshot(sid, state?.todoPhases, stateToken);
       const busy = data.running && state
         && (state.isStreaming || state.isPromptRunning || state.isCompacting || state.isHandoffRunning);
-      if (busy || !agentRunningRef.current) return;
+      if (busy || !run.running) return;
       if (state) {
         if (state.systemPrompt !== undefined) setSystemPrompt(state.systemPrompt ?? null);
         if (statusSeq === statusEventSeqRef.current && state.extensionStatuses !== undefined) setExtensionStatuses(state.extensionStatuses ?? []);
@@ -446,7 +424,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     } catch {
       // Network still down — the next poll / visibility / online tick retries.
     }
-  }, [applyTodoSnapshot, finishPromptWithoutStream, agentRunningRef, promptRunIdRef, setCompaction, setContextUsage, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setIsCompacting, setQueuedMessages, setSubagents, setSystemPrompt, todoSeqRef]);
+  }, [applyTodoSnapshot, finishPromptWithoutStream, run, setCompaction, setContextUsage, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setIsCompacting, setQueuedMessages, setSubagents, setSystemPrompt, todoSeqRef]);
   /**
    * 이 화면 밖에서 이미 시작된 run에 다시 붙는다. 업데이트 자동 Wake처럼 서버만 아는 run은
    * 유휴 화면에 아무 신호도 주지 않는다 — 초기 snapshot은 한 번뿐이고 주 스트림은 화면이
@@ -459,12 +437,10 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     if (
       !agentState?.running || !state
       || sessionIdRef.current !== sid
-      || agentRunningRef.current
+      || run.running
       || !(state.isStreaming || state.isPromptRunning || state.isHandoffRunning)
     ) return false;
-    sdkAgentActiveRef.current = Boolean(state.isStreaming);
-    rpcPromptPendingRef.current = Boolean(state.isPromptRunning);
-    agentRunningRef.current = true;
+    run.step("adopt", Boolean(state.isStreaming), Boolean(state.isPromptRunning));
     setAgentRunning(true);
     setAgentPhase(state.isStreaming ? { kind: "waiting_model" } : { kind: "running_command" });
     dispatch({ type: "start" });
@@ -472,8 +448,8 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     void connectEvents(sid);
     if (!state.isStreaming && state.isPromptRunning) void waitForPromptSettlement(sid);
     return true;
-  }, [connectEvents, loadSession, waitForPromptSettlement, agentRunningRef, dispatch, liveToolKeysRef, rpcPromptPendingRef, sdkAgentActiveRef, sessionIdRef, setAgentPhase, setAgentRunning]);
-  const refreshContextUsage = useCallback(async (sid: string, runId = promptRunIdRef.current) => {
+  }, [connectEvents, loadSession, waitForPromptSettlement, run, dispatch, liveToolKeysRef, sessionIdRef, setAgentPhase, setAgentRunning]);
+  const refreshContextUsage = useCallback(async (sid: string, runId = run.id) => {
     const requestId = contextUsageRequestIdRef.current + 1;
     contextUsageRequestIdRef.current = requestId;
     try {
@@ -483,7 +459,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       if (
         requestId !== contextUsageRequestIdRef.current
         || sessionIdRef.current !== sid
-        || promptRunIdRef.current !== runId
+        || run.id !== runId
       ) return;
       const next = data.state?.contextUsage;
       if (next === undefined) return;
@@ -493,7 +469,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     } catch {
       // The next refresh retries; state reconciliation owns error recovery.
     }
-  }, [contextUsageRequestIdRef, promptRunIdRef, sessionIdRef, setContextUsage]);
+  }, [contextUsageRequestIdRef, run, sessionIdRef, setContextUsage]);
 
   // The banner's clock starts when compaction is first seen here - an event, the
   // user's own /compact, or the state read on reload - and stops with it.
@@ -541,7 +517,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       const sid = sessionIdRef.current;
       if (!sid) return;
       if (sessionSnapshotSourceRef.current) connectSessionSnapshots(sid);
-      if (agentRunningRef.current) {
+      if (run.running) {
         if (!eventConnectionAttemptRef.current?.pending) void connectEvents(sid);
         void reconcileAgentState(sid);
       } else if ((event as CustomEvent<{ runningSessionIds?: string[] }>).detail.runningSessionIds?.includes(sid)) {
@@ -552,7 +528,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     };
     window.addEventListener("cuelo:connection-restored", resume);
     return () => window.removeEventListener("cuelo:connection-restored", resume);
-  }, [adoptRunningSession, agentRunningRef, connectEvents, connectSessionSnapshots, eventConnectionAttemptRef, eventSourceRef, reconcileAgentState, sessionIdRef, sessionSnapshotSourceRef]);
+  }, [adoptRunningSession, run, connectEvents, connectSessionSnapshots, eventConnectionAttemptRef, eventSourceRef, reconcileAgentState, sessionIdRef, sessionSnapshotSourceRef]);
 
   useEffect(() => {
     if (agentRunning) return;
@@ -562,16 +538,16 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     const onUpdateWake = (event: Event) => {
       const sid = sessionIdRef.current;
       const target = (event as CustomEvent<{ sessionId?: unknown }>).detail?.sessionId;
-      if (!sid || target !== sid || agentRunningRef.current) return;
+      if (!sid || target !== sid || run.running) return;
       void adoptRunningSession(sid).then((attached) => {
-        if (!attached && sessionIdRef.current === sid && !agentRunningRef.current) void loadSession(sid);
+        if (!attached && sessionIdRef.current === sid && !run.running) void loadSession(sid);
       });
     };
     window.addEventListener(UPDATE_WAKE_EVENT, onUpdateWake);
     return () => {
       window.removeEventListener(UPDATE_WAKE_EVENT, onUpdateWake);
     };
-  }, [agentRunning, adoptRunningSession, loadSession, agentRunningRef, sessionIdRef]);
+  }, [agentRunning, adoptRunningSession, loadSession, run, sessionIdRef]);
   // The main stream handles every run it is open for: this view's own prompts (they mark the
   // view running before sending) and runs inside the idle grace. Past the grace only the entries
   // stream still hears the server, so its run start re-attaches here the way F5 would: adopt a
@@ -579,13 +555,13 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
   serverRunStartRef.current = (sid) => {
     if (
       sessionIdRef.current !== sid
-      || agentRunningRef.current
+      || run.running
       || eventSourceRef.current
       || serverRunAdoptRef.current
     ) return;
     const adopting = adoptRunningSession(sid)
       .then(async (attached) => {
-        if (!attached && sessionIdRef.current === sid && !agentRunningRef.current) await loadSession(sid);
+        if (!attached && sessionIdRef.current === sid && !run.running) await loadSession(sid);
       })
       .catch(() => {})
       .finally(() => {
@@ -594,14 +570,13 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     serverRunAdoptRef.current = adopting;
   };
 
-
   useEffect(() => {
-    agentRunningRef.current = agentRunning;
-  }, [agentRunning, agentRunningRef]);
+    run.step("command", agentRunning);
+  }, [agentRunning, run]);
 
   return {
     cancelEventStreamGrace, closeEvents, closeSessionSnapshots, connectSessionSnapshots, connectEvents,
-    ensureEventsConnected, settleUiStage, resetCompletion, notifyAgentEnd, notifyPromptStage,
+    ensureEventsConnected, settleUiStage, resetCompletion, notifyAgentEnd,
     scheduleEventStreamClose, waitForPromptSettlement, waitForBashSettlement, refreshContextUsage,
   };
 }

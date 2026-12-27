@@ -10,6 +10,7 @@ import { ProviderIcon } from "../models-config/LazyProviderIcon";
 import { useAnswerStatusText } from "../answer-status/i18n";
 import type { AttachedImage } from "./attachments";
 import { MODEL_DROPDOWN_MAX_HEIGHT_PX } from "./ModelPicker";
+import { THINKING_LEVELS, thinkingLabel, thinkingOptions } from "./session-options";
 
 /* The chips and buttons of the composer's action bar, apart from the model picker. */
 
@@ -18,9 +19,6 @@ const TOOL_PRESET_MAP: Record<"off" | "default" | "full", "none" | "default" | "
 const DEFAULT_TOOL_LABEL = PRESET_DEFAULT.join(" · ");
 const FULL_TOOL_ADDITIONS = PRESET_FULL.filter((name) => !PRESET_DEFAULT.includes(name)).join(" · ");
 
-const THINKING_LEVELS = ["auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
-/** 「Auto, 최대 X」로 내놓는 상한. 모델이 지원하는 것만 보인다. */
-const THINKING_CEILING_CHOICES = ["low", "medium", "high", "xhigh", "max"] as const satisfies readonly ThinkingCeiling[];
 const THINKING_LEVEL_DESC_KEYS: Record<typeof THINKING_LEVELS[number], string> = {
   auto: "chat.thinkingAuto", off: "chat.thinkingOff", minimal: "chat.thinkingMinimal", low: "chat.thinkingLow",
   medium: "chat.thinkingMedium", high: "chat.thinkingHigh", xhigh: "chat.thinkingXhigh", max: "chat.thinkingMax",
@@ -265,21 +263,8 @@ export function ThinkingChip({
   };
   // 칩에는 고른 값(auto, auto ≤ X, 구체 level)만 쓴다. Auto가 실제로 정한 강도는 옆의
   // 읽기 전용 표기(currentReasoningText)가 따로 보여 준다.
-  const thinkingDisplayLabel = (() => {
-    const lvl = thinkingLevel ?? "auto";
-    if (lvl === "auto") {
-      return thinkingCeiling ? `auto ≤ ${mappedThinkingLevel(thinkingCeiling) ?? thinkingCeiling}` : "auto";
-    }
-    if (!thinkingLevelMap) return lvl;
-    return thinkingLevelMap[lvl] ?? lvl;
-  })();
-  // 추론 칩 목록: auto, 「auto ≤ X」, off, 그 모델이 지원하는 구체 level 순서.
-  const supportsThinkingLevel = (lvl: string) => !availableThinkingLevels || availableThinkingLevels.includes(lvl);
-  const thinkingChoices = [
-    { level: "auto" as const, ceiling: null },
-    ...THINKING_CEILING_CHOICES.filter(supportsThinkingLevel).map((ceiling) => ({ level: "auto" as const, ceiling })),
-    ...THINKING_LEVELS.filter((lvl) => lvl !== "auto" && supportsThinkingLevel(lvl)).map((level) => ({ level, ceiling: null })),
-  ];
+  const thinkingDisplayLabel = thinkingLabel(thinkingLevel ?? "auto", thinkingCeiling, thinkingLevelMap);
+  const thinkingChoices = thinkingOptions(availableThinkingLevels);
   return (
               <div ref={thinkingDropdownRef} style={{ position: "relative", flexShrink: 0, minWidth: 0 }}>
                 <button

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
 import { createKoreanReplyGuard } from "../Tools/OMP_Global_Config/agent/extensions/korean-reply-guard";
 import timeMatters from "../Tools/OMP_Global_Config/agent/extensions/time-matters";
-import { attachReplyTranslations, REPLY_TRANSLATION_CUSTOM_TYPE } from "./reply-translation";
+import { attachReplyTranslations, replySourceHash, REPLY_TRANSLATION_CUSTOM_TYPE } from "./reply-translation";
 import { buildTranscriptRenderPlan, partitionTranscriptPlan } from "./transcript-plan";
 import type { AgentMessage, AssistantMessage, CustomMessage } from "./types";
 
@@ -92,6 +92,29 @@ describe("attachReplyTranslations", () => {
       const processIdx = process.flatMap((group) => group.entries.map((entry) => entry.idx));
       expect(processIdx).toContain(2);
       expect(processIdx).not.toContain(3);
+    }
+  });
+
+  test("only earlier sources count; duplicate hashes use exact timestamps and unresolved links stay visible", () => {
+    const first = assistant("abc\uD800", 0, [{ type: "text", text: "" }, { type: "text", text: "한글😀" }]);
+    const next = { ...first, timestamp: 1.25 };
+    const hash = replySourceHash(first.content);
+    const link = (text: string, sourceTimestamp: number, sourceHash?: string): CustomMessage => ({
+      role: "custom", customType: REPLY_TRANSLATION_CUSTOM_TYPE, display: true,
+      content: `[한국어 번역]\n${text}`, details: { sourceTimestamp, sourceHash },
+    });
+    const history: AgentMessage[] = [
+      link("before", 0, hash), first, link("first", 99, hash), next, link("second", 1.25, hash),
+      link("ambiguous", 99, hash), assistant("different", 1.25), link("time only", 1.25),
+      link("nan", NaN), assistant("third", -1), link("third", -1), link("last", -0, hash),
+    ];
+    for (const padding of [0, 30]) {
+      const result = attachReplyTranslations([...history, ...Array.from({ length: padding }, () => user("later"))]);
+      expect(translationOf(result, 1)).toEqual({ kind: "translated", text: "last", original: "abc\uD800\n\n한글😀" });
+      expect(translationOf(result, 3)?.text).toBe("second");
+      expect(translationOf(result, 9)?.text).toBe("third");
+      expect(result[2]).toBe(history[2]);
+      for (const i of [0, 5, 7, 8]) expect((result[i] as CustomMessage).details).toBeUndefined();
     }
   });
 });

@@ -2,13 +2,29 @@ import type { GoalModeState } from "@oh-my-pi/pi-coding-agent/goals/state";
 import { cfgGoalContinuationModes, cfgGoalEnabled } from "@oh-my-pi/pi-coding-agent/goals/settings";
 import type { Goal } from "@oh-my-pi/pi-coding-agent/tools/details/goal";
 import type { GoalModeSession, GoalStatusInfo } from "./omp-types";
-import { continuationEvent } from "./native/runs.rules";
+import { agent, canContinue, Clock, GoalAction, GoalEffect, GoalEvent, GoalFact, GoalOp, SessionRuntime } from "./native/agent";
 
 export type { GoalStatusInfo } from "./omp-types";
 
 export type GoalSubcommand = "set" | "show" | "pause" | "resume" | "drop" | "budget";
 
-const GOAL_SUBCOMMANDS = new Set<GoalSubcommand>(["set", "show", "pause", "resume", "drop", "budget"]);
+const subcommands = new Map<GoalSubcommand, GoalOp>([
+  ["show", GoalOp.Show], ["set", GoalOp.Set], ["pause", GoalOp.Pause], ["resume", GoalOp.Resume],
+  ["drop", GoalOp.Drop], ["budget", GoalOp.Budget],
+]);
+const refusals = [
+  "", "Goal mode is disabled. Enable it in settings (goal.enabled).", "Exit plan mode first.",
+  "Usage: /goal <objective>, or /goal set <objective>.",
+  "Goal mode is already active. Use /goal set to replace it, or /goal drop to start over.",
+  "Usage: /goal set <objective>", "Resume the current goal first, or drop it before setting a new objective.",
+  "No active goal to pause.", "No paused goal to resume.", "No goal to drop.",
+  "Resume the goal before adjusting the budget.", "No active goal.", "Goal is already complete.", "Usage: /goal budget <N|off>",
+];
+
+export function latestModeChange(session: GoalModeSession) {
+  const entries = session.sessionManager.getEntries() as Array<{ type?: string; mode?: string; data?: Record<string, unknown> }>;
+  return entries.findLast(entry => entry?.type === "mode_change");
+}
 
 /**
  * Run modes whose name in `goal.continuationModes` enables auto-continuation
@@ -36,7 +52,7 @@ export function parseGoalCommand(args: string): { sub?: GoalSubcommand; rest: st
   const match = /^(\S+)(?:\s+([\s\S]*))?$/.exec(trimmed);
   if (!match) return { rest: trimmed };
   const first = match[1].toLowerCase();
-  if (GOAL_SUBCOMMANDS.has(first as GoalSubcommand)) {
+  if (subcommands.has(first as GoalSubcommand)) {
     return { sub: first as GoalSubcommand, rest: match[2]?.trim() ?? "" };
   }
   return { rest: trimmed };
@@ -156,20 +172,11 @@ export class GoalModeController {
   /** Tool set to restore on exit; also marks "we entered the mode". */
   #previousTools: string[] | undefined;
   #continuationTimer: ReturnType<typeof setTimeout> | undefined;
-  #continuationInFlight = false;
-  #turnHadToolCalls = false;
-  #suppressNextContinuation = false;
-  /**
-   * Set by an operator abort. The SDK pauses the goal only after the turn ends,
-   * so `agent_end` can arrive while the goal still reads active; this holds the
-   * loop until the operator re-arms it (a real prompt, or goal start/set/resume).
-   * Internal events (tool activity, goal_updated, budget) never clear it.
-   */
-  #abortStop = false;
-  #disposed = false;
+  readonly #runtime: SessionRuntime;
   #restorePromise: Promise<void> | undefined;
 
-  constructor(session: GoalModeSession, options: GoalModeControllerOptions) {
+  constructor(session: GoalModeSession, options: GoalModeControllerOptions, runtime = new SessionRuntime()) {
+    this.#runtime = runtime;
     this.#session = session;
     this.#options = options;
   }
@@ -184,12 +191,11 @@ export class GoalModeController {
 
   /** The next continuation turn is waiting out its grace period. */
   get continuationScheduled(): boolean {
-    return this.#continuationTimer !== undefined;
+    return !!this.#runtime.goal(GoalEvent.Scheduled);
   }
 
   dispose(): void {
-    this.#disposed = true;
-    this.#cancelContinuation();
+    this.#apply(this.#runtime.goal(GoalEvent.Dispose));
   }
 
   /**
@@ -205,26 +211,32 @@ export class GoalModeController {
 
   async #restore(): Promise<void> {
     if (this.#session.getGoalModeState?.()) return;
-    const mode = this.#latestModeChange();
-    if (mode?.mode !== "goal" && mode?.mode !== "goal_paused") return;
-
-    if (!this.#goalSettingEnabled()) {
-      this.#session.goalRuntime.clearAccounting();
-      this.#session.sessionManager.appendModeChange("none");
-      return;
+    const mode = latestModeChange(this.#session);
+    const recorded = mode?.mode === "goal" || mode?.mode === "goal_paused";
+    const goal = recorded ? goalFromModeData(mode.data) : undefined;
+    const next = agent().goal_command(GoalOp.Restore, (recorded ? GoalFact.Recorded : 0)
+      | (goal ? GoalFact.Arg : 0) | (recorded && !this.#goalSettingEnabled() ? GoalFact.Disabled : 0));
+    switch (next) {
+      case GoalAction.None: return;
+      case GoalAction.Clear:
+        this.#session.goalRuntime.clearAccounting();
+        this.#session.sessionManager.appendModeChange("none");
+        return;
+      case GoalAction.Forget:
+        this.#session.sessionManager.appendModeChange("none");
+        return;
+      case GoalAction.Restore:
+        if (!goal) throw new Error("Missing goal record");
+        this.#session.setGoalModeState?.({ enabled: mode?.mode === "goal", mode: "active", goal });
+        break;
+      default: throw new Error(`Unexpected goal recovery: ${next}`);
     }
-    const goal = goalFromModeData(mode.data);
-    if (!goal) {
-      this.#session.sessionManager.appendModeChange("none");
-      return;
-    }
-    this.#session.setGoalModeState?.({ enabled: mode.mode === "goal", mode: "active", goal });
     const restored = await this.#session.goalRuntime.onThreadResumed();
-    if (!restored?.goal) return;
-    // RPC startup restores recorded tool selections before this controller.
-    // Other startup paths still need the legacy goal-tool registration.
-    if (this.#options.restoredToolSelection) this.#previousTools = this.#session.getEnabledToolNames().filter((name) => name !== "goal");
-    else await this.#addGoalTool();
+    const tools = agent().goal_command(GoalOp.Restored, (restored?.goal ? GoalFact.Recorded : 0)
+      | (this.#options.restoredToolSelection ? GoalFact.RestoredTools : 0));
+    if (tools === GoalAction.None) return;
+    this.#previousTools = this.#baseTools();
+    if (tools === GoalAction.Install) await this.#install(this.#previousTools);
     this.#notifyStatus();
   }
 
@@ -233,35 +245,58 @@ export class GoalModeController {
     // A goal persisted by an earlier run is restored in the background at
     // attach; act on the settled state, not a half-restored one.
     await this.restore().catch(() => {});
-    if (!this.#goalSettingEnabled()) {
-      return this.#fail("Goal mode is disabled. Enable it in settings (goal.enabled).");
-    }
-    if (this.#session.getPlanModeState?.()?.enabled) {
-      return this.#fail("Exit plan mode first.");
-    }
-
     const { sub, rest } = parseGoalCommand(args);
-    switch (sub) {
-      case "show": return this.#show();
-      case "pause": return await this.#pause();
-      case "resume": return await this.#resume();
-      case "drop": return await this.#drop();
-      case "budget": return await this.#budget(rest);
-      case "set": return await this.#set(rest);
-      default: break;
+    const op = sub ? subcommands.get(sub)! : GoalOp.Bare;
+    const decision = agent().goal_command(op, this.#facts()
+      | (this.#goalSettingEnabled() ? 0 : GoalFact.Disabled)
+      | (this.#session.getPlanModeState?.()?.enabled ? GoalFact.Plan : 0) | (rest ? GoalFact.Arg : 0));
+    if (decision < 0) return this.#fail(refusals[-decision]);
+    const runtime = this.#session.goalRuntime;
+    switch (decision) {
+      case GoalAction.Show: {
+        const status = this.getStatus();
+        return status ? { message: formatGoalStatus(status), status } : this.#fail("No goal set.");
+      }
+      case GoalAction.Create:
+      case GoalAction.Resume:
+      case GoalAction.Replace: {
+        const replacing = decision === GoalAction.Replace;
+        const resuming = decision === GoalAction.Resume;
+        const tools = replacing ? undefined : this.#baseTools();
+        const state = resuming ? await runtime.resumeGoal() : replacing
+          ? await runtime.replaceGoal({ objective: rest }) : await runtime.createGoal({ objective: rest });
+        if (tools) {
+          this.#previousTools = tools;
+          await this.#install(tools);
+        }
+        this.#session.setGoalModeState?.(state);
+        const event = resuming ? GoalEvent.Resume : replacing ? GoalEvent.Replace : GoalEvent.Create;
+        const effects = this.#runtime.goal(event, +this.#session.isStreaming);
+        if (effects & GoalEffect.Steer) await this.#session.sendGoalModeContext({ deliverAs: "steer" });
+        this.#apply(effects);
+        if (resuming) return { message: "Goal mode resumed.", status: this.getStatus() };
+        return { message: replacing ? "Goal replaced." : "Goal mode enabled.", prompt: rest, status: this.getStatus() };
+      }
+      case GoalAction.Pause:
+      case GoalAction.Drop: {
+        const pause = decision === GoalAction.Pause;
+        if (pause) await runtime.pauseGoal();
+        else await runtime.dropGoal();
+        await this.#exit(false);
+        return { message: pause ? "Goal mode paused." : "Goal dropped.", status: this.getStatus() };
+      }
+      case GoalAction.Budget: {
+        const { budget, error } = parseGoalBudget(rest);
+        if (error) return this.#fail(error);
+        await runtime.onBudgetMutated(budget);
+        this.#apply(this.#runtime.goal(GoalEvent.Budget));
+        return {
+          message: budget === undefined ? "Goal budget cleared." : `Goal budget set to ${budget.toLocaleString()}.`,
+          status: this.getStatus(),
+        };
+      }
+      default: throw new Error(`Unexpected goal command: ${decision}`);
     }
-
-    const state = this.#session.getGoalModeState?.();
-    // A bare `/goal` with a goal already recorded reports it: the TUI opens a
-    // menu here, and this host has no menu to open.
-    if (!rest) return state ? this.#show() : this.#fail("Usage: /goal <objective>, or /goal set <objective>.");
-    if (state?.enabled) {
-      return this.#fail("Goal mode is already active. Use /goal set to replace it, or /goal drop to start over.");
-    }
-    if (this.#pausedGoal()) {
-      return this.#fail("Resume the current goal first, or drop it before setting a new objective.");
-    }
-    return await this.#start(rest);
   }
 
   /**
@@ -270,180 +305,60 @@ export class GoalModeController {
    * agent loses the ability to complete or drop the goal it is working on.
    */
   reconcileToolNames(toolNames: string[]): string[] {
-    if (!this.enabled && !this.#pausedGoal()) return toolNames;
+    if (agent().goal_command(GoalOp.Reconcile, this.#facts()) !== GoalAction.KeepTool) return toolNames;
     this.#previousTools = toolNames.filter((name) => name !== "goal");
     return [...new Set([...toolNames, "goal"])];
   }
 
   /** A real prompt from the operator means the next continuation is wanted. */
   onUserPrompt(): void {
-    this.#suppressNextContinuation = false;
-    this.#abortStop = false;
-    this.#cancelContinuation();
+    this.#apply(this.#runtime.goal(GoalEvent.User));
   }
 
   onAbort(): void {
-    this.#abortStop = true;
-    this.#cancelContinuation();
+    this.#apply(this.#runtime.goal(GoalEvent.Abort));
   }
 
-  #advanceTurn(event: 0 | 1 | 2): void {
-    const flags = continuationEvent(event, +this.#suppressNextContinuation, +this.#turnHadToolCalls, +this.#continuationInFlight);
-    if (flags !== null) {
-      this.#suppressNextContinuation = !!(flags & 1);
-      this.#turnHadToolCalls = !!(flags & 2);
-      this.#continuationInFlight = !!(flags & 4);
-    } else if (event === 0) {
-      this.#turnHadToolCalls = false;
-    } else if (event === 1) {
-      this.#turnHadToolCalls = true;
-      if (!this.#continuationInFlight) this.#suppressNextContinuation = false;
-    } else if (this.#continuationInFlight) {
-      this.#suppressNextContinuation = !this.#turnHadToolCalls;
-      this.#continuationInFlight = false;
-    }
+  #facts() {
+    const state = this.#session.getGoalModeState?.();
+    return (state ? GoalFact.Recorded : 0) | (state?.enabled ? GoalFact.Enabled : 0)
+      | (state?.goal?.status === "paused" ? GoalFact.Paused : 0)
+      | (state?.goal?.status === "complete" ? GoalFact.Complete : 0);
   }
 
   async handleSessionEvent(event: { type: string; [key: string]: unknown }): Promise<void> {
+    let effects: number;
     switch (event.type) {
-      case "agent_start":
-        this.#advanceTurn(0);
-        this.#cancelContinuation();
-        return;
-      case "tool_execution_start":
-        this.#advanceTurn(1);
-        return;
+      case "agent_start": effects = this.#runtime.goal(GoalEvent.Start); break;
+      case "tool_execution_start": effects = this.#runtime.goal(GoalEvent.Tool); break;
+      case "agent_end":
+        effects = this.#runtime.goal(GoalEvent.End, this.#session.getGoalModeState?.()?.mode === "exiting" ? 8 : 0);
+        break;
       case "goal_updated": {
         const state = event.state as GoalModeState | undefined;
-        if (state?.goal?.status === "dropped") {
-          await this.#exit({ reason: "dropped" });
-          return;
-        }
-        // The goal tool can enable the mode without going through a command
-        // (the agent calling `goal create`). Record the tool set to restore so
-        // exiting does not leave the goal tool behind.
-        if (state?.enabled && !this.#previousTools) {
-          this.#previousTools = this.#session.getEnabledToolNames().filter((name) => name !== "goal");
-        }
-        // An interrupted turn pauses the goal inside the SDK, which is what
-        // stops the loop after the operator aborts.
-        if (!state?.enabled) this.#cancelContinuation();
-        this.#notifyStatus();
-        return;
+        effects = this.#runtime.goal(GoalEvent.Update, (state?.goal?.status === "dropped" ? 1 : 0)
+          | (state?.enabled ? 2 : 0) | (this.#previousTools ? 4 : 0));
+        break;
       }
-      case "agent_end": {
-        // Repeating a continuation that produced no tool calls would loop.
-        this.#advanceTurn(2);
-        if (this.#session.getGoalModeState?.()?.mode === "exiting") {
-          await this.#exit({ reason: "completed" });
-          return;
-        }
-        this.#scheduleContinuation();
-        return;
-      }
-      default:
-        return;
+      default: return;
     }
+    if (effects & (GoalEffect.Dropped | GoalEffect.Completed)) {
+      await this.#exit(!!(effects & GoalEffect.Completed));
+    } else this.#apply(effects);
   }
 
-  // --------------------------------------------------------------------------
-  // Subcommands
-  // --------------------------------------------------------------------------
-
-  #show(): GoalCommandResult {
-    const status = this.getStatus();
-    if (!status) return this.#fail("No goal set.");
-    return { message: formatGoalStatus(status), status };
+  #baseTools() {
+    return this.#session.getEnabledToolNames().filter(name => name !== "goal");
   }
 
-  async #set(rest: string): Promise<GoalCommandResult> {
-    if (!rest) return this.#fail("Usage: /goal set <objective>");
-    if (!this.enabled && this.#pausedGoal()) {
-      return this.#fail("Resume the current goal first, or drop it before setting a new objective.");
-    }
-    if (!this.enabled) return await this.#start(rest);
-
-    const state = await this.#session.goalRuntime.replaceGoal({ objective: rest });
-    this.#session.setGoalModeState?.(state);
-    this.#suppressNextContinuation = false;
-    this.#abortStop = false;
-    if (this.#session.isStreaming) {
-      await this.#session.sendGoalModeContext({ deliverAs: "steer" });
-    }
-    return { message: "Goal replaced.", prompt: rest, status: this.getStatus() };
+  #install(tools: string[]) {
+    return this.#session.setActiveToolsByName([...new Set([...tools, "goal"])]);
   }
 
-  async #start(objective: string): Promise<GoalCommandResult> {
-    const previousTools = this.#session.getEnabledToolNames().filter((name) => name !== "goal");
-    const state = await this.#session.goalRuntime.createGoal({ objective });
-    this.#previousTools = previousTools;
-    await this.#session.setActiveToolsByName([...new Set([...previousTools, "goal"])]);
-    this.#session.setGoalModeState?.(state);
-    this.#suppressNextContinuation = false;
-    this.#abortStop = false;
-    if (this.#session.isStreaming) {
-      await this.#session.sendGoalModeContext({ deliverAs: "steer" });
-    }
-    this.#notifyStatus();
-    return { message: "Goal mode enabled.", prompt: objective, status: this.getStatus() };
-  }
-
-  async #pause(): Promise<GoalCommandResult> {
-    if (!this.enabled) return this.#fail("No active goal to pause.");
-    await this.#session.goalRuntime.pauseGoal();
-    await this.#exit({ reason: "paused" });
-    return { message: "Goal mode paused.", status: this.getStatus() };
-  }
-
-  async #resume(): Promise<GoalCommandResult> {
-    if (!this.#pausedGoal()) return this.#fail("No paused goal to resume.");
-    const previousTools = this.#session.getEnabledToolNames().filter((name) => name !== "goal");
-    const state = await this.#session.goalRuntime.resumeGoal();
-    this.#previousTools = previousTools;
-    await this.#session.setActiveToolsByName([...new Set([...previousTools, "goal"])]);
-    this.#session.setGoalModeState?.(state);
-    this.#suppressNextContinuation = false;
-    this.#abortStop = false;
-    this.#notifyStatus();
-    this.#scheduleContinuation();
-    return { message: "Goal mode resumed.", status: this.getStatus() };
-  }
-
-  async #drop(): Promise<GoalCommandResult> {
-    if (!this.enabled && !this.#pausedGoal()) return this.#fail("No goal to drop.");
-    await this.#session.goalRuntime.dropGoal();
-    await this.#exit({ reason: "dropped" });
-    return { message: "Goal dropped.", status: this.getStatus() };
-  }
-
-  async #budget(rest: string): Promise<GoalCommandResult> {
-    const state = this.#session.getGoalModeState?.();
-    if (!this.enabled || !state?.enabled) {
-      return this.#fail(this.#pausedGoal() ? "Resume the goal before adjusting the budget." : "No active goal.");
-    }
-    if (state.goal.status === "complete") return this.#fail("Goal is already complete.");
-    if (!rest) return this.#fail("Usage: /goal budget <N|off>");
-
-    const { budget, error } = parseGoalBudget(rest);
-    if (error) return this.#fail(error);
-    await this.#session.goalRuntime.onBudgetMutated(budget);
-    this.#suppressNextContinuation = false;
-    this.#notifyStatus();
-    this.#scheduleContinuation();
-    return {
-      message: budget === undefined ? "Goal budget cleared." : `Goal budget set to ${budget.toLocaleString()}.`,
-      status: this.getStatus(),
-    };
-  }
-
-  // --------------------------------------------------------------------------
-  // Mode transitions
-  // --------------------------------------------------------------------------
-
-  async #exit(options: { reason: "completed" | "paused" | "dropped" }): Promise<void> {
+  async #exit(completed: boolean): Promise<void> {
     const previousTools = this.#previousTools;
     if (previousTools) await this.#session.setActiveToolsByName(previousTools);
-    if (options.reason === "completed") {
+    if (completed) {
       const goal = this.#session.getGoalModeState?.()?.goal;
       this.#session.setGoalModeState?.(undefined);
       this.#session.sessionManager.appendModeChange("none");
@@ -455,66 +370,50 @@ export class GoalModeController {
       });
     }
     this.#previousTools = undefined;
-    this.#continuationInFlight = false;
-    this.#cancelContinuation();
-    this.#notifyStatus();
+    this.#apply(this.#runtime.goal(GoalEvent.Exit));
   }
 
-  async #addGoalTool(): Promise<void> {
-    const previousTools = this.#session.getEnabledToolNames().filter((name) => name !== "goal");
-    this.#previousTools = previousTools;
-    await this.#session.setActiveToolsByName([...new Set([...previousTools, "goal"])]);
-  }
-
-  // --------------------------------------------------------------------------
-  // Continuation loop
-  // --------------------------------------------------------------------------
-
-  #scheduleContinuation(): void {
-    this.#cancelContinuation();
-    if (this.#disposed || this.#abortStop) return;
-    if (!isGoalContinuationEnabled(cfgGoalContinuationModes.get(this.#session.settings))) return;
-    if (this.#session.getPlanModeState?.()?.enabled) return;
-    if (this.#suppressNextContinuation) return;
-    const state = this.#session.getGoalModeState?.();
-    if (!state?.enabled || state.goal.status !== "active") return;
-    if (!this.#session.goalRuntime.buildContinuationPrompt()) return;
-
-    this.#continuationTimer = setTimeout(() => {
+  #apply(effects: number) {
+    if (effects & GoalEffect.Cancel) {
+      clearTimeout(this.#continuationTimer);
       this.#continuationTimer = undefined;
-      void this.#runContinuation();
+    }
+    if (effects & GoalEffect.Save) this.#previousTools = this.#baseTools();
+    if (effects & GoalEffect.Notify) this.#notifyStatus();
+    if (!(effects & GoalEffect.Schedule)) return;
+    const ticket = this.#runtime.clock(Clock.Arm, 0, !!this.#continuation(false));
+    if (!ticket) return;
+    const timer = this.#continuationTimer = setTimeout(() => {
+      if (this.#continuationTimer === timer) this.#continuationTimer = undefined;
+      void this.#runContinuation(ticket);
     }, this.#options.continuationDelayMs ?? GOAL_CONTINUATION_DELAY_MS);
   }
 
-  async #runContinuation(): Promise<void> {
-    if (this.#disposed || this.#abortStop || this.#suppressNextContinuation) return;
-    // The timer can outlive the idle window that scheduled it: an operator
-    // prompt (or an extension) may have started a turn while it waited.
-    if (this.#options.isBusy()) return;
+  #continuation(firing: boolean) {
     const state = this.#session.getGoalModeState?.();
-    if (!state?.enabled || state.goal.status !== "active") return;
-    const prompt = this.#session.goalRuntime.buildContinuationPrompt();
-    if (!prompt) return;
+    if (!state?.enabled) return;
+    if (!canContinue(isGoalContinuationEnabled(cfgGoalContinuationModes.get(this.#session.settings)),
+      !!this.#session.getPlanModeState?.()?.enabled, state.goal.status === "active",
+      firing && this.#options.isBusy())) return;
+    return this.#session.goalRuntime.buildContinuationPrompt();
+  }
 
-    this.#continuationInFlight = true;
+  async #runContinuation(ticket: number): Promise<void> {
+    let prompt: string | undefined;
+    try {
+      prompt = this.#continuation(true);
+    } catch (error) {
+      this.#runtime.clock(Clock.Fire, ticket, false);
+      console.error("[cuelo] failed to prepare the goal continuation:", error);
+      return;
+    }
+    if (!this.#runtime.clock(Clock.Fire, ticket, !!prompt) || !prompt) return;
     try {
       await this.#options.runContinuation(prompt);
     } catch {
-      // A failed continuation must not wedge the loop: agent_end still fires
-      // for the operator's next turn, which reschedules from a clean state.
-      this.#continuationInFlight = false;
+      this.#runtime.clock(Clock.Rejected, ticket);
     }
   }
-
-  #cancelContinuation(): void {
-    if (!this.#continuationTimer) return;
-    clearTimeout(this.#continuationTimer);
-    this.#continuationTimer = undefined;
-  }
-
-  // --------------------------------------------------------------------------
-  // Helpers
-  // --------------------------------------------------------------------------
 
   #fail(error: string): GoalCommandResult {
     return { error, status: this.getStatus() };
@@ -522,24 +421,6 @@ export class GoalModeController {
 
   #goalSettingEnabled(): boolean {
     return cfgGoalEnabled.get(this.#session.settings) !== false;
-  }
-
-  #pausedGoal(): GoalModeState | undefined {
-    const state = this.#session.getGoalModeState?.();
-    if (!state?.goal || state.enabled || state.goal.status !== "paused") return undefined;
-    return state;
-  }
-
-  #latestModeChange(): { mode?: string; data?: Record<string, unknown> } | undefined {
-    const entries = this.#session.sessionManager.getEntries() as Array<{
-      type?: string;
-      mode?: string;
-      data?: Record<string, unknown>;
-    }>;
-    for (let index = entries.length - 1; index >= 0; index -= 1) {
-      if (entries[index]?.type === "mode_change") return entries[index];
-    }
-    return undefined;
   }
 
   #notifyStatus(): void {

@@ -87,38 +87,20 @@ if (["setup", "start", "health", "harness-diff", "harness-update"].includes(proc
 }
 
 const pkgDir = path.join(__dirname, "..");
-const nextDir = path.join(pkgDir, ".next");
-
-// Resolve next's CLI entry directly to avoid relying on .bin symlinks (which
-// may not exist when installed via npx/bunx).
-let nextBin;
-try {
-  nextBin = require.resolve("next/dist/bin/next", { paths: [pkgDir] });
-} catch {
-  // Fallback: locate next package root and derive the bin path manually.
-  try {
-    const nextPkg = require.resolve("next/package.json", { paths: [pkgDir] });
-    nextBin = path.join(path.dirname(nextPkg), "dist", "bin", "next");
-  } catch {
-    nextBin = path.join(pkgDir, "node_modules", "next", "dist", "bin", "next");
-  }
-}
-
+const distDir = path.resolve(pkgDir, process.env.CUELO_DIST_DIR || ".next");
+const serverBin = path.join(distDir, "cuelo", "serve.js");
 
 const { port, hostname, openBrowser, authenticated, resetPassword } = parseLaunchOptions();
 const loopbackHostnames = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
-// Resolved once here and handed to the server through the environment, so the
-// launcher and the Next.js process can never disagree about which credential
-// file is in force.
+// The CLI and the application must resolve the same credential file.
 const webAuthFile = resolveWebAuthFile();
 
-if (!fs.existsSync(nextDir)) {
+if (!fs.existsSync(serverBin)) {
   console.error("Build artifacts not found. Please report this issue.");
   process.exit(1);
 }
 
-// 소스 실행은 README의 별도 native patch 경로를 유지한다. tarball에는
-// 소스와 bun.lock이 없으므로 기존 patch --check로 실행 준비를 판정한다.
+// An installed tarball must already have its verified SDK and production build.
 const sourceCheckout = fs.existsSync(path.join(pkgDir, "bun.lock")) &&
   fs.existsSync(path.join(pkgDir, "app", "layout.tsx"));
 if (!sourceCheckout) {
@@ -161,7 +143,7 @@ async function setPasswordInteractively(intro) {
  * Settle password access before the server starts.
  *
  * A run that was asked to be locked must never come up unlocked, so the
- * credential is written first and `next start` is spawned afterwards.
+ * credential is written before the server process starts.
  */
 async function configurePasswordAccess() {
   const status = getWebAuthStatus({ file: webAuthFile });
@@ -211,26 +193,25 @@ function warnAboutExposure() {
 function startServer() {
   warnAboutExposure();
 
-  // `--bun` forces Bun's own runtime for next's CLI entry (it would otherwise
-  // hand shebang'd scripts to node). The omp SDK ships TypeScript sources and
-  // `bun:` builtins, so the API routes only resolve under Bun.
-  const child = spawn(bunPath, ["--bun", nextBin, "start", "-p", port, "-H", hostname], {
+  // Bun supplies HTTP and the TypeScript SDK to the embedded Rust server.
+  const child = spawn(bunPath, [serverBin], {
     cwd: pkgDir,
     stdio: ["inherit", "pipe", "inherit"],
     env: withLoopbackNoProxy({
       ...process.env,
+      NODE_ENV: "production",
+      PORT: port,
+      NEXT_RUNTIME: "nodejs",
       CUELO_HOSTNAME: hostname,
       CUELO_AUTH_FILE: webAuthFile,
       // Preserve the directory from which `cuelo` was launched so relative
       // project paths in the browser resolve against the user's shell cwd.
       CUELO_LAUNCH_CWD: process.cwd(),
-      // `next start` overwrites NODE_ENV and PORT inside the server; the agent's child shells get
-      // these launch-time values back instead (core patch `stripHostNextServerEnv`).
+      // Preserve the same child-shell environment boundary as the dev server.
       CUELO_SHELL_ENV_BASELINE: JSON.stringify({ NODE_ENV: process.env.NODE_ENV, PORT: process.env.PORT }),
     }),
   });
-  // 서비스 묶음(install.mjs start)이 다른 서비스가 죽어 이 프로세스를 내릴 때 next도 같이 내려간다. 넘기지 않으면 next가
-  // 고아로 남아 포트와 출력 파이프를 쥐고, install.mjs가 끝나지 못해 유닛 재시작이 일어나지 않는다(2026-10-08 실측).
+  // Forward service shutdown so streams and SDK sessions can drain.
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.on(signal, () => child.kill(signal));
   }

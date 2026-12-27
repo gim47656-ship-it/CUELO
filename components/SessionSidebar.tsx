@@ -1,4 +1,5 @@
 "use client";
+import { required, surface, dom, widget } from "@/components/workbench";
 
 import { useEffect, useMemo, useState, useCallback, type ReactNode } from "react";
 import { YearRecap } from "./YearRecap";
@@ -362,145 +363,119 @@ export function SessionSidebar({ sessionList, selectedSessionId, optimisticSessi
   return (
     // tabIndex -1: 탭 순서에 끼지 않되, 모달을 띄운 트리거가 메뉴와 함께
     // 사라졌을 때 초점을 돌려줄 수 있는 대상은 남겨 둔다.
-    <div className="session-navigator" tabIndex={-1} style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", outline: "none" }}>
-      {customPathOpen && (
-        <ProjectPicker
-          busy={customPathValidating}
-          error={customPathError}
-          onCancel={cancelCustomPath}
-          onSelect={(path) => void commitCustomPath(path)}
-        />
-      )}
-      {bulkClearScope && (
-        <BulkClearDialog
-          scope={bulkClearScope}
-          eligible={bulkClearEligible.length}
-          runningExcluded={bulkClearTargets.length - bulkClearEligible.length}
-          busy={bulkClearBusy}
-          error={bulkClearError}
-          onCancel={closeBulkClear}
-          onConfirm={() => void runBulkClear(bulkClearEligible)}
-        />
-      )}
-
-      <SidebarHeader
-        selectedCwd={selectedCwd}
-        handleNewSession={handleNewSession}
-        sessionRefreshDone={sessionRefreshDone}
-        refreshSessions={() => void loadSessions(false, true)}
-        showWorktreeSwitcher={showWorktreeSwitcher}
-        currentWt={currentWt}
-        issueReference={issueReference}
-        setIssueReference={setIssueReference}
-        issueBusy={issueBusy}
-        issueError={issueError}
-        setIssueError={setIssueError}
-        handleIssueSession={handleIssueSession}
-      />
-      <YearRecap />
-      {cloudProjects && !translatorOn && (
-        <button type="button" className="navigator-cloud-project" onClick={handleCustomPathClick}
-          style={{ margin: "10px 12px 0", minHeight: 44, flexShrink: 0, border: 0, borderRadius: "var(--radius-control)", background: "var(--bg)", color: "var(--text)", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
-          {t("cloudProjects.launch")}
-        </button>
-      )}
-
-
-      {/* The place itself is chosen in the shell's rail; the list only names it and carries its tools. */}
-      <NavigatorModeBar
-        translatorOn={translatorOn}
-        navigatorMode={navigatorMode}
-        showHiddenProjects={showHiddenProjects}
-        setShowHiddenProjects={setShowHiddenProjects}
-        hasHiddenProjects={hasHiddenProjects}
-        onAddProject={handleCustomPathClick}
-      />
-      {translatorOn && translatorPanel}
-      {!translatorOn && navigatorMode === "projects" && (
-        <ProjectSearch projectFilter={projectFilter} setProjectFilter={setProjectFilter} />
-      )}
-
-      {!translatorOn && navigatorMode === "projects" && (
-      <div
-        id="navigator-projects-panel"
-        className="navigator-session-list"
-        style={{ flex: "1 1 auto", overflowY: "auto", minHeight: 80, padding: "0 6px 10px" }}
-      >
-        {(loading || !projectRegistryLoaded) && (
-          <div style={{ padding: "12px 8px", color: "var(--text-muted)", fontSize: 12 }}>
-            {t("sidebar.loading")}
-          </div>
-        )}
-        {error && (
-          <div style={{ padding: "10px 8px", color: "var(--danger)", fontSize: 12 }}>
-            {error}
-          </div>
-        )}
-        {projectMutationError && (
-          <div style={{ padding: "10px 8px", color: "var(--danger)", fontSize: 12 }}>
-            {projectMutationError}
-          </div>
-        )}
-        {!loading && projectRegistryLoaded && !error && projectGroups.length === 0 && (
-          <div style={{ padding: "12px 8px", color: "var(--text-muted)", fontSize: 12 }}>
-            {normalizedProjectFilter ? t("sidebar.noMatchingProjects") : t("sidebar.noSessions")}
-          </div>
-        )}
-        {!loading && projectRegistryLoaded && projectSections.map((entry) => (
-          entry.kind === "temporary" ? (
-            <TemporaryProjectsRow
-              key="navigator-temporary-projects"
-              temporaryProjectsVisible={temporaryProjectsVisible}
-              temporaryProjectCount={temporaryProjectGroups.length}
-              temporaryProjectActivity={temporaryProjectActivity}
-              setTemporaryProjectsOpen={setTemporaryProjectsOpen}
-            />
-          ) : (
-            <ProjectGroup key={entry.group.project} group={entry.group} tree={projectTree} />
-          )
-        ))}
-      </div>
-      )}
-
-      {!translatorOn && (
-        <ArchivedSessionsSection
-          refreshKey={archiveRefreshKey}
-          selectedSessionId={selectedSessionId}
-          onSelectSession={handleSelectSessionFromList}
-          onRestored={handleSessionArchived}
-        />
-      )}
-
-      {!translatorOn && navigatorMode === "priority" && (
-        <PriorityPanel
-          loading={loading}
-          error={error}
-          priorityGroups={priorityGroups}
-          priorityStateGroups={priorityStateGroups}
-          countClearableSessions={countClearable}
-          scratchSessionBusy={scratchSessionBusy}
-          scratchSessionError={scratchSessionError}
-          handleNewScratchSession={handleNewScratchSession}
-          bulkClearBusy={bulkClearBusy}
-          setBulkClearError={setBulkClearError}
-          setBulkClearScope={setBulkClearScope}
-          resultReview={resultReview}
-          setResultReview={setResultReview}
-          resultsToCheck={resultsToCheck}
-          reviewFilterActive={reviewFilterActive}
-          setReviewFilterOn={setReviewFilterOn}
-          setKeptReviewId={setKeptReviewId}
-          selectedSessionId={selectedSessionId}
-          runningSessionIds={runningSessionIds}
-          waitingSessionIds={waitingSessionIds}
-          unreadSessionIds={unreadSessionIds}
-          pinnedSessionIds={pinnedSessionIds}
-          selectSessionFromReview={selectSessionFromReview}
-          handleSelectSessionFromList={handleSelectSessionFromList}
-          togglePinnedSession={togglePinnedSession}
-        />
-      )}
-
-    </div>
+    surface("navigator", [
+        customPathOpen,
+        bulkClearScope,
+        cloudProjects,
+        translatorOn,
+        navigatorMode === "projects",
+        loading,
+        projectRegistryLoaded,
+        error,
+        projectMutationError,
+        projectGroups.length === 0,
+        normalizedProjectFilter,
+        navigatorMode === "priority"
+    ], {
+      sessionNavigator: () => dom<"div">({
+        tabIndex: -1,
+        style: { display: "flex", flexDirection: "column", height: "100%", overflow: "hidden", outline: "none" },
+      }),
+      projectPicker: () => widget(ProjectPicker, {
+        busy: customPathValidating,
+        error: customPathError,
+        onCancel: cancelCustomPath,
+        onSelect: (path) => void commitCustomPath(path),
+      }),
+      bulkClearDialog: () => widget(BulkClearDialog, {
+        scope: required(bulkClearScope),
+        eligible: bulkClearEligible.length,
+        runningExcluded: bulkClearTargets.length - bulkClearEligible.length,
+        busy: bulkClearBusy,
+        error: bulkClearError,
+        onCancel: closeBulkClear,
+        onConfirm: () => void runBulkClear(bulkClearEligible),
+      }),
+      sidebarHeader: () => widget(SidebarHeader, {
+        selectedCwd,
+        handleNewSession,
+        sessionRefreshDone,
+        refreshSessions: () => void loadSessions(false, true),
+        showWorktreeSwitcher,
+        currentWt,
+        issueReference,
+        setIssueReference,
+        issueBusy,
+        issueError,
+        setIssueError,
+        handleIssueSession,
+      }),
+      yearRecap: () => widget(YearRecap, {}),
+      navigatorCloudProject: () => dom<"button">({
+        onClick: handleCustomPathClick,
+        style: { margin: "10px 12px 0", minHeight: 44, flexShrink: 0, border: 0, borderRadius: "var(--radius-control)", background: "var(--bg)", color: "var(--text)", fontSize: 13, fontWeight: 600, cursor: "pointer" },
+      }),
+      navigatorModeBar: () => widget(NavigatorModeBar, {
+        translatorOn,
+        navigatorMode,
+        showHiddenProjects,
+        setShowHiddenProjects,
+        hasHiddenProjects,
+        onAddProject: handleCustomPathClick,
+      }),
+      translatorPanel: () => translatorPanel,
+      projectSearch: () => widget(ProjectSearch, { projectFilter, setProjectFilter }),
+      navigatorSessionList: () => dom<"div">({ style: { flex: "1 1 auto", overflowY: "auto", minHeight: 80, padding: "0 6px 10px" } }),
+      loadingText: () => dom<"div">({ style: { padding: "12px 8px", color: "var(--text-muted)", fontSize: 12 } }),
+      errorText: () => dom<"div">({ style: { padding: "10px 8px", color: "var(--danger)", fontSize: 12 } }),
+      error: () => error,
+      projectMutationError: () => projectMutationError,
+      projectSectionsRows: () => projectSections.map((entry) => (
+        entry.kind === "temporary" ? (
+          <TemporaryProjectsRow
+            key="navigator-temporary-projects"
+            temporaryProjectsVisible={temporaryProjectsVisible}
+            temporaryProjectCount={temporaryProjectGroups.length}
+            temporaryProjectActivity={temporaryProjectActivity}
+            setTemporaryProjectsOpen={setTemporaryProjectsOpen}
+          />
+        ) : (
+          <ProjectGroup key={entry.group.project} group={entry.group} tree={projectTree} />
+        )
+      )),
+      archivedSessionsSection: () => widget(ArchivedSessionsSection, {
+        refreshKey: archiveRefreshKey,
+        selectedSessionId,
+        onSelectSession: handleSelectSessionFromList,
+        onRestored: handleSessionArchived,
+      }),
+      priorityPanel: () => widget(PriorityPanel, {
+        loading,
+        error,
+        priorityGroups,
+        priorityStateGroups,
+        countClearableSessions: countClearable,
+        scratchSessionBusy,
+        scratchSessionError,
+        handleNewScratchSession,
+        bulkClearBusy,
+        setBulkClearError,
+        setBulkClearScope,
+        resultReview,
+        setResultReview,
+        resultsToCheck,
+        reviewFilterActive,
+        setReviewFilterOn,
+        setKeptReviewId,
+        selectedSessionId,
+        runningSessionIds,
+        waitingSessionIds,
+        unreadSessionIds,
+        pinnedSessionIds,
+        selectSessionFromReview,
+        handleSelectSessionFromList,
+        togglePinnedSession,
+      }),
+    }, t)
   );
 }

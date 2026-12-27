@@ -1,0 +1,48 @@
+[package]
+name = "cuelo-studio"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "cuelo-studio"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[features]
+capture = ["rune/tooling"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["cpu-boot", "embedded-fonts", "text-edit", "virtual-list", "json", "partial-damage", "retained-paint", "a11y-tree", "uber-shaders", "png", "x11", "dbus", "accessibility", "headless", "desktop-shell", "webp"] }
+rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["markdown", "syntax"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+rune-el = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["text-edit"] }
+rune-layout = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
+rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
+js-sys = "=0.3.108"
+web-sys = { version = "=0.3.108", features = ["Document", "Window", "HtmlElement", "HtmlTextAreaElement", "HtmlInputElement", "Element", "Node", "Text", "Event", "EventTarget", "KeyboardEvent", "InputEvent", "FocusOptions", "DomRect", "CssStyleDeclaration", "MediaQueryList"] }
+wasm-bindgen = "=0.2.131"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = 2
+strip = true
+
+[profile.web]
+inherits = "release"
+strip = "debuginfo"
+opt-level = "s"
+codegen-units = 1
+panic = "abort"

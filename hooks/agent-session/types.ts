@@ -171,6 +171,8 @@ export interface UseAgentSessionOptions {
   newSessionAutoWorktree?: boolean;
   initialData?: SessionData | null;
   transitioning?: boolean;
+  /** Only a mounted DOM transcript owns browser scroll listeners. */
+  transcriptMounted?: boolean;
   onAgentEnd?: (completion: AgentCompletionResult) => void;
   onAttentionNeeded?: (request: BlockingExtensionUiRequest) => void;
   onSessionCreated?: (session: SessionInfo) => void;

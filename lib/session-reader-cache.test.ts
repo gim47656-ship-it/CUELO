@@ -45,7 +45,7 @@ test("listing caches follow modified, deleted and new session files", async (t) 
     SessionManager.listAll = originalListAll;
     globalThis.__ompSessionActivityCache = savedActivity;
     globalThis.__ompSessionFirstMessageCache = savedFirst;
-    globalThis.__ompSessionListCache = undefined;
+    globalThis.__cueloSessionCatalog = undefined;
     rmSync(dir, { recursive: true, force: true });
   });
   const list = async () => new Map((await listAllSessions({ force: true })).map((session) => [session.id, session]));

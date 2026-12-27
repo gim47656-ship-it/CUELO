@@ -12,12 +12,20 @@ on:
       - lib/omp-compatibility.test.mjs
       - native/**
       - lib/native/**
+      - lib/server/**
+      - lib/rpc/**
+      - lib/session-reader.ts
+      - app/api/agent/**
+      - app/api/sessions/**
       - .github/workflows/omp-compatibility.yml
   workflow_dispatch:
     inputs:
       candidate:
         description: CUELO commit with the candidate OMP pin (40 lowercase hex characters)
         required: true
+        type: string
+      baseline:
+        description: Earlier CUELO release with a different OMP pin (40 lowercase hex; defaults to the selected ref)
         type: string
 
 permissions:
@@ -37,7 +45,7 @@ jobs:
       # Hold the application and test suite fixed. Only the installed dependency
       # set varies, so tests introduced in a PR can run against the base core.
       REVISION: ${{ github.event_name == 'pull_request' && github.sha || inputs.candidate }}
-      BASE_REVISION: ${{ github.event.pull_request.base.sha || github.sha }}
+      BASE_REVISION: ${{ github.event.pull_request.base.sha || inputs.baseline || github.sha }}
       RUSTUP_TOOLCHAIN: "1.100.0"
     steps:
       - name: Require an immutable revision
@@ -64,11 +72,6 @@ jobs:
           sparse-checkout: |
             /package.json
             /bun.lock
-      - name: Apply the current release dependency set to the same app
-        if: matrix.track == 'current'
-        run: |
-          test "$(git -C .current-pins rev-parse HEAD)" = "$BASE_REVISION"
-          cp .current-pins/package.json .current-pins/bun.lock .
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
@@ -76,6 +79,22 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
+      - name: Apply only the baseline dependency pins to the same app
+        if: matrix.track == 'current'
+        env:
+          REQUIRE_DIFFERENT_CORE: ${{ inputs.baseline != '' }}
+        run: |
+          test "$(git -C .current-pins rev-parse HEAD)" = "$BASE_REVISION"
+          bun -e '
+            const base = await Bun.file(".current-pins/package.json").json();
+            const app = await Bun.file("package.json").json();
+            if (process.env.REQUIRE_DIFFERENT_CORE === "true" && base.cueloBuild.coreFork.commit === app.cueloBuild.coreFork.commit)
+              throw new Error("Explicit baseline and candidate must have different OMP pins");
+            for (const key of ["cueloBuild", "dependencies", "devDependencies", "optionalDependencies", "overrides", "patchedDependencies"])
+              app[key] = base[key];
+            await Bun.write("package.json", JSON.stringify(app, null, 2) + "\n");
+          '
+          cp .current-pins/bun.lock .
       - name: Rebuild candidate Rust and Rune modules before exercising the SDK
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
@@ -89,5 +108,9 @@ jobs:
       - name: Verify real SDK sessions and installed client protocol
         run: |
           test -s lib/omp-compatibility.test.mjs
-          bun test ./lib/omp-compatibility.test.mjs ./lib/client-contract.test.ts ./lib/goal-mode.test.mjs ./lib/rpc/events.test.ts ./lib/native/records.test.ts
+          bun test ./lib/omp-compatibility.test.mjs ./lib/client-contract.test.ts ./lib/goal-mode.test.mjs \
+            ./lib/rpc/events.test.ts ./lib/native/records.test.ts ./lib/session-reader.test.ts \
+            ./lib/session-reader-cache.test.ts ./lib/transcript-search.test.mjs ./lib/session-recall.test.mjs \
+            ./lib/session-response-cache.test.ts ./app/api/sessions/runtime-route.test.ts \
+            ./app/api/sessions/delete-live-session.test.ts './app/api/sessions/[id]/route.test.ts'
           bun run typecheck

@@ -1,8 +1,12 @@
+import { hasCredentialContext } from "./upkeep/dreaming";
 import {
   MAX_ATTACHED_IMAGES,
   isBase64ImageWithinLimits,
 } from "./image-attachments";
 import {
+  isAttachedDocumentWithinLimits,
+  isManagedAttachmentId,
+  parseDocumentPrompt,
   normalizeAttachedDocuments,
   updateAttachmentDraft,
   type AttachedDocument,
@@ -32,6 +36,12 @@ export type SubmissionOutcome = "accepted" | "returned" | "unknown";
 type DraftReferenceSender = (draftId: string, attachmentIds: string[], sentAttachmentIds: string[]) => Promise<unknown>;
 
 const drafts = new Map<string, ChatDraft>();
+// Only this document has a live receipt. The saved drafts themselves use
+// the existing reload/version/scope rules, not a second outbox or replay.
+const awaitingReceipt = new Map<string, string>();
+// The SDK queue deliberately omits upload IDs. Keep the binding only for
+// managed files submitted by this tab, under the same session/reload gate.
+const queuedUploads = new Map<string, readonly ChatDraftDocument[]>();
 const RELOAD_DRAFTS_KEY = "ompweb-drafts-for-reload-v1";
 let reloadDraftsRestored = false;
 
@@ -76,7 +86,7 @@ function restoreDraftsAfterReload(): void {
     const stored = JSON.parse(raw) as unknown;
     // An array is the app's own save before it restarts or replaces the page. A page-hide snapshot
     // cannot tell a reload from a close or a link, so only a reload of the same entry takes it.
-    const entries = (Array.isArray(stored) ? stored : reloadedDrafts(stored)) as [string, ChatDraft & { draftId?: unknown }][] | null;
+    const entries = (Array.isArray(stored) ? stored : reloadedDrafts(stored)) as [string, ChatDraft & { draftId?: unknown; queuedUploads?: unknown }][] | null;
     if (!Array.isArray(entries)) return;
     for (const entry of entries) {
       if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string") continue;
@@ -87,7 +97,11 @@ function restoreDraftsAfterReload(): void {
         || !Array.isArray(draft.images)
         || !Array.isArray(draft.documents)
       ) continue;
-      drafts.set(entry[0], cloneDraft(draft));
+      if (Array.isArray(draft.queuedUploads)) {
+        const uploads = draft.queuedUploads.filter(doc => isAttachedDocumentWithinLimits(doc) && isManagedAttachmentId(doc.attachmentId));
+        if (uploads.length) queuedUploads.set(entry[0], uploads);
+      }
+      if (!isEmptyDraft(draft)) drafts.set(entry[0], cloneDraft(draft));
       if (typeof draft.draftId === "string" && draft.draftId) {
         draftIds.set(entry[0], draft.draftId);
         // The server may hold an older set for this draft; send the restored one.
@@ -114,10 +128,36 @@ function reloadedDrafts(snapshot: unknown): unknown {
   return path === url.pathname + url.search ? entries : null;
 }
 
-function serializedDrafts() {
-  return [...drafts.entries()].map(([key, draft]) => {
-    const draftId = draftIds.get(key);
-    return [key, draftId ? { ...cloneDraft(draft), draftId } : cloneDraft(draft)];
+// A submitted prompt can contain a login command. Never add such an
+// in-flight payload to a reload snapshot, even on a lost connection.
+const namedCredential = /(?:token|authorization|secret|password|passwd|passphrase|cookie|api[-_]?key|access[-_]?key)["']?\s*[:=]\s*(\S+)/gi;
+const typeAnnotation = /^(?:string|number|boolean|bigint|unknown|any|never|void|object)(?:\[\])?[;,)}]?$/i;
+
+function sensitiveSubmission(text: string) {
+  if (/^\s*\/(?:login|auth)\b|\b(?:Basic|Bearer)\s+\S+|https?:\/\/[^\s/?]*@|-----BEGIN [^-\n]*PRIVATE KEY|\b(?:sk-|eyJ|rt_|at_|gh[pousr]_|github_pat_)[-_.A-Za-z0-9]{12,}/i.test(text)) return true;
+  if ((/^\s*!/.test(text) || text.includes(" --")) && hasCredentialContext(text)) return true;
+  for (const match of text.matchAll(namedCredential)) {
+    // An unquoted primitive type is a declaration, not an assigned value.
+    // Quoted values, assignments and authorization headers remain private.
+    if (/^(?:token|secret|password|api[-_]?key)\s*:/i.test(match[0]) && typeAnnotation.test(match[1])
+      && !/^\s*=/.test(text.slice(match.index + match[0].length))) continue;
+    return true;
+  }
+  return false;
+}
+
+function serializedDrafts(ordinaryOnly = false) {
+  return [...new Set([...drafts.keys(), ...queuedUploads.keys()])].filter(key => {
+    const draft = drafts.get(key);
+    if (!draft) return true;
+    const uncertain = key.startsWith("\0returned:") && key.includes(":uncertain-");
+    if (!uncertain && !/^\s*!/.test(draft.value)) return true;
+    return !(uncertain && ordinaryOnly) && !sensitiveSubmission(draft.value)
+      && !draft.documents.some(doc => sensitiveSubmission(doc.name) || sensitiveSubmission(doc.text));
+  }).map(key => {
+    const draft = drafts.get(key);
+    return [key, { ...(draft ? cloneDraft(draft) : { value: "", images: [], documents: [] }),
+      draftId: draftIds.get(key), queuedUploads: queuedUploads.get(key) }];
   });
 }
 
@@ -149,11 +189,15 @@ export function persistDraftsOnPageHide(): void {
       return;
     }
     const entry = historyEntryKey();
-    if (!entry || !drafts.size) return;
-    sessionStorage.setItem(
-      RELOAD_DRAFTS_KEY,
-      JSON.stringify({ entry, path: location.pathname + location.search, drafts: serializedDrafts() }),
-    );
+    if (!entry || (!drafts.size && !queuedUploads.size)) return;
+    const save = (ordinaryOnly: boolean) => sessionStorage.setItem(RELOAD_DRAFTS_KEY,
+      JSON.stringify({ entry, path: location.pathname + location.search, drafts: serializedDrafts(ordinaryOnly) }));
+    try { save(false); }
+    catch (error) {
+      // A bulky uncertain upload must not evict a newer, unsent draft.
+      if (!(error instanceof DOMException && error.name === "QuotaExceededError")) throw error;
+      save(true);
+    }
   } catch {
     // Blocked or full storage: no snapshot, and the earlier one was already consumed.
   }
@@ -200,20 +244,60 @@ export function clearDraft(key: string): void {
 
 export function mergeRestoredSubmissionText(submitted: string, current: string): string {
   if (!submitted.trim()) return current;
-  if (!current.trim()) return submitted;
+  if (!current) return submitted;
   return `${submitted}\n\n${current}`;
 }
 
-export function mergeRestoredQueuedMessages(messages: RestoredQueuedMessage[]): {
-  text: string;
-  images: ChatDraftImage[];
-} {
+export function rememberQueuedUploads(sessionId: string, documents: readonly ChatDraftDocument[]) {
+  const managed = documents.filter(doc => isManagedAttachmentId(doc.attachmentId)).map(doc => ({ ...doc }));
+  if (!managed.length) return;
+  restoreDraftsAfterReload();
+  queuedUploads.set(sessionId, [...(queuedUploads.get(sessionId) ?? []), ...managed]);
+  return () => {
+    const remaining = queuedUploads.get(sessionId)?.filter(item => !managed.includes(item));
+    if (remaining?.length) queuedUploads.set(sessionId, remaining);
+    else queuedUploads.delete(sessionId);
+  };
+}
+
+export function queuedUploadSnapshot(sessionId: string) {
+  restoreDraftsAfterReload();
+  return queuedUploads.get(sessionId);
+}
+
+function sameDocument(a: ChatDraftDocument, b: ChatDraftDocument) {
+  return a.name === b.name && a.mimeType === b.mimeType && a.size === b.size && a.text === b.text;
+}
+
+type Queue = { steering: string[]; followUp: string[] };
+export function reconcileQueuedUploads(sessionId: string, queue: Queue, previous: Queue) {
+  const stored = queuedUploadSnapshot(sessionId);
+  if (!stored) return;
+  const listed = (value: Queue) => [...value.steering, ...value.followUp].flatMap(text => parseDocumentPrompt(text)?.documents ?? []);
+  const before = listed(previous);
+  const after = listed(queue);
+  const remaining = stored.filter(item => !before.some(doc => sameDocument(item, doc)) || after.some(doc => sameDocument(item, doc)));
+  if (remaining.length) queuedUploads.set(sessionId, remaining);
+  else queuedUploads.delete(sessionId);
+}
+
+export function mergeRestoredQueuedMessages(messages: RestoredQueuedMessage[], uploads?: readonly ChatDraftDocument[]) {
+  const documents: ChatDraftDocument[] = [];
+  const parts: string[] = [];
+  for (const { text, images } of messages) {
+    // Decode each envelope before joining: its lengths describe one prompt.
+    const parsed = parseDocumentPrompt(text);
+    for (const doc of parsed?.documents ?? []) {
+      const original = uploads?.find(item => sameDocument(item, doc));
+      documents.push(original ? { ...original } : doc);
+    }
+    const value = parsed?.message ?? text;
+    if (value.trim() && !(images?.length && value === "[Image]")) parts.push(value);
+  }
   return {
-    text: messages
-      .map(({ text, images }) => images?.length && text === "[Image]" ? "" : text)
-      .filter((text) => text.trim())
-      .join("\n\n"),
+    text: parts.join("\n\n"),
     images: messages.flatMap(({ images }) => images ?? []).map(({ data, mimeType }) => ({ data, mimeType })),
+    ...(documents.length ? { documents } : {}),
   };
 }
 
@@ -225,20 +309,113 @@ export function mergeRestoredSubmissionDraft(
   submittedDocuments: ChatDraftDocument[] | undefined = undefined,
   currentDocuments: ChatDraftDocument[] = [],
 ): ChatDraft {
-  const images = [...(submittedImages ?? []), ...currentImages]
-    .filter(isBase64ImageWithinLimits)
-    .slice(0, MAX_ATTACHED_IMAGES)
-    .map(({ data, mimeType }) => ({ data, mimeType }));
-  const documents = normalizeAttachedDocuments([
-    ...(submittedDocuments ?? []),
-    ...currentDocuments,
-  ]);
-
+  const recentImages = currentImages.filter(isBase64ImageWithinLimits).slice(0, MAX_ATTACHED_IMAGES);
+  const returnedImages = (submittedImages ?? []).filter(isBase64ImageWithinLimits)
+    .slice(0, MAX_ATTACHED_IMAGES - recentImages.length);
+  // Apply limits with the newer attachments first, then retain the original
+  // display order. A keyed composer keeps an over-cap batch separately.
+  const recentFiles = normalizeAttachedDocuments(currentDocuments);
+  const allFiles = normalizeAttachedDocuments([...recentFiles, ...(submittedDocuments ?? [])]);
   return {
     value: mergeRestoredSubmissionText(submittedText, currentText),
-    images,
-    documents,
+    images: [...returnedImages, ...recentImages].map(({ data, mimeType }) => ({ data, mimeType })),
+    documents: [...allFiles.slice(recentFiles.length), ...recentFiles],
   };
+}
+
+// Separate entries use the ordinary reload and upload-reference machinery.
+// Only the opaque ticket reaches Rune, never a key, path or file payload.
+function recoveryPrefix(key: string) { return `\0returned:${key.length}:${key}:`; }
+
+export function uncertainRecovery(ticket: string | undefined) {
+  return ticket?.startsWith("uncertain-") === true;
+}
+
+/** Detach the exact host draft before the SDK handoff. On reload the
+ * request may already have reached the server, even if fetch rejects
+ * just before pagehide. Either ordering leaves only an explicit recovery. */
+export function beginDraftDelivery(key: string, submitted: ChatDraft) {
+  const ticket = `uncertain-${createDraftId()}`;
+  const saved = recoveryPrefix(key) + ticket;
+  const release = holdSubmittedAttachments(key, submitted.documents);
+  awaitingReceipt.set(ticket, saved);
+  if (drafts.has(key)) moveDraft(key, saved);
+  else setDraft(saved, submitted);
+  return (outcome: SubmissionOutcome) => {
+    const id = awaitingReceipt.get(ticket);
+    if (!id) return;
+    awaitingReceipt.delete(ticket);
+    if (outcome !== "unknown") {
+      draftIds.delete(id);
+      clearDraft(id);
+    }
+    release(outcome);
+  };
+}
+
+export function nextDraftRecovery(key: string): string | undefined {
+  restoreDraftsAfterReload();
+  const prefix = recoveryPrefix(key);
+  let first: string | undefined;
+  for (const id of drafts.keys()) {
+    if (!id.startsWith(prefix)) continue;
+    const ticket = id.slice(prefix.length);
+    if (awaitingReceipt.has(ticket)) continue;
+    if (uncertainRecovery(ticket)) return ticket;
+    first ??= ticket;
+  }
+  return first;
+}
+
+function moveDraft(from: string, to: string) {
+  const draft = drafts.get(from);
+  if (!draft) return;
+  const id = draftIds.get(from);
+  if (id) draftIds.set(to, id);
+  draftIds.delete(from);
+  clearDraft(from);
+  setDraft(to, draft);
+}
+
+export function recoverDraft(key: string, ticket: string, rememberSwap?: (rollback: () => void) => void): boolean {
+  if (!ticket || nextDraftRecovery(key) !== ticket) return false;
+  const prefix = recoveryPrefix(key);
+  // A swap, never a send. Rotate even a nonempty draft to the end, with
+  // its own protection ID, so further saved submissions remain reachable.
+  const previous = prefix + createDraftId();
+  moveDraft(key, previous);
+  moveDraft(prefix + ticket, key);
+  // Rune acknowledges a text replacement with its exact new value. Until
+  // then an edit can still belong to the previous draft (even an empty one).
+  rememberSwap?.(() => {
+    moveDraft(key, prefix + (uncertainRecovery(ticket) ? "uncertain-" : "") + createDraftId());
+    moveDraft(previous, key);
+  });
+  return true;
+}
+
+export function keepReturnedDraft(key: string, draft: ChatDraft) {
+  if (!key || isEmptyDraft(draft)) return;
+  // Multiple recalled messages can exceed every per-message limit. Split
+  // without reordering or dropping any independently valid document.
+  const media = draft.images.filter(isBase64ImageWithinLimits);
+  const files = draft.documents.filter(isAttachedDocumentWithinLimits);
+  let image = 0, file = 0;
+  do {
+    const start = file;
+    while (file < files.length && normalizeAttachedDocuments(files.slice(start, file + 1)).length === file - start + 1) file++;
+    const value = image === 0 ? draft.value : "";
+    const images = media.slice(image, image + MAX_ATTACHED_IMAGES);
+    const documents = files.slice(start, file);
+    setDraft(recoveryPrefix(key) + createDraftId(), { value, images, documents });
+    image += MAX_ATTACHED_IMAGES;
+  } while (image < media.length || file < files.length);
+}
+
+function mergedDraft(current: ChatDraft, submitted: ChatDraft): ChatDraft | null {
+  const merged = mergeRestoredSubmissionDraft(submitted.value, submitted.images, current.value, current.images, submitted.documents, current.documents);
+  return merged.images.length === submitted.images.length + current.images.length &&
+    merged.documents.length === submitted.documents.length + current.documents.length ? merged : null;
 }
 
 export function restoreDraftSubmission(
@@ -246,16 +423,14 @@ export function restoreDraftSubmission(
   text: string,
   images?: ChatDraftImage[],
   documents?: ChatDraftDocument[],
+  current: ChatDraft = getDraft(key) ?? { value: "", images: [], documents: [] },
 ): ChatDraft {
-  const current = getDraft(key) ?? { value: "", images: [], documents: [] };
-  const restored = mergeRestoredSubmissionDraft(
-    text,
-    images,
-    current.value,
-    current.images,
-    documents,
-    current.documents,
-  );
+  const submitted = { value: text, images: images ?? [], documents: documents ?? [] };
+  const restored = mergedDraft(current, submitted);
+  if (!restored) {
+    keepReturnedDraft(key, submitted);
+    return current;
+  }
   setDraft(key, restored);
   return restored;
 }
@@ -268,30 +443,35 @@ export function rekeyDraft(
   if (previousKey === nextKey) return currentDraft ? cloneDraft(currentDraft) : getDraft(nextKey);
 
   const storedPrevious = getDraft(previousKey);
+  const prefix = recoveryPrefix(previousKey);
+  for (const id of [...drafts.keys()]) {
+    if (!id.startsWith(prefix)) continue;
+    const ticket = id.slice(prefix.length);
+    const moved = recoveryPrefix(nextKey) + ticket;
+    if (awaitingReceipt.get(ticket) === id) awaitingReceipt.set(ticket, moved);
+    moveDraft(id, moved);
+  }
   const previous = currentDraft && !isEmptyDraft(currentDraft)
     ? cloneDraft(currentDraft)
     : (storedPrevious ?? (currentDraft ? cloneDraft(currentDraft) : null));
   const next = getDraft(nextKey);
-  // The surviving draft keeps the destination's draftId; the source's id is released with `[]`
-  // only after the destination's set is confirmed (see flushDraftReferences).
+  const merged = previous && next ? mergedDraft(previous, next) : previous;
+  if (previous && next && !merged) {
+    // Neither batch fits into the other. Move each WITH its protection ID.
+    // Replacing the destination listing first would release a file before
+    // the server had confirmed a new listing for the saved draft.
+    moveDraft(nextKey, recoveryPrefix(nextKey) + createDraftId());
+  }
+  // When they fit, release the source only after the union is confirmed.
   const previousDraftId = draftIds.get(previousKey);
   draftIds.delete(previousKey);
   if (previousDraftId && !draftIds.has(nextKey)) draftIds.set(nextKey, previousDraftId);
   clearDraft(previousKey);
   if (!previous) return next;
 
-  const merged = next
-    ? mergeRestoredSubmissionDraft(
-        next.value,
-        next.images,
-        previous.value,
-        previous.images,
-        next.documents,
-        previous.documents,
-      )
-    : previous;
-  setDraft(nextKey, merged);
-  return cloneDraft(merged);
+  const active = merged ?? previous;
+  setDraft(nextKey, active);
+  return cloneDraft(active);
 }
 
 function managedAttachmentIds(documents: readonly ChatDraftDocument[] | undefined): string[] {

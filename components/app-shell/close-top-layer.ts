@@ -1,4 +1,5 @@
 "use client";
+import { workbench, workspaceActions } from "@/lib/native/workbench";
 
 import { useCallback, type MutableRefObject } from "react";
 import type { WorkspaceLayoutState, WorkspacePinDecision } from "@/lib/workspace-layout";
@@ -41,46 +42,28 @@ export function useCloseTopLayer({
   expandFocusPendingRef: MutableRefObject<boolean>;
 }) {
   return useCallback((): boolean => {
-    if (reloginTarget !== null) {
-      closeRelogin();
-      return true;
+    const actions = workspaceActions(workbench().dismiss(reloginTarget !== null, settingsConfigOpen, moreMenuOpen,
+      !!activeTopPanel, workspaceLayout.transientLayer === "navigator-drawer", !!workspaceLayout.transientLayer,
+      workspaceLayout.deckExpanded, pinDecision.deck === "pinned",
+      workspaceLayout.deckExpanded && Boolean(document.activeElement?.closest("#workspace-auxiliary-panel")),
+      workspaceLayout.activeView === "chat"));
+    for (const action of actions) {
+      switch (action) {
+        case "login": closeRelogin(); break;
+        case "settings": setSettingsConfigOpen(false); break;
+        case "menu": setMoreMenuOpen(false); break;
+        case "panel": closeTopPanel(); break;
+        case "closeDrawer": setCompactDrawerOpen(false); break;
+        case "closeLayer": dispatchWorkspaceLayout({ type: "close-layer" }); break;
+        case "collapse":
+          expandFocusPendingRef.current = true;
+          dispatchWorkspaceLayout({ type: "set-deck-expanded", expanded: false });
+          break;
+        case "chat": dispatchWorkspaceLayout({ type: "select-view", view: "chat" }); break;
+        case "focus": requestComposerFocus(); break;
+      }
     }
-    if (settingsConfigOpen) {
-      setSettingsConfigOpen(false);
-      requestComposerFocus();
-      return true;
-    }
-    if (moreMenuOpen) {
-      setMoreMenuOpen(false);
-      requestComposerFocus();
-      return true;
-    }
-    if (activeTopPanel) {
-      closeTopPanel();
-      return true;
-    }
-    if (workspaceLayout.transientLayer) {
-      if (workspaceLayout.transientLayer === "navigator-drawer") setCompactDrawerOpen(false);
-      dispatchWorkspaceLayout({ type: "close-layer" });
-      requestComposerFocus();
-      return true;
-    }
-    // 넓게 본 덱 안에서 누른 Escape는 덱을 닫기 전에 원래 크기로 되돌린다. 안쪽 메뉴·대화상자는 위에서 먼저 받는다.
-    if (
-      workspaceLayout.deckExpanded
-      && pinDecision.deck === "pinned"
-      && document.activeElement?.closest("#workspace-auxiliary-panel")
-    ) {
-      expandFocusPendingRef.current = true;
-      dispatchWorkspaceLayout({ type: "set-deck-expanded", expanded: false });
-      return true;
-    }
-    if (workspaceLayout.activeView !== "chat") {
-      dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-      requestComposerFocus();
-      return true;
-    }
-    return false;
+    return actions.length > 0;
   }, [
     activeTopPanel,
     closeRelogin,

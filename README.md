@@ -1,25 +1,27 @@
-<h1 align="center">CUELO</h1>
+# CUELO
 
-<p align="center">
-  <a href="./LICENSE"><img src="https://img.shields.io/github/license/gim47656-ship-it/CUELO?style=flat&colorA=222222&colorB=58A6FF" alt="License"></a>
-  <a href="https://www.typescriptlang.org"><img src="https://img.shields.io/badge/TypeScript-3178C6?style=flat&colorA=222222&logo=typescript&logoColor=white" alt="TypeScript"></a>
-  <a href="https://bun.sh"><img src="https://img.shields.io/badge/runtime-Bun-f472b6?style=flat&colorA=222222" alt="Bun"></a>
-</p>
+**The browser workspace for [omp (oh-my-pi)](https://github.com/can1357/oh-my-pi) coding agents.** Start in your terminal, continue the same conversation in your browser, and check which files changed and which tests passed.
 
-<p align="center">
-  <a href="https://gim47656-ship-it.github.io/CUELO/ko/">한국어 소개</a> ·
-  <a href="https://gim47656-ship-it.github.io/CUELO/">Overview</a> ·
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#실행하기">설치와 실행</a> ·
-  <a href="https://gim47656-ship-it.github.io/CUELO/ko/evals/">벤치마크</a> ·
-  <a href="https://gim47656-ship-it.github.io/CUELO/evals/">Benchmarks</a>
-</p>
+**omp 코딩 에이전트를 위한 브라우저 작업 공간입니다.** 터미널에서 시작한 대화를 브라우저에서 이어 가고, 어떤 파일이 바뀌었고 어떤 검사를 통과했는지 확인하세요.
 
-# CUELO — Browser workspace and multi-agent harness for omp (oh-my-pi)
+[Overview](https://gim47656-ship-it.github.io/CUELO/) | [한국어 소개](https://gim47656-ship-it.github.io/CUELO/ko/) | [Quick start](#quick-start) | [설치와 실행](#실행하기) | [Benchmarks / 실측](#benchmarks) | [Features / 기능](#cuelo에서-할-수-있는-것)
 
-Start a coding task in [omp (oh-my-pi)](https://github.com/can1357/oh-my-pi) in your terminal. Continue the same conversation in CUELO and review changed files and test results in your browser.
+![CUELO 0.10.705: the session list, README request, review table and conversation details](./site/assets/workspace-en.webp)
 
-터미널의 `omp`에서 시작한 코드 수정 대화를 브라우저에서 이어 가세요. CUELO에서 어떤 파일이 바뀌었고 어떤 검사를 통과했는지 확인할 수 있습니다.
+A sample record loaded into the actual 0.10.705 app. It is not a live run or a user's conversation.<br>예시 기록을 실제 0.10.705에 불러온 화면입니다. 실시간 실행 장면이나 사용자의 대화가 아닙니다.
+
+<details>
+<summary>한국어 화면 보기</summary>
+
+![CUELO 0.10.705 화면. 대화 목록, README 수정 요청, 검수 결과 표와 대화 정보](./site/assets/workspace-ko.webp)
+
+</details>
+
+## What you can do / 이렇게 씁니다
+
+- **Run agents in parallel.** Main hands independent parts of your request to Makers, which work at the same time.<br>따로 할 수 있는 일은 Main이 Maker 여럿에게 나눠 맡기고 동시에 진행합니다.
+- **Review what they did.** Each task card shows whether the run finished, which files changed and whether Main accepted the result. A model from another family reads high-risk code changes before they are committed.<br>작업 카드에서 실행을 마쳤는지, 어떤 파일이 바뀌었는지, Main이 결과를 수용했는지 확인합니다. 위험이 큰 코드 변경은 커밋 전에 다른 계열의 모델이 검토합니다.
+- **Work with the web, documents and a browser.** Ask the agent to search the web, compare a report with its source table or try a form in a browser. Browser checks need a browser tool on your machine.<br>웹 검색, 보고서와 근거 표 대조, 브라우저 양식 확인을 대화에서 맡깁니다. 브라우저 확인에는 내 PC에 브라우저 도구가 있어야 합니다.
 
 ## Quick start
 
@@ -29,34 +31,54 @@ cuelo setup
 cuelo start
 ```
 
-Requires Node.js 22.19+ and Bun 1.4.4+ on Linux. Native Windows server installation is unsupported; macOS operation and support are not guaranteed. Open http://127.0.0.1:30141 and sign in with your own provider account. For a source install, see [실행하기](#실행하기) and [docs/installation.md](./docs/installation.md).
+You need Linux with Node.js 22.19+ and Bun 1.4.4+. Run the commands above, open http://127.0.0.1:30141 and sign in with your own provider account. `cuelo health` in another terminal checks that the server responds. Native Windows server installation is unsupported; macOS operation and support are not guaranteed.
 
-**한국어:** 웹 앱은 omp SDK를 서버 안에서 실행하고, `omp` CLI와 같은 `~/.omp/agent` 디렉터리를 씁니다. 하네스의 세부 동작은 [하네스 세부 동작](#하네스-세부-동작)과 [하네스 안내](./docs/harness.md)에 있습니다.
+Linux에서 Node.js 22.19 이상과 Bun 1.4.4 이상을 준비하세요. 위 명령을 차례로 실행한 뒤 http://127.0.0.1:30141 에서 본인의 모델 제공자 계정으로 로그인하세요. 다른 터미널에서 `cuelo health`로 서버 응답을 확인할 수 있습니다.
 
-설치 직후 또는 기존 프로필에서 Maker, 검수와 보조 도구의 모델을 지정하는 방법은 [설치 안내의 모델 역할 설정](docs/installation.md#기존-프로필의-모델-역할-설정)을 참고하세요.
+`cuelo start` runs one web server. Account usage, side chat and the subagent archive run inside it, and it shares `~/.omp/agent` with the `omp` CLI.<br>`cuelo start`는 웹 서버 하나를 실행합니다. 계정 사용량, 사이드 챗, 서브에이전트 기록도 이 서버 안에서 동작하며 `omp` CLI와 같은 `~/.omp/agent`를 씁니다.
 
-Linux에서 Node.js 22.19 이상과 Bun 1.4.4 이상을 준비하세요. 위 세 명령을 실행한 뒤 http://127.0.0.1:30141 에서 본인의 모델 제공자 계정으로 로그인하세요.
+[설치 안내](docs/installation.md) | [모델 역할 설정](docs/installation.md#기존-프로필의-모델-역할-설정) | [하네스란?](docs/harness.md) | [하네스 세부 동작](#하네스-세부-동작) | [Docker](docs/docker.md) | [Agent-assisted setup](docs/agent-guide.md)
 
-[설치 안내](docs/installation.md) | [기능별 설명](#cuelo에서-할-수-있는-것) | [하네스란?](docs/harness.md) | [Docker](docs/docker.md)
+## Benchmarks
 
-For agent-assisted setup and operation, see [docs/agent-guide.md](https://github.com/gim47656-ship-it/CUELO/blob/main/docs/agent-guide.md).
+**Screen performance / 화면 성능 (2026-12-28)**
 
-## Spreadsheet task / 스프레드시트 과제 (2026-12-14)
+We compared the installed CUELO Web 0.10.704 with the 0.10.705 release candidate using the same synthetic conversations in Chromium at 1440 × 900. Scrolling was smoother. The median time to switch to a 320-turn conversation fell, but the slow end of the distribution got worse.
+
+같은 합성 대화를 Chromium 1440 × 900 화면에서 열어 설치판과 출시 후보를 비교했습니다. 스크롤할 때 프레임 간격이 짧아졌습니다. 320턴 대화로 전환할 때는 중앙값이 줄었지만 느린 쪽의 값인 95백분위수(p95)는 늘었습니다.
+
+| Item / 항목 | Measure / 기준 | 0.10.704 | 0.10.705 candidate / 후보 |
+|---|---|---:|---:|
+| Scroll frame interval, 320 turns / 320턴 스크롤 프레임 간격 | p95, runs 1 and 2 / 두 차례 | 66.7, 66.6 ms | 16.8, 16.8 ms |
+| Switch to 320 turns / 320턴 대화로 전환 | median of 24 / 24회 중앙값 | 68 ms | 60 ms |
+| Same switch / 같은 전환 | p95 | 127 ms | **150 ms, slower / 느려짐** |
+| Switch to 1,500 turns / 1,500턴 대화로 전환 | median of 24 / 24회 중앙값 | 76 ms | 60 ms |
+
+Rust now routes HTTP requests and manages conversation history and run state. The main chat and composer use Rust with [Anomaly Rune](https://github.com/anomalyco/rune). TypeScript connects Bun, the omp SDK and the browser, and still runs specialist tools. The `.rn` policy language is separate from the UI library. The npm package needs no Rust installation.
+
+Rust가 HTTP 요청을 분배하고 대화 기록과 실행 상태를 관리합니다. 주 대화 화면과 입력창에는 Rust와 Anomaly Rune을 씁니다. TypeScript는 Bun, omp SDK, 브라우저를 연결하고 전문 도구 화면을 계속 담당합니다. `.rn` 규칙 언어는 화면 라이브러리와 별개입니다. npm으로 설치할 때는 Rust가 필요하지 않습니다.
+
+- [Measurements and limits](https://gim47656-ship-it.github.io/CUELO/evals/#apps-1228) / [측정 방법과 한계](https://gim47656-ship-it.github.io/CUELO/ko/evals/#apps-1228)
+- [CUELO and AGY: web, desktop and Android emulator / 여섯 앱 실측 보고서와 PDF, JSON](https://gim47656-ship-it.github.io/cuelo-benchmark/apps.html)
+- [Earlier comparison of 0.10.703 and 0.10.704 / 이전 런타임 실측](https://gim47656-ship-it.github.io/CUELO/ko/evals/#runtime-1227)
+- Separate benchmark of 11 coding tasks / 별도의 코드 과제 11개: [Summary](https://gim47656-ship-it.github.io/CUELO/evals/#coding-1227) / [요약](https://gim47656-ship-it.github.io/CUELO/ko/evals/#coding-1227) / [전체 보고서](https://gim47656-ship-it.github.io/cuelo-benchmark/)
+
+<details>
+<summary>Earlier experiments / 이전 실험과 Codex CLI, 순정 omp 비교</summary>
+
+### Spreadsheet task / 스프레드시트 과제 (2026-12-14)
 
 We ran the spreadsheet task once before and once after fixing plan reuse. Time fell from 5m 09s to 4m 20s on CUELO 0.10.534. Both versions passed the standard checks but failed an extra test for nested circular references. [Results for this task only](https://gim47656-ship-it.github.io/CUELO/evals/#coding-1214)
 
 검토한 계획을 다시 쓰도록 고친 뒤 스프레드시트 수식 엔진을 만드는 시간이 **5분 9초에서 4분 20초**로 줄었습니다. 전후 한 번씩 실행했고, 둘 다 기본 검사는 통과했지만 여러 수식이 서로를 참조해 순환하는 추가 검사에는 실패했습니다. [한 과제의 측정 결과](https://gim47656-ship-it.github.io/CUELO/ko/evals/#coding-1214)
 
-<details>
-<summary>Earlier experiments / 이전 실험과 Codex CLI, 순정 omp 비교</summary>
-
-## Coding benchmark (2026-12-13)
+### Coding benchmark (2026-12-13)
 
 The three tasks took 530.9 seconds on CUELO 0.10.529 and 647.6 seconds when we grouped progress updates with the next action. We did not ship the change. [Results and limits](https://gim47656-ship-it.github.io/CUELO/evals/#coding-1213)
 
 세 과제를 마치는 데 CUELO 0.10.529에서는 530.9초, 진행표 갱신과 다음 작업을 묶은 실험에서는 647.6초가 걸렸습니다. 이 변경은 배포하지 않았습니다. [실측 결과와 한계](https://gim47656-ship-it.github.io/CUELO/ko/evals/#coding-1213)
 
-## Coding benchmark (2026-12-12)
+### Coding benchmark (2026-12-12)
 
 Each run covered a cart bug, a notification library and a spreadsheet engine. All four setups passed every check. The last two rows show medians across three runs. Codex CLI fixed the cart bug faster and had a lower estimated total cost. The time ranges overlap.
 

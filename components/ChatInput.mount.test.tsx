@@ -72,6 +72,7 @@ test("Enter sends the typed text and clears the field; Shift+Enter and Enter dur
     await settle(() => field.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true })));
     await settle(() => pressKey(field, "Enter"));
     await settle(() => field.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "안녕" })));
+    await settle(() => pressKey(field, "Enter"));
     await settle(() => pressKey(field, "Enter", { shiftKey: true }));
     assert.deepEqual(sent, []);
     // An Enter right after compositionend belongs to the IME; a later one is the user's.

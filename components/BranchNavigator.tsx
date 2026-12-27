@@ -67,7 +67,7 @@ export function selectTopLevelBranches(tree: SessionTreeNode[]): SessionTreeNode
   return first.children.length > 1 ? first.children : [];
 }
 
-function getLabel(entry: SessionEntry): string {
+export function getLabel(entry: SessionEntry): string {
   if (entry.type === "message" && "message" in entry) {
     const msg = entry.message as { role: string; content: unknown };
     const content = msg.content;

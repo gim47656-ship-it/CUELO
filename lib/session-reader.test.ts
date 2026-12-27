@@ -16,6 +16,8 @@ import {
   mergeSessionLists,
   buildSessionContext,
   buildSessionContextWithUsage,
+  collectBranchPath,
+  collectDisplayEntries,
   getHistoricalContextUsage,
   getSessionEntries,
   cacheSessionPath,
@@ -114,10 +116,7 @@ const resultCandidate = (value: Pick<SessionInfo, "id" | "modified" | "conversat
 const storedMessage = (entry: unknown) => (entry as { message: unknown }).message;
 
 function resetSessionListState() {
-  globalThis.__ompSessionListCache = undefined;
-  globalThis.__ompSessionListPromise = undefined;
-  globalThis.__ompSessionListPromiseGeneration = undefined;
-  globalThis.__ompSessionListGeneration = 0;
+  globalThis.__cueloSessionCatalog = undefined;
 }
 
 function userEntry(id: string, parentId: string | null, content: string | { type: string; [field: string]: unknown }[], timestamp = "2026-01-01T00:00:00.000Z"): EntryFixture {
@@ -154,6 +153,23 @@ test("sessions whose cwd is a test_session workspace are flagged as trial runs",
   assert.equal(isTrialSessionCwd("/home/user/.omp/agent/test-sessions-archive/x", "/home/user/.omp/agent"), false);
   assert.equal(isTrialSessionCwd("/home/user/src/app", "/home/user/.omp/agent"), false);
   assert.equal(isTrialSessionCwd("", "/home/user/.omp/agent"), false);
+});
+
+test("branch identity survives duplicate IDs, cycles and missing retained ancestors", () => {
+  const entries = [
+    { id: "한글", parentId: null, type: "message" },
+    { id: "loop", parentId: "한글", type: "message" },
+    { id: "한글", parentId: "loop", type: "message" },
+    { id: "summary", parentId: "한글", type: "compaction", firstKeptEntryId: "other" },
+    { id: "other", parentId: "summary", type: "message" },
+  ];
+  const byId = new Map(entries.map(entry => [entry.id, entry]));
+  const branch = collectBranchPath(entries, byId, "missing");
+  assert.deepEqual(branch, entries.slice(1));
+  assert.equal(branch[1], entries[2]);
+  assert.deepEqual(collectDisplayEntries(branch), { hidden: entries.slice(1, 3), displayed: entries.slice(3) });
+  assert.deepEqual(collectBranchPath(entries, byId, "loop"), [entries[2], entries[1]]);
+  assert.deepEqual(collectBranchPath(entries, byId, null), []);
 });
 
 // omp renders the compaction summary at the chronological point it fired —
@@ -795,6 +811,47 @@ test("keeps forward and reverse session path caches in sync", async () => {
 
   assert.equal(globalThis.__ompSessionPathCache?.has(sessionId), false);
   assert.equal(globalThis.__ompPathToSessionIdCache?.has(sessionPathKey(filePath)), false);
+});
+
+test("a path transferred while an existence check is pending cannot be used by its former owner", async t => {
+  const root = mkdtempSync(join(tmpdir(), "cuelo-transfer-"));
+  const file = join(root, "held.jsonl");
+  const first = "before-transfer", second = "after-transfer";
+  writeFileSync(file, JSON.stringify({ type: "session", id: second }) + "\n");
+  t.after(() => {
+    invalidateSessionPathCache(first);
+    invalidateSessionPathCache(second);
+    rmSync(root, { recursive: true, force: true });
+  });
+  cacheSessionPath(first, file);
+  const lookup = resolveSessionPath(first);
+  // Wait for the wasm-bindgen future to enter the asynchronous access call.
+  await Promise.resolve();
+  cacheSessionPath(second, file);
+  assert.equal(await lookup, null);
+  assert.equal(await resolveSessionPath(second), file);
+  assert.equal(await resolveSessionIdByPath(file), second);
+});
+
+test("a pending lookup follows a new path registered for the same session", async t => {
+  const root = mkdtempSync(join(tmpdir(), "cuelo-move-"));
+  const id = "same-session-moved";
+  const file = join(root, "present.jsonl");
+  writeFileSync(file, JSON.stringify({type: "session", id}) + "\n");
+  t.after(() => {
+    invalidateSessionPathCache(id);
+    rmSync(root, {recursive: true, force: true});
+  });
+  for (const present of [false, true]) {
+    const old = join(root, "old.jsonl");
+    if (present) writeFileSync(old, JSON.stringify({type: "session", id}) + "\n");
+    cacheSessionPath(id, old);
+    const pending = resolveSessionPath(id);
+    await Promise.resolve();
+    cacheSessionPath(id, file);
+    assert.equal(await pending, file);
+    assert.equal(await resolveSessionIdByPath(file), id);
+  }
 });
 
 test("drops cached paths for transient sessions that were never persisted", async (t) => {

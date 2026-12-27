@@ -1,3 +1,5 @@
+import { SessionRun } from "@/lib/native/workbench";
+import { reconcileQueuedUploads, type SubmissionOutcome } from "@/lib/draft-store";
 import { useState, useCallback, useRef, useEffect, useMemo, useReducer } from "react";
 import type { AgentMessage, CompactedWork, ExtensionStatusItem, ExtensionWidgetItem, SubagentSnapshot } from "@/lib/types";
 import type { GoalStatusInfo, SessionStatsInfo, SlashCommandInfo } from "@/lib/omp-types";
@@ -96,9 +98,16 @@ export function useSessionState(opts: UseAgentSessionOptions) {
   // 실행 중에 보낸 입력이 관측상 어디까지 갔는지(lib/answer-status/delivery.ts). 서버 큐 자체는 queuedMessages가 정본이다.
   const [deliveryEntries, dispatchDelivery] = useReducer(deliveryReducer, []);
   const nextDeliveryIdRef = useRef(0);
+  const observedQueue = useRef(queuedMessages);
   useEffect(() => {
+    // The initial empty value is not a server snapshot. In particular, a
+    // reload must not drop upload bindings before the queue is read.
+    if (session?.id && observedQueue.current !== queuedMessages) {
+      reconcileQueuedUploads(session.id, queuedMessages, observedQueue.current);
+    }
+    observedQueue.current = queuedMessages;
     dispatchDelivery({ type: "queue", steering: queuedMessages.steering, followUp: queuedMessages.followUp });
-  }, [queuedMessages]);
+  }, [queuedMessages, session?.id]);
   useEffect(() => {
     if (!agentRunning) dispatchDelivery({ type: "idle" });
   }, [agentRunning]);
@@ -133,13 +142,10 @@ export function useSessionState(opts: UseAgentSessionOptions) {
     outputs: [],
     seq: 0,
   });
-  const agentRunningRef = useRef(false);
+  const [run] = useState(() => new SessionRun());
   // 이 훅이 시작을 본 실행 중 도구 호출의 진행 키(세션 id+호출 id). 세션이 바뀌어 같은 호출 id가 다시 와도 옛 키를 덮지 않는다.
   const liveToolKeysRef = useRef(new Set<string>());
   useEffect(() => () => releaseToolProgress(liveToolKeysRef.current), []);
-  const sdkAgentActiveRef = useRef(false);
-  const rpcPromptPendingRef = useRef(false);
-  const notifiedPromptRunIdRef = useRef(-1);
   const completionOutcomeRef = useRef<AgentCompletionOutcome>("unknown");
   const completionAssistantRef = useRef<{ provider: string; model?: string; credentialId?: number } | null>(null);
   // run이 시작될 때 이미 있던 마지막 기록 메시지. 그 메시지는 이 run의 응답이 아니다.
@@ -158,7 +164,7 @@ export function useSessionState(opts: UseAgentSessionOptions) {
   const completionScrollAllowedRef = useRef(true);
   const [autoFollowPaused, setAutoFollowPaused] = useState(false);
   const [goalStatus, setGoalStatus] = useState<GoalStatusInfo | null>(null);
-  const executeBashRef = useRef<(command: string, excludeFromContext: boolean) => Promise<void> | undefined>(undefined);
+  const executeBashRef = useRef<((command: string, excludeFromContext: boolean, inputText: string) => Promise<SubmissionOutcome>) | undefined>(undefined);
   const userScrollIntentUntilRef = useRef(0);
   const middleScrollRef = useRef<{ top: number; moved: boolean; released: boolean } | null>(null);
   const ignoreProgrammaticScrollUntilRef = useRef(0);
@@ -195,7 +201,6 @@ export function useSessionState(opts: UseAgentSessionOptions) {
   // Right after a switch commits, positioning must be instant; a smooth crawl
   // reads as the transition itself wobbling.
   const mountedAtRef = useRef(Date.now());
-  const promptRunIdRef = useRef(0);
   const contextUsageRequestIdRef = useRef(0);
   const optimisticUserMessageKeyRef = useRef<string | null>(null);
   const modelSwitchPendingRef = useRef(false);
@@ -318,8 +323,8 @@ export function useSessionState(opts: UseAgentSessionOptions) {
     nextDeliveryIdRef, deliveryRows, todoSnapshot, eventSourceRef, eventSourceSessionIdRef,
     eventConnectionAttemptRef, sessionSnapshotSourceRef, eventStreamGraceTimerRef,
     eventStreamGraceGenerationRef, eventStreamGraceActiveRef, sessionIdRef, sessionGenRef, createdSessionId, setCreatedSessionId, sessionSnapshotEntryIdRef,
-    messagesRef, entryIdsRef, localCommandOutputsRef, agentRunningRef, liveToolKeysRef, sdkAgentActiveRef,
-    rpcPromptPendingRef, notifiedPromptRunIdRef, completionOutcomeRef, completionAssistantRef,
+    messagesRef, entryIdsRef, localCommandOutputsRef, run, liveToolKeysRef,
+    completionOutcomeRef, completionAssistantRef,
     completionBaselineRef, completionGenerationRef, bashRunningRef, bashRecoveryIdRef, handleAgentEventRef,
     serverRunStartRef, serverRunAdoptRef, initialScrollDoneRef, completionScrollAllowedRef, autoFollowPaused,
     setAutoFollowPaused, goalStatus, setGoalStatus, executeBashRef, userScrollIntentUntilRef, middleScrollRef,
@@ -327,7 +332,7 @@ export function useSessionState(opts: UseAgentSessionOptions) {
     ensuringNewSessionRef, pendingNewSessionRequestRef, newSessionPromotedRef, effectiveNewSessionCwdRef,
     newSessionModelOverrideRef, newSessionAccountRef, thinkingLevelOverrideRef, newSessionRunningModelRef,
     newSessionModelSyncRef, liveThinkingSessionRef, thinkingEventSeqRef, thinkingCeilingOverrideRef,
-    pendingCeilingSessionRef, transitioningRef, mountedAtRef, promptRunIdRef, contextUsageRequestIdRef,
+    pendingCeilingSessionRef, transitioningRef, mountedAtRef, contextUsageRequestIdRef,
     optimisticUserMessageKeyRef, modelSwitchPendingRef, liveTranscriptRefreshTailRef, setToolPresetState,
     currentModel, displayModel, sessionStats, todoSeqRef, applyTodoChange, applyTodoSnapshot, updateMessages,
     updateEntryIds, opts,

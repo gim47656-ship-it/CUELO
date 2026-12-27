@@ -1,4 +1,5 @@
 "use client";
+import { surface, widget } from "@/components/workbench";
 
 import type { ReactNode, RefObject } from "react";
 import type { MakerSelection } from "../answer-status/AnswerStatusContext";
@@ -121,46 +122,50 @@ export function WorkspaceDeck({
   activeFileTab: FileTabState["activeFileTab"];
 }) {
   const nativeResourcePanel = (
-    <OnceVisited active={workspaceLayout.activeView === "resource"}>
-      <ResourcePanel
-        open={workspaceLayout.activeView === "resource"}
-        sessionId={selectedSession?.id ?? null}
-        activeTab={resourceTab}
-        onTabChange={setResourceTab}
-        usage={usage}
-      />
-    </OnceVisited>
+    surface("resource_panel", [], {
+      onceVisited: () => widget(OnceVisited, { active: workspaceLayout.activeView === "resource" }),
+      resourcePanel: () => widget(ResourcePanel, {
+        open: workspaceLayout.activeView === "resource",
+        sessionId: selectedSession?.id ?? null,
+        activeTab: resourceTab,
+        onTabChange: setResourceTab,
+        usage,
+      }),
+    })
   );
   const resourcePanelContent = resourcePanel ?? nativeResourcePanel;
   const efficiencyPanelContent = (
-    <OnceVisited active={workspaceLayout.activeView === "efficiency"}>
-      <EfficiencyPanel
-        open={workspaceLayout.activeView === "efficiency"}
-        sessionId={selectedSession?.id ?? null}
-        activeTab={efficiencyTab}
-        onTabChange={setEfficiencyTab}
-      />
-    </OnceVisited>
+    surface("efficiency_panel", [], {
+      onceVisited: () => widget(OnceVisited, { active: workspaceLayout.activeView === "efficiency" }),
+      efficiencyPanel: () => widget(EfficiencyPanel, {
+        open: workspaceLayout.activeView === "efficiency",
+        sessionId: selectedSession?.id ?? null,
+        activeTab: efficiencyTab,
+        onTabChange: setEfficiencyTab,
+      }),
+    })
   );
   const pluginsSlot = (
-    <OnceVisited active={workspaceLayout.activeView === "plugins"}>
-      <PluginLabPanel
-        title={viewLabels.plugins}
-        visible={workspaceLayout.activeView === "plugins"}
-        sessionId={selectedSession?.id ?? null}
-        labWidgets={labWidgets}
-        onInsertDraft={showChat ? insertIntoComposer : undefined}
-      />
-    </OnceVisited>
+    surface("plugin_panel", [], {
+      onceVisited: () => widget(OnceVisited, { active: workspaceLayout.activeView === "plugins" }),
+      pluginLabPanel: () => widget(PluginLabPanel, {
+        title: viewLabels.plugins,
+        visible: workspaceLayout.activeView === "plugins",
+        sessionId: selectedSession?.id ?? null,
+        labWidgets,
+        onInsertDraft: showChat ? insertIntoComposer : undefined,
+      }),
+    })
   );
   const memorySlot = (
-    <OnceVisited active={workspaceLayout.activeView === "memory"}>
-      <MemoryTraceView
-        title={viewLabels.memory}
-        visible={workspaceLayout.activeView === "memory"}
-        sessionId={selectedSession?.id ?? null}
-      />
-    </OnceVisited>
+    surface("memory_panel", [], {
+      onceVisited: () => widget(OnceVisited, { active: workspaceLayout.activeView === "memory" }),
+      memoryTraceView: () => widget(MemoryTraceView, {
+        title: viewLabels.memory,
+        visible: workspaceLayout.activeView === "memory",
+        sessionId: selectedSession?.id ?? null,
+      }),
+    })
   );
   const processLogSlot = (
     <LiveProcessLogPanel
@@ -182,18 +187,19 @@ export function WorkspaceDeck({
   // blocking continue; tab switches keep it mounted (the deck hides inactive
   // tabs in place), so even the live bubble never drops.
   const sideChatSlot = (
-    <OnceVisited active={workspaceLayout.activeView === "sidechat"}>
-      <SideChatPanel
-        title={viewLabels.sidechat}
-        sessionId={selectedSession?.id ?? null}
-        sessionPath={selectedSessionPath}
-        sessionName={selectedSession?.name}
-        historyStore={sideChatStore}
-        flights={sideChatFlights}
-        sessionCensus={sideChatSessionCensus}
-        visible={workspaceLayout.activeView === "sidechat"}
-      />
-    </OnceVisited>
+    surface("side_chat_panel", [], {
+      onceVisited: () => widget(OnceVisited, { active: workspaceLayout.activeView === "sidechat" }),
+      sideChatPanel: () => widget(SideChatPanel, {
+        title: viewLabels.sidechat,
+        sessionId: selectedSession?.id ?? null,
+        sessionPath: selectedSessionPath,
+        sessionName: selectedSession?.name,
+        historyStore: sideChatStore,
+        flights: sideChatFlights,
+        sessionCensus: sideChatSessionCensus,
+        visible: workspaceLayout.activeView === "sidechat",
+      }),
+    })
   );
   const turnSlotContent = showChat
     ? <div ref={setTurnSlot} className="turn-inspector-slot" />

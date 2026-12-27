@@ -3,25 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CUELO: Continue omp terminal sessions in the browser</title>
-<meta name="description" content="Continue omp terminal sessions in the browser and back. CUELO is an open-source workspace and harness that aims to carry real-work failures into memory, rules and procedures for the next task.">
+<title>CUELO: a browser workspace for omp coding agents</title>
+<meta name="description" content="Local web workspace for omp (oh-my-pi). Continue terminal sessions in the browser, run agents in parallel, and review changed files and check results. Open source, developed on Linux.">
 <meta name="robots" content="index, follow">
 <link rel="canonical" href="https://gim47656-ship-it.github.io/CUELO/">
 <link rel="alternate" hreflang="en" href="https://gim47656-ship-it.github.io/CUELO/">
 <link rel="alternate" hreflang="ko" href="https://gim47656-ship-it.github.io/CUELO/ko/">
 <link rel="alternate" hreflang="x-default" href="https://gim47656-ship-it.github.io/CUELO/">
 <link rel="describedby" type="text/plain" href="https://gim47656-ship-it.github.io/CUELO/llms.txt">
-<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#111317" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fbfcfc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c2224" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="CUELO">
-<meta property="og:title" content="CUELO: Continue omp terminal sessions in the browser">
-<meta property="og:description" content="Continue omp terminal sessions in the browser and back. CUELO is an open-source workspace and harness that aims to carry real-work failures into memory, rules and procedures for the next task.">
+<meta property="og:title" content="CUELO: a browser workspace for omp coding agents">
+<meta property="og:description" content="Local web workspace for omp (oh-my-pi). Continue terminal sessions in the browser, run agents in parallel, and review changed files and check results. Open source, developed on Linux.">
 <meta property="og:url" content="https://gim47656-ship-it.github.io/CUELO/">
-<meta property="og:image" content="https://gim47656-ship-it.github.io/CUELO/assets/apple-touch-icon.png">
+<meta property="og:image" content="https://gim47656-ship-it.github.io/CUELO/assets/og-en.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="CUELO 0.10.705 with the conversation list on the left, the request and review result in the center, and conversation details on the right.">
 <meta property="og:locale" content="en_US">
 <meta property="og:locale:alternate" content="ko_KR">
-<meta name="twitter:card" content="summary">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" href="assets/icon-64.png">
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <link rel="stylesheet" href="assets/site.css">
@@ -31,13 +34,13 @@
   "@context": "https://schema.org",
   "@type": "SoftwareSourceCode",
   "name": "CUELO",
-  "description": "Continue omp terminal sessions in the browser and back. CUELO aims to turn real-work failures into memory, rules and procedures for the next task. It is an open-source AI coding agent workspace and harness for omp (oh-my-pi). The web app runs the omp SDK in-process and shares ~/.omp/agent sessions, credentials and model settings with the omp CLI.",
+  "description": "Local web workspace for omp (oh-my-pi). Continue terminal sessions in the browser, run agents in parallel, and review changed files and check results. Open source, developed on Linux.",
   "url": "https://gim47656-ship-it.github.io/CUELO/",
   "codeRepository": "https://github.com/gim47656-ship-it/CUELO",
-  "programmingLanguage": "TypeScript",
+  "programmingLanguage": ["TypeScript", "Rust", "Rune"],
   "runtimePlatform": "Bun",
   "license": "https://github.com/gim47656-ship-it/CUELO/blob/main/LICENSE",
-  "image": "https://gim47656-ship-it.github.io/CUELO/assets/apple-touch-icon.png",
+  "image": "https://gim47656-ship-it.github.io/CUELO/assets/og-en.jpg",
   "inLanguage": ["ko", "en"],
   "isBasedOn": "https://github.com/ddallabenetta/omp-web",
   "keywords": ["AI coding agent", "agent harness", "multi-agent orchestration", "omp", "oh-my-pi", "model routing", "developer tools"]
@@ -49,12 +52,12 @@
 
 <header class="site-head">
   <div class="wrap">
-    <a class="brand" href="./">CUELO</a>
+    <a class="brand" href="./"><img src="assets/icon-64.png" width="24" height="24" alt="">CUELO</a>
     <nav class="site-nav" aria-label="Primary">
       <ul>
-        <li class="nav-run"><a href="#run">Install and run</a></li>
+        <li class="nav-run"><a href="#run">Install</a></li>
         <li><a href="evals/">Evals</a></li>
-        <li><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">Harness docs</a></li>
+        <li><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">Docs</a></li>
         <li><a href="https://github.com/gim47656-ship-it/CUELO">GitHub</a></li>
         <li><a href="ko/" hreflang="ko" lang="ko">한국어</a></li>
       </ul>
@@ -65,150 +68,232 @@
 <main id="main">
   <div class="hero">
     <div class="wrap">
-      <h1>
-        <span class="word">CUELO</span>
-        <span class="what">Continue omp terminal sessions in the browser and back</span>
-      </h1>
-      <p class="lede">Start a coding task in <a href="https://github.com/can1357/oh-my-pi">omp (oh-my-pi)</a> in your terminal. Continue the same conversation in your browser with the same accounts and model settings. Review changed files and test results there.</p>
-      <div class="actions">
-        <a class="btn primary" href="#run">Install and run</a>
-        <a class="btn" href="https://github.com/gim47656-ship-it/CUELO">GitHub</a>
-        <a class="bench-link" href="evals/">Benchmarks</a>
+      <div class="hero-text">
+        <h1>Assign omp work and review it in your browser</h1>
+        <div>
+          <p class="lede">CUELO is a local web workspace for <a href="https://github.com/can1357/oh-my-pi">omp (oh-my-pi)</a>. It opens the sessions, accounts and model settings you already use in the terminal, and shows you which files changed and which checks passed.</p>
+          <div class="actions">
+            <a class="btn primary" href="#run">Install CUELO</a>
+            <a class="btn" href="https://github.com/gim47656-ship-it/CUELO">View on GitHub</a>
+          </div>
+        </div>
       </div>
-      <p class="status">Run locally on Linux. Install from GitHub source or the <a href="https://www.npmjs.com/package/cuelo">cuelo package on npm</a>. Node.js and Bun are required.</p>
+
+      <div class="tour">
+        <div class="stage">
+          <picture>
+            <source media="(max-width: 720px)" srcset="assets/workflow-en.webp" width="864" height="1600">
+            <img src="assets/workspace-en.webp" width="2960" height="1602" fetchpriority="high" alt="CUELO 0.10.705 showing the request to update the README and the review of two Makers’ changes to the install guide and measurement tables.">
+          </picture>
+        </div>
+        <fieldset class="views">
+          <legend class="vh">Move around the screen</legend>
+          <div class="whole">
+            <input type="radio" name="view" id="view-all" checked aria-labelledby="n-all" aria-describedby="d-all">
+            <label for="view-all"><strong id="n-all">Overview</strong><span id="d-all">See the conversation list, content, and details on one screen.</span></label>
+          </div>
+          <div>
+            <input type="radio" name="view" id="view-ask" aria-labelledby="n-ask" aria-describedby="d-ask">
+            <label for="view-ask"><strong id="n-ask">Request</strong><span id="d-ask">Fix the README and make the performance tables match in both languages.</span></label>
+          </div>
+          <div>
+            <input type="radio" name="view" id="view-split" aria-labelledby="n-split" aria-describedby="d-split">
+            <label for="view-split"><strong id="n-split">Work split between two agents</strong><span id="d-split">Two Makers divide the install guide and the measurement tables.</span></label>
+          </div>
+          <div>
+            <input type="radio" name="view" id="view-result" aria-labelledby="n-result" aria-describedby="d-result">
+            <label for="view-result"><strong id="n-result">Review result</strong><span id="d-result">Main's check of the table figures and links appears here.</span></label>
+          </div>
+        </fieldset>
+        <p class="caption">A sample record loaded into the actual 0.10.705 app. It is not a live run or a user's conversation.</p>
+      </div>
     </div>
   </div>
 
-  <section aria-labelledby="purpose">
-    <div class="wrap">
-      <h2 id="purpose">What CUELO is for</h2>
-      <ol class="loop">
-        <li><strong>Record what happened</strong><p>A failure or blocker is written down from what was actually observed.</p></li>
-        <li><strong>Change only the cause</strong><p>The part that caused it is updated: a memory, a rule, or a procedure.</p></li>
-        <li><strong>Carry it into the next task</strong><p>The next task starts with that change in its context.</p></li>
-        <li><strong>Check that it stopped</strong><p>It counts only if the problem does not come back. If it does, start again at step&nbsp;1.</p></li>
-      </ol>
-      <p class="note">Saving a record is not treated as the improvement itself. This is the goal the project works toward, not a measured result.</p>
+  <section aria-labelledby="review">
+    <div class="wrap split">
+      <div>
+        <h2 id="review">Finished work still has to be accepted</h2>
+        <p>Each task card shows two states: whether the agent finished its run, and whether Main accepted the result. The card also lists the files that task changed.</p>
+      </div>
+      <dl class="roles">
+        <div><dt>Main</dt><dd>Reads your request, splits the work when parts are independent, and accepts or returns each result.</dd></div>
+        <div><dt>Makers</dt><dd>Implement and check their own part, at the same time when they can. A guard checks that each one stays inside its assigned files.</dd></div>
+        <div><dt>Reviewer</dt><dd>Reads high-risk code changes before they are committed. This is a model from a different family than the one that wrote the code.</dd></div>
+        <div><dt>You</dt><dd>Read the changed files and check results, then continue in the browser or go back to the terminal.</dd></div>
+      </dl>
     </div>
   </section>
 
-  <section aria-labelledby="differs">
-    <div class="wrap">
-      <h2 id="differs">How CUELO works</h2>
-      <p>CUELO is a local web UI for omp (oh-my-pi) and an inspectable multi-agent harness for coding work. It keeps your terminal workflow instead of replacing it with a separate chat app.</p>
-      <ul>
-        <li><strong>Same sessions as the CLI</strong> — CUELO runs omp's own SDK inside a local web server and shares the <code>~/.omp/agent</code> sessions, credentials and model settings with the CLI. It does not scrape CLI output, so a session started in the terminal continues in the browser and back.</li>
-        <li><strong>Delegation you can inspect</strong> — A Main agent owns requirements and the final judgement and delegates slices to Maker agents; guards check assigned file boundaries. Each task gets a card with live status, changed files and Main's review verdict, and code written by one model family can be reviewed by another family before commit.</li>
-        <li><strong>Scheduled maintenance:</strong> Ordinary sessions do not repair the project in the background on their own. An optional scheduled nightly session works in a separate git worktree, reviews open issues and evidence-backed improvements, and uses recovery procedures seen in at least two sessions as material for skills. It leaves a morning summary and publishes changes as a release without installing them or restarting any PC's server. On PCs configured for scheduled sync, a morning session installs new releases that have passed public CI.</li>
-        <li><strong>Plugins you can switch on and off</strong> — A plugin is a folder with a manifest and optional tools, extensions and sandboxed side panels, installed alongside the profile. Agents write new plugins directly to the repository and release them after checks and review. Right-deck plugin toggles apply to new sessions or through <code>/reload</code> while idle, which restarts the session rather than the server. The separate omp plugins in Settings behave differently: disabling an already-loaded plugin requires a CUELO runtime restart; <code>/reload</code> does not unload it.</li>
+  <section class="band" aria-labelledby="ask">
+    <div class="wrap split">
+      <div>
+        <h2 id="ask">Ask about documents and web pages too</h2>
+        <p>The agent works with the tools and permissions you have set up. Browser checks need a browser tool on your machine.</p>
+      </div>
+      <ul class="asks">
+        <li><blockquote>Compare the figures in this report with the evidence table.</blockquote><p>You check which figures differ and where each one came from.</p></li>
+        <li><blockquote>Open the sign-up form at a narrow width, fill it in and go through to the end.</blockquote><p>You check the values it entered and the screen it ended on.</p></li>
+        <li><blockquote>Find the current install steps on the web and update our guide.</blockquote><p>You check the linked sources and the changed file.</p></li>
       </ul>
     </div>
   </section>
 
-  <section aria-labelledby="parts">
-    <div class="wrap">
-      <h2 id="parts">Two parts in one repository</h2>
-      <div class="parts">
-        <div>
-          <h3>The workspace</h3>
-          <p class="where">Web app · repository root</p>
-          <h4>Sessions and models</h4>
-          <ul>
-            <li>Find and continue past omp sessions per project, with live streaming of tool calls, cost and context use.</li>
-            <li>Branch from an earlier message or fork into a separate session. New sessions use a separate Git worktree when the repository is already in use.</li>
-            <li>Assign models to roles (<code>default</code>, <code>smol</code>, <code>slow</code>, <code>plan</code>, <code>task</code> …) using the same <code>config.yml</code> as the TUI.</li>
-          </ul>
-          <h4>Tools</h4>
-          <ul>
-            <li>Manage providers, <code>models.yml</code>, plugins and skills; preview files; switch Git worktrees.</li>
-            <li>Install and update external skills from public GitHub repositories with a static SkillSpector check. Warnings or an unavailable scanner require confirmation before installation.</li>
-            <li>Check your service for security issues. See what to fix first, which checks could not finish, and six questions about settings only you can verify.</li>
-            <li>A local maintenance board compares the last 7 days with the 7 days before for bottlenecks, cost and repeated corrections, and shows tool errors associated with opening a skill without claiming causation.</li>
-          </ul>
-          <h4>Voice and access</h4>
-          <ul>
-            <li>Call the agent by voice, or use a ChatGPT account for face-to-face interpreting between Korean and English, Chinese, Vietnamese, Japanese or Thai.</li>
-            <li>Password lock, browser notifications and PWA install. The interface is Korean-first, with English available.</li>
-          </ul>
-        </div>
-        <div>
-          <h3>The harness</h3>
-          <p class="where">Public rules · <a href="https://github.com/gim47656-ship-it/CUELO/tree/main/Tools/OMP_Global_Config/agent">Tools/OMP_Global_Config/agent</a></p>
-          <ul>
-            <li>How CUELO's agents work: a Main role that owns requirements, review and final judgement, and Maker roles that implement and verify delegated slices.</li>
-            <li>Rules, SOPs and extensions provide the dispatch and review contracts, a task guard, a routing judge (Jev) and a command guard. Twelve tools load by default; rarely used ones run as commands inside the <code>bash</code> tool (<code>&lt;tool&gt; --help</code> shows usage). Optional notices stay off until you turn them on in the Plugins screen.</li>
-            <li><a href="https://github.com/gim47656-ship-it/CUELO/tree/main/Tools/OMP_Global_Config/patches">Patches</a> for the omp core.</li>
-            <li><code>node install.mjs setup</code> copies it into your <code>~/.omp/agent</code>, adding only missing files. You set your own <code>modelRoles</code> in <code>config.yml</code>. The web app works without it.</li>
-          </ul>
-          <p><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">Read the harness documentation</a> (Korean).</p>
-        </div>
+  <section id="run" class="install" aria-labelledby="run-h">
+    <div class="wrap split">
+      <div>
+        <h2 id="run-h">Install and run</h2>
+        <p>You need Linux, Node.js 22.19.0 or newer and Bun 1.4.4 or newer. The npm package is already built, so you don't need Rust or Git.</p>
       </div>
-    </div>
-  </section>
-
-  <section aria-labelledby="scope">
-    <div class="wrap">
-      <h2 id="scope">What this repository covers, and what it does not</h2>
-      <div class="scroll" role="region" aria-labelledby="scope" tabindex="0">
-        <table>
-          <thead><tr><th scope="col">Part</th><th scope="col">Details</th></tr></thead>
-          <tbody>
-            <tr><th scope="row">Works from this repository</th><td>The whole web app: session browsing, live chat, branch and fork, model roles, provider, plugin and skill management, file preview, worktrees, password lock, completion alerts, and an efficiency panel that reads <code>~/.omp/stats.db</code>.</td></tr>
-            <tr><th scope="row">Needs provider sign-in</th><td>Sessions, credentials and model settings live in <code>~/.omp/agent</code>, the same profile the <code>omp</code> CLI uses. You sign in to your providers yourself, in CUELO under Settings › Models &amp; accounts.</td></tr>
-            <tr><th scope="row">Separate local services</th><td>The account usage card, side chat (<code>/btw</code>) and SubAgent archive get their data from three local services (<code>usage</code>, <code>btw</code>, <code>subagent</code>). <code>node install.mjs start</code> runs them next to the app on <code>127.0.0.1</code>. Sidecar records stay on your machine. If a service is not running, only its panel shows “not connected”.</td></tr>
-            <tr><th scope="row">Public harness</th><td>Rules, SOPs and extensions under <code>Tools/OMP_Global_Config</code>, described above.</td></tr>
-            <tr><th scope="row">Not included</th><td>Logins and API keys, personal provider, account and model choices (<code>config.yml</code>, <code>models.yml</code>), personal skills, work records, and the maintainer's private PC deployment tooling.</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <section id="run" aria-labelledby="run-h">
-    <div class="wrap">
-      <h2 id="run-h">Install and run</h2>
-      <p>On Linux with Node.js 22.19 or later and Bun 1.4.4 or later, run:</p>
+      <div>
 <pre tabindex="0" aria-label="Install and run with npm"><code>npm install -g cuelo
 cuelo setup
 cuelo start</code></pre>
-      <p><a href="http://127.0.0.1:30141">Open CUELO</a> in your browser and sign in with your model provider account.</p>
-      <h3>Alternative: build from source</h3>
-      <p>CUELO is developed and verified on Linux. Native Windows server installation is unsupported, with no Windows CI or Windows release binaries. Public CI runs app and harness checks on Linux alongside a native reader build matrix; this does not guarantee support across all Linux distributions or on macOS. You need <strong>Node.js 22.19.0 or newer</strong>, <strong>Bun 1.4.4 or newer</strong> and Git for a source installation.</p>
-<pre tabindex="0" aria-label="Install and start commands"><code>git clone https://github.com/gim47656-ship-it/CUELO.git
+        <ol class="steps">
+          <li>Open <a href="http://127.0.0.1:30141">http://127.0.0.1:30141</a>. The browser does not open by itself.</li>
+          <li>Sign in to your own model provider under Settings, in the models and accounts screen.</li>
+          <li>To check that the server answers, run <code>cuelo health</code> in another terminal.</li>
+        </ol>
+        <p><code>cuelo start</code> runs one web server. Account usage, side chat and the subagent archive run inside it, so there is nothing else to start. Ctrl+C stops it.</p>
+        <p>CUELO runs agents with broad permissions and listens on <code>127.0.0.1</code> by default. Don't expose plain HTTP to the internet. For remote use, put it behind a trusted HTTPS reverse proxy or a VPN.</p>
+        <details>
+          <summary>What setup does to an existing omp profile</summary>
+          <p><code>setup</code> copies the public harness into <code>~/.omp/agent</code> and adds only missing files. It does not change or delete existing ones, including <code>config.yml</code>. If there is no <code>config.yml</code>, it creates one with default settings, where automatic continuation and automatic memory retention stay off.</p>
+          <p>For a new profile, choose models with <code>--model</code> or <code>--role</code> during <code>setup</code>. An existing profile ignores those flags; change its roles in Settings. If you already have the omp CLI, <code>omp login</code> also works.</p>
+        </details>
+        <details>
+          <summary>Build from source</summary>
+<pre tabindex="0" aria-label="Build and start from source"><code>git clone https://github.com/gim47656-ship-it/CUELO.git
 cd CUELO
-node install.mjs setup     <span class="c"># install, build, patch the SDK, copy the public harness</span>
-node install.mjs start     <span class="c"># app + usage, btw, subagent in the foreground</span>
+node install.mjs setup     <span class="c"># install, build, copy the public harness</span>
+node install.mjs start     <span class="c"># run the web server in the foreground</span>
 
 <span class="c"># in another terminal</span>
-node install.mjs health    <span class="c"># checks that all four services answer</span></code></pre>
-      <p>Then open <code>http://127.0.0.1:30141</code> yourself; the browser does not open automatically. Sign in to the providers you want to use under <strong>Settings › Models &amp; accounts</strong> with browser OAuth or an API key. If the official omp CLI (<code>@oh-my-pi/pi-coding-agent</code>) is already installed, <code>omp login</code> works too; these steps do not install it. Services listen on <code>127.0.0.1</code> by default; an explicit <code>--hostname</code> option can widen the web listener. Ctrl+C stops all four. <code>health</code> only checks that each service answers; it does not sign in or call a model provider.</p>
-      <p><code>setup</code> copies the public harness into <code>~/.omp/agent</code> but only adds missing files; it never changes or deletes existing ones, including <code>config.yml</code>. When no <code>config.yml</code> exists, it creates one with default operating settings (for example, automatic continuation and automatic memory retention stay off). These defaults ship with the installer and contain no one's personal configuration. For a new profile, choose your models with <code>--model</code>/<code>--role</code> during <code>setup</code>. For an existing profile, those flags leave its configuration unchanged; choose roles under Settings › Models &amp; accounts.</p>
-      <p>CUELO runs agents with broad permissions: do not expose plain HTTP to the internet — put it behind a trusted HTTPS reverse proxy or a VPN. The full guide, including other port sets and troubleshooting, is in <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/installation.md">docs/installation.md</a> (Korean).</p>
-      <p>To use the prepared npm build, run <code>npm install -g cuelo</code>, then <code>cuelo setup</code> and <code>cuelo start</code>. Check the services with <code>cuelo health</code>. The <code>omp-web</code> package is the upstream project, not CUELO. Releases are listed on <a href="https://github.com/gim47656-ship-it/CUELO/releases">GitHub Releases</a>; container use is covered in <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/docker.md">docs/docker.md</a>.</p>
-      <p>For agent-assisted installation and operation, see <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/agent-guide.md">docs/agent-guide.md</a>.</p>
+node install.mjs health    <span class="c"># check that the server answers</span></code></pre>
+          <p>This also needs Git. It does not need Rust: the repository includes the built WebAssembly.</p>
+        </details>
+        <details>
+          <summary>Supported systems</summary>
+          <p>CUELO is developed and verified on Linux, and public CI runs there. Not every distribution is verified. Native Windows server installation is unsupported, and macOS operation is not guaranteed. A browser on another system can connect to a Linux server.</p>
+        </details>
+        <p>More: <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/installation.md">installation guide</a> (Korean), <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/docker.md">Docker</a>, <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/agent-guide.md">setup by an agent</a>, <a href="https://github.com/gim47656-ship-it/CUELO/releases">releases</a>, <a href="https://www.npmjs.com/package/cuelo">npm</a>. The npm package <code>omp-web</code> is the upstream project, not CUELO.</p>
+      </div>
     </div>
   </section>
 
-  <section aria-labelledby="bench">
+  <section class="band" aria-labelledby="bench">
     <div class="wrap">
-      <h2 id="bench">How long did the coding tasks take?</h2>
-      <h3>December 14: spreadsheet task only</h3>
-      <p>After we fixed plan reuse, building the formula engine took 4m 20s instead of 5m 09s. We ran each version once. Both failed an extra circular reference test. <a href="evals/#coding-1214">See timings and test results</a></p>
-      <h3>December 13 and 12: totals for three tasks</h3>
-      <p>On December 13, 2026, the three tasks took 530.9 seconds on CUELO 0.10.529 and 647.6 seconds when we grouped progress updates with the next action. We did not ship the change. <a href="evals/#coding-1213">See the December 13 results</a></p>
-      <p>On December 12, 2026, all four setups passed 293 checks across three coding tasks in every run. Compared with one run of 0.10.496, median output fell by 44.9% and median time by 33.7% in CUELO 0.10.497.</p>
+      <h2 id="bench">Scrolling and switching conversations</h2>
+      <p>We compared the installed CUELO Web 0.10.704 with the 0.10.705 release candidate on December 28, 2026. Scrolling was smoother. When switching to a 320-turn conversation, the median fell from 68 to 60 ms, but the 95th percentile (p95) rose from 127 to 150 ms.</p>
       <figure class="chart">
-        <figcaption>Total time, shorter is faster. First two rows: one run each. Last two: median of three.</figcaption>
-        <dl class="bars">
-          <div class="bar-row"><dt>CUELO 0.10.496</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100.00%"></span></span><span class="val">791 s</span></dd></div>
-          <div class="bar-row"><dt>omp 19.5.1</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:78.76%"></span></span><span class="val">623 s</span></dd></div>
-          <div class="bar-row"><dt>Codex CLI 0.177.3</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:71.92%"></span></span><span class="val">569 s</span></dd></div>
-          <div class="bar-row"><dt>CUELO 0.10.497</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:66.28%"></span></span><span class="val">524 s</span></dd></div>
-        </dl>
+        <figcaption>Same synthetic conversations in Chromium at 1440 × 900. Each pair has its own scale. Lower is faster. These times do not include model generation.</figcaption>
+        <div class="chart-grid">
+          <div class="chart-block">
+            <h3>Frame interval while scrolling 320 turns</h3>
+            <p class="metric-name">p95, first run. Second run: 66.6 to 16.8 ms</p>
+            <dl class="bars">
+            <div class="bar-row"><dt>0.10.704</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">66.7 ms</span></dd></div>
+            <div class="bar-row"><dt>0.10.705</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:25.2%"></span></span><span class="val">16.8 ms</span></dd></div>
+            </dl>
+          </div>
+          <div class="chart-block">
+            <h3>Switch to a 320-turn conversation</h3>
+            <p class="metric-name">Median of 24 switches per version</p>
+            <dl class="bars">
+            <div class="bar-row"><dt>0.10.704</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">68 ms</span></dd></div>
+            <div class="bar-row"><dt>0.10.705</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:88.2%"></span></span><span class="val">60 ms</span></dd></div>
+            </dl>
+          </div>
+          <div class="chart-block">
+            <h3>The same switch, slower cases</h3>
+            <p class="metric-name">p95 of those 24 switches</p>
+            <dl class="bars">
+            <div class="bar-row"><dt>0.10.704</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:84.7%"></span></span><span class="val">127 ms</span></dd></div>
+            <div class="bar-row"><dt>0.10.705</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">150 ms</span></dd></div>
+            </dl>
+          </div>
+          <div class="chart-block">
+            <h3>Switch to a 1,500-turn conversation</h3>
+            <p class="metric-name">Median of 24 switches per version</p>
+            <dl class="bars">
+            <div class="bar-row"><dt>0.10.704</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">76 ms</span></dd></div>
+            <div class="bar-row"><dt>0.10.705</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:78.9%"></span></span><span class="val">60 ms</span></dd></div>
+            </dl>
+          </div>
+        </div>
       </figure>
-      <p>Codex CLI fixed the cart bug faster and cost less on this workload. The time ranges overlap. <a href="evals/#coding-497">See every run and how we measured it</a></p>
-      <p>A separate page by the CUELO maintainer records a September 2026 comparison of tools and delegation configurations (CUELO, Claude Code and Codex) on the same coding tasks with the same model. Its conditions, caveats and weak spots are stated on that page. These are historical measurements, not a guarantee of current performance.</p>
-      <p><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/" hreflang="ko">Open the CUELO harness benchmark</a> (Korean).</p>
+      <p>Rust now routes HTTP requests and manages history and run state. The chat and composer use Rust and Anomaly Rune. TypeScript connects the browser to Bun and the omp SDK and still runs the advanced tools.</p>
+      <p><a href="evals/#apps-1228">Typing, reloads, memory and test conditions</a></p>
+
+      <h3>11 real code tasks, same model, different tool</h3>
+      <p>We ran each task three times, which makes 33 runs per row. Tests the tool could not see graded the results. The machine was also doing other work, so treat the times as reference only.</p>
+      <table class="data-table">
+        <caption>CUELO 0.10.699 and 0.10.700 on December 27, 2026. A task counts as similar when the difference is under 5%.</caption>
+        <thead><tr><th scope="col">Model</th><th scope="col">Other tool, correct</th><th scope="col">CUELO, correct</th><th scope="col">Tasks where CUELO was faster / slower / similar</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Opus 5.6</th><td data-label="Claude Code, correct">Claude Code 31/33</td><td data-label="CUELO, correct">31/33</td><td data-label="Faster / slower / similar">11 / 0 / 0</td></tr>
+          <tr><th scope="row">GPT-6.3 Astra</th><td data-label="Codex, correct">Codex 29/33</td><td data-label="CUELO, correct">29/33</td><td data-label="Faster / slower / similar">6 / 4 / 1</td></tr>
+        </tbody>
+      </table>
+      <p>CUELO's largest slowdown was 74%, on a status indicator task against Codex. <a href="evals/#coding-1227">Tokens, weak spots and conditions</a></p>
+      <p>Older studies, including runs where CUELO failed an extra test, are on the <a href="evals/">evals page</a>.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="purpose">
+    <div class="wrap">
+      <h2 id="purpose">Why we build CUELO</h2>
+      <p>You shouldn't have to correct the same mistake twice. When an agent fails or gets stuck, CUELO aims to do this:</p>
+      <ol class="loop">
+        <li><strong>Record what happened</strong><p>Note what the agent did and what went wrong.</p></li>
+        <li><strong>Change only the cause</strong><p>Update the memory, rule or procedure behind it.</p></li>
+        <li><strong>Use it in the next task</strong><p>The next task starts with that change in its context.</p></li>
+        <li><strong>Check that it stopped</strong><p>If the problem comes back, start again at step 1.</p></li>
+      </ol>
+      <p class="note">We haven’t measured whether these changes reduce repeated mistakes.</p>
+    </div>
+  </section>
+
+  <section class="band" aria-labelledby="more">
+    <div class="wrap">
+      <h2 id="more">What else is in the repository</h2>
+      <div class="more">
+        <div>
+          <h3>Sessions and models</h3>
+          <ul>
+            <li>Find past omp sessions by project and continue them. CUELO runs omp's own SDK in its server and shares <code>~/.omp/agent</code> with the CLI.</li>
+            <li>Branch from an earlier message or fork into a new session. If another session is using the repository, a new one starts in its own Git worktree.</li>
+            <li>Assign models to roles such as <code>default</code>, <code>plan</code> and <code>task</code> in the same <code>config.yml</code> as the terminal.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Voice and phone</h3>
+          <ul>
+            <li>Talk to the agent by voice, or interpret face to face between Korean and English, Chinese, Vietnamese, Japanese or Thai. Both use a ChatGPT account.</li>
+            <li>Install CUELO as a PWA, lock it with a password and get a notification when work finishes. The interface is Korean first, with English available.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>Skills, plugins and checks</h3>
+          <ul>
+            <li>Install skills from public GitHub repositories. A static check runs first. You confirm any warnings, and also when no scanner is available.</li>
+            <li>Turn CUELO plugins on or off in the right panel. The change applies to new sessions, or after <code>/reload</code> while idle. The separate omp plugins in Settings need a CUELO restart once loaded.</li>
+            <li>Check your own service for security issues. The report lists what to fix first and which checks could not finish.</li>
+            <li>Compare the last 7 days with the 7 before them for bottlenecks, cost and repeated corrections.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>The public harness</h3>
+          <ul>
+            <li>The rules, procedures and extensions that define how Main and Makers work, in <a href="https://github.com/gim47656-ship-it/CUELO/tree/main/Tools/OMP_Global_Config/agent">Tools/OMP_Global_Config/agent</a>. The web app also works without them.</li>
+            <li>An optional nightly session, if you schedule one, reviews open issues in a separate worktree and publishes a release. It does not install the release or restart your server. Ordinary sessions do not change the project in the background.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>What you bring</h3>
+          <p>Your own provider accounts and model choices. The repository does not include logins, API keys, personal settings, personal skills or work records. Your sessions and sign-ins stay in <code>~/.omp/agent</code> on your machine.</p>
+        </div>
+      </div>
     </div>
   </section>
 </main>
@@ -216,7 +301,7 @@ node install.mjs health    <span class="c"># checks that all four services answe
 <footer class="site-foot">
   <div class="wrap">
     <p>CUELO is based on <a href="https://github.com/ddallabenetta/omp-web">omp-web</a> by @ddallabenetta, which forked <a href="https://github.com/agegr/pi-web">pi-web</a> by @agegr. The agent engine is <a href="https://github.com/can1357/oh-my-pi">omp (oh-my-pi)</a>, used through the <code>@oh-my-pi/*</code> npm packages.</p>
-    <p>Code: <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/LICENSE">MIT License</a>.</p>
+    <p>Code: <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/LICENSE">MIT License</a>. Heading font: Gmarket Sans, renamed CUELO Display, under the <a href="assets/fonts/OFL.txt">SIL Open Font License 1.1</a>.</p>
   </div>
 </footer>
 </body>

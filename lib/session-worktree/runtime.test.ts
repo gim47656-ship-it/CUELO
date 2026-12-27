@@ -147,9 +147,15 @@ test.each([
     }
   }
 });
+// The runtime sweeps only its own agent's checkouts. Record the same owner
+// as startSessionWithWorktree, including when HOME is an isolated CI profile.
+function selectOwnedWorktree(main: string) {
+  return selectSessionWorktree(main, { live: () => [], reserve: () => ({ busy: [], release() {} }) },
+    { issue: "#7", agentDir: getAgentDir() });
+}
 test("close notification sweeps a landed tree and leaves live trees alone", async () => {
   const f = fixture(); globalThis.__ompSessions = new Map();
-  const selected = await selectSessionWorktree(f.main, { live: () => [], reserve: () => ({ busy: [], release() {} }) }, { issue: "#7" });
+  const selected = await selectOwnedWorktree(f.main);
   writeFileSync(join(selected.cwd, "own"), "own"); git(selected.cwd, "add", "."); git(selected.cwd, "commit", "-qm", "own"); git(selected.cwd, "push", "-q", "origin", "HEAD:main");
   globalThis.__ompSessions.set("live", wrapper("live", selected.cwd) as never);
   await notifySessionWorktreeClosed(selected.cwd); expect(existsSync(selected.cwd)).toBe(true);
@@ -158,7 +164,7 @@ test("close notification sweeps a landed tree and leaves live trees alone", asyn
 });
 test("destroy calls cleanup after removing registry state, non-blocking and without propagating errors", async () => {
   const f = fixture(); globalThis.__ompSessions = new Map();
-  const selected = await selectSessionWorktree(f.main, { live: () => [], reserve: () => ({ busy: [], release() {} }) }, { issue: "#7" });
+  const selected = await selectOwnedWorktree(f.main);
   writeFileSync(join(selected.cwd, "own"), "own"); git(selected.cwd, "add", "."); git(selected.cwd, "commit", "-qm", "own"); git(selected.cwd, "push", "-q", "origin", "HEAD:main");
   // Exercise the real wrapper's teardown; only its SDK/session collaborators are fixture values.
   const inner = { settings: { get: () => undefined }, sessionManager: { getCwd: () => selected.cwd, getSessionId: () => "destroy-test" }, dispose() {}, isBashRunning: false };

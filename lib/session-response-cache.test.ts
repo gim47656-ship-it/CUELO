@@ -96,6 +96,19 @@ test("invalidation by session id or file drops every flag variant", async () => 
   expect(cache.lookup(gzipReq(), cache.key("o", "/tmp/o.jsonl", flags), "v1")).not.toBeNull();
 });
 
+test("invalidation during compression does not republish the retired body", async () => {
+  const cache = new SessionResponseCache();
+  const target = { sessionId: "s", filePath: "/tmp/s.jsonl", version: "v1" };
+  const key = cache.key(target.sessionId, target.filePath, flags);
+  for (const retire of [() => cache.invalidate(target), () => cache.clear()]) {
+    const pending = cache.store(plainReq(), key, target, '{"answer":"original"}');
+    retire();
+    expect(await (await pending).json()).toEqual({ answer: "original" });
+    expect(cache.lookup(plainReq(), key, target.version)).toBeNull();
+    expect(cache.totalBytes).toBe(0);
+  }
+});
+
 test("the least recently used body goes first when either the entry or the byte bound is exceeded", async () => {
   const byCount = new SessionResponseCache(2, 1 << 20);
   const store = (cache: SessionResponseCache, id: string, json = "{}") =>

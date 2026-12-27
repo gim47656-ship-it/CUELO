@@ -1,9 +1,10 @@
+import { workbench } from "@/lib/native/workbench";
 import React, { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import type { useI18n } from "@/hooks/useI18n";
 import { usePopupPlacement } from "@/hooks/usePopupPlacement";
-import type { SkillsResponse } from "@/lib/api-types";
+import { loadFileIndex, loadSkillDormancy, searchFileIndex } from "./completion-data";
 import {
-  buildEntriesFromFiles, buildAtInsertText, extractAtQuery, filterFileEntries,
+  buildAtInsertText, extractAtQuery, filterFileEntries,
   type AtQueryMatch, type FileIndexEntry,
 } from "@/lib/file-fuzzy";
 import type { SlashCommandInfo } from "@/lib/omp-types";
@@ -115,12 +116,8 @@ export function useCompletion({
     const fetchCwd = cwd;
     const query = atQueryText;
     const timer = setTimeout(() => {
-      fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}&q=${encodeURIComponent(query)}`)
-        .then((res) => {
-          if (!res.ok) throw new Error(`file search failed: ${res.status}`);
-          return res.json() as Promise<{ matches?: FileIndexEntry[] }>;
-        })
-        .then((data) => setAtServerResult({ cwd: fetchCwd, query, matches: data.matches ?? [] }))
+      searchFileIndex(fetchCwd, query)
+        .then((matches) => setAtServerResult({ cwd: fetchCwd, query, matches }))
         .catch(() => {
           // Keep showing local matches; the next keystroke retries.
         });
@@ -185,13 +182,9 @@ export function useCompletion({
     fileIndexFetchingRef.current = cwd;
     const fetchCwd = cwd;
     setFileIndexLoading(true);
-    fetch(`/api/file-index?cwd=${encodeURIComponent(fetchCwd)}`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`file index failed: ${res.status}`);
-        return res.json() as Promise<{ files?: string[]; truncated?: boolean }>;
-      })
-      .then((data) => {
-        setFileIndex({ cwd: fetchCwd, entries: buildEntriesFromFiles(data.files ?? []), truncated: !!data.truncated });
+    loadFileIndex(fetchCwd)
+      .then((index) => {
+        setFileIndex(index);
         fileIndexMetaRef.current = { cwd: fetchCwd, fetchedAt: Date.now() };
       })
       .catch(() => {
@@ -298,46 +291,19 @@ export function useCompletion({
   }, [setValue, textareaRef, valueRef]);
 
   const getNextSlashIndex = useCallback((direction: "up" | "down" | "left" | "right") => {
-    const lastIndex = displayedSlashCommands.length - 1;
-    if (lastIndex < 0) return 0;
-
-    if (direction === "left") return Math.max(0, slashActiveIndex - 1);
-    if (direction === "right") return Math.min(lastIndex, slashActiveIndex + 1);
-
-    const currentNode = slashItemRefs.current[slashActiveIndex];
-    if (!currentNode) {
-      return direction === "down"
-        ? Math.min(lastIndex, slashActiveIndex + 1)
-        : Math.max(0, slashActiveIndex - 1);
-    }
-
-    const currentRect = currentNode.getBoundingClientRect();
-    const currentX = currentRect.left + currentRect.width / 2;
-    const currentY = currentRect.top + currentRect.height / 2;
-    let bestIndex = -1;
-    let bestScore = Number.POSITIVE_INFINITY;
-
-    for (let index = 0; index <= lastIndex; index += 1) {
-      if (index === slashActiveIndex) continue;
-      const node = slashItemRefs.current[index];
-      if (!node) continue;
-      const rect = node.getBoundingClientRect();
-      const candidateY = rect.top + rect.height / 2;
-      const verticalDelta = candidateY - currentY;
-      if (direction === "down" ? verticalDelta <= 4 : verticalDelta >= -4) continue;
-
-      const candidateX = rect.left + rect.width / 2;
-      const score = Math.abs(verticalDelta) * 1000 + Math.abs(candidateX - currentX);
-      if (score < bestScore) {
-        bestIndex = index;
-        bestScore = score;
+    const vm = workbench();
+    const count = displayedSlashCommands.length;
+    const vertical = direction === "up" || direction === "down";
+    if (vertical) {
+      const address = vm.slash_centres(count);
+      const points = new Float64Array(vm.memory.buffer, address, count * 2);
+      for (let i = 0; i < count; i++) {
+        const rect = slashItemRefs.current[i]?.getBoundingClientRect();
+        points[i * 2] = rect ? rect.left + rect.width / 2 : NaN;
+        points[i * 2 + 1] = rect ? rect.top + rect.height / 2 : NaN;
       }
     }
-
-    if (bestIndex >= 0) return bestIndex;
-    return direction === "down"
-      ? Math.min(lastIndex, slashActiveIndex + 1)
-      : Math.max(0, slashActiveIndex - 1);
+    return vm.slash_target(slashActiveIndex, count, direction === "down" || direction === "right", vertical);
   }, [displayedSlashCommands.length, slashActiveIndex]);
 
   useEffect(() => {
@@ -365,15 +331,9 @@ export function useCompletion({
     const requestCwd = cwd;
     let cancelled = false;
     setSkillDormancyState({ cwd: requestCwd, values: {} });
-    fetch(`/api/skills?cwd=${encodeURIComponent(requestCwd)}`)
-      .then((res) => {
-        if (!res.ok) throw new Error(`skills fetch failed: ${res.status}`);
-        return res.json() as Promise<Partial<SkillsResponse>>;
-      })
-      .then((data) => {
+    loadSkillDormancy(requestCwd)
+      .then((dormancy) => {
         if (cancelled) return;
-        const dormancy: Record<string, boolean> = {};
-        for (const skill of data.skills ?? []) dormancy[skill.name] = skill.disableModelInvocation;
         setSkillDormancyState({ cwd: requestCwd, values: dormancy });
       })
       .catch(() => {

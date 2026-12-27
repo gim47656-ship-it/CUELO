@@ -1,9 +1,4 @@
 {
-  "components/AppShell.tsx": {
-    "react-hooks/refs": {
-      "count": 5
-    }
-  },
   "components/AskForm.tsx": {
     "react-hooks/refs": {
       "count": 1
@@ -37,11 +32,6 @@
   "components/app-shell/navigator.ts": {
     "react-hooks/refs": {
       "count": 1
-    }
-  },
-  "components/app-shell/places.ts": {
-    "react-hooks/set-state-in-effect": {
-      "count": 2
     }
   },
   "components/app-shell/shell-preferences.ts": {

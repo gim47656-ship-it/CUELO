@@ -36,7 +36,7 @@ export function isHiddenAssistantBlock(block: AssistantContentBlock, options: Di
 }
 
 export function getDisplayableAssistantBlocks(
-  message: AssistantMessage,
+  message: Partial<AssistantMessage>,
   options: DisplayOptions = {},
 ): AssistantContentBlock[] {
   return (message.content ?? []).filter((block) => !isHiddenAssistantBlock(block, options));
@@ -86,7 +86,7 @@ export interface AssistantBlockRun {
  * only the trailing one.
  */
 export function splitAssistantBlockRuns(
-  message: AssistantMessage,
+  message: Partial<AssistantMessage>,
   options: DisplayOptions = {},
 ): AssistantBlockRun[] {
   const runs: AssistantBlockRun[] = [];

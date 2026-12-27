@@ -1,7 +1,7 @@
 import { countToolCallBlocks, createToolImageCollector, getAssistantErrorMessage, isRecoveredAssistantError, splitAssistantBlockRuns, type DisplayOptions } from "./message-display";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, CustomMessage } from "./types";
 import { isAttachedReplyTranslation } from "./reply-translation";
-import { nativeTranscript } from "./native/render";
+import { nativeCommandTimeline, nativeTranscript } from "./native/render";
 
 export interface ProcessEntry {
   idx: number;
@@ -157,15 +157,23 @@ export function withLocalCommandOutputs(
   entryIds: readonly string[],
   outputs: readonly LocalCommandOutput[],
 ): { messages: AgentMessage[]; entryIds: string[] } {
+  if (!outputs.length && !entryIds.some(isLocalCommandEntryId)) {
+    return { messages: messages.slice(), entryIds: entryIds.slice(0, messages.length) };
+  }
   const local = new Set<AgentMessage>(outputs.map((output) => output.message));
-  const nextMessages: AgentMessage[] = [];
-  const nextEntryIds: string[] = [];
+  const merged = nativeCommandTimeline(messages, entryIds, outputs, local, isLocalCommandEntryId);
+  if (merged) return merged;
+  const nextMessages = new Array<AgentMessage>(messages.length);
+  const nextEntryIds = new Array<string>(Math.min(messages.length, entryIds.length));
+  let kept = 0, trackedCount = 0;
   for (let idx = 0; idx < messages.length; idx++) {
     const tracked = idx < entryIds.length;
     if (local.has(messages[idx]) || (tracked && isLocalCommandEntryId(entryIds[idx]))) continue;
-    nextMessages.push(messages[idx]);
-    if (tracked) nextEntryIds.push(entryIds[idx]);
+    nextMessages[kept++] = messages[idx];
+    if (tracked) nextEntryIds[trackedCount++] = entryIds[idx];
   }
+  nextMessages.length = kept;
+  nextEntryIds.length = trackedCount;
   for (const output of outputs) {
     let at = 0;
     if (output.baseEntryId !== null) {
@@ -314,8 +322,10 @@ export function buildTranscriptRenderPlan(
   options: TranscriptPlanOptions = {},
 ): TranscriptRenderItem[] {
   const rendered = nativeTranscript(messages, null, options, customRole);
-  if (rendered) return rendered.plan;
+  return rendered ? rendered.plan : hostPlan(messages, options);
+}
 
+function hostPlan(messages: AgentMessage[], options: TranscriptPlanOptions): TranscriptRenderItem[] {
   let lastAnchorIdx = -1;
   for (let idx = messages.length - 1; idx >= 0; idx--) {
     if (isGroupAnchor(messages[idx])) { lastAnchorIdx = idx; break; }
@@ -366,6 +376,18 @@ export interface PartitionedTranscript {
 }
 
 /**
+ * Both conversation surfaces need the final split, not an editable plan.
+ * Project directly so no interim process items or entries cross the boundary.
+ * Streaming keeps the last turn flat; partition still shows its errors and
+ * suppresses empty thinking just as it does when called with hideThinking alone.
+ */
+export function renderTranscript(messages: AgentMessage[], options: TranscriptPlanOptions = {}): PartitionedTranscript {
+  const rendered = nativeTranscript(messages, null, options, customRole, true);
+  if (rendered) return { main: rendered.main, process: rendered.process };
+  return hostPartition(messages, hostPlan(messages, options), { hideThinking: options.hideThinking });
+}
+
+/**
  * Splits a render plan into the conversation the reader asked for and the work
  * log behind it. Routing is structural - message role, assistant block kind and
  * the plan's own item kind - never a scan of the text, so a JSON or code answer
@@ -378,8 +400,10 @@ export function partitionTranscriptPlan(
   options: DisplayOptions = {},
 ): PartitionedTranscript {
   const rendered = nativeTranscript(messages, plan, options, customRole);
-  if (rendered) return { main: rendered.main, process: rendered.process };
+  return rendered ? { main: rendered.main, process: rendered.process } : hostPartition(messages, plan, options);
+}
 
+function hostPartition(messages: AgentMessage[], plan: TranscriptRenderItem[], options: DisplayOptions): PartitionedTranscript {
   const main: ConversationRenderItem[] = [];
   const process: ProcessTurnGroup[] = [];
   let anchorIdx = -1;

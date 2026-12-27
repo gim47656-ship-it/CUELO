@@ -1,3 +1,5 @@
+import { sessionDuration } from "../native/server/engine";
+
 interface TimingEntry {
   type: string;
   timestamp: string;
@@ -13,28 +15,17 @@ interface TimingEntry {
  * time, so counting the incoming gap could include arbitrary human idle.
  */
 export function computeSessionTotalActiveMs(entries: readonly TimingEntry[]): number {
-  let totalActiveMs = 0;
-  let previousTimestamp: number | undefined;
-
-  for (const entry of entries) {
+  // Keep Date.parse and the SDK's optional message records at the JS boundary.
+  const times = new Float64Array(entries.length);
+  const kinds = new Uint8Array(entries.length);
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
     if (!isTimingEntry(entry.type)) continue;
-
-    const timestamp = Date.parse(entry.timestamp);
-    if (!Number.isFinite(timestamp)) continue;
-
+    times[i] = Date.parse(entry.timestamp);
     const role = entry.type === "message" ? entry.message?.role : undefined;
-    if (role === "user" || role === "bashExecution") {
-      previousTimestamp = timestamp;
-      continue;
-    }
-
-    if (previousTimestamp !== undefined && timestamp > previousTimestamp) {
-      totalActiveMs += timestamp - previousTimestamp;
-    }
-    previousTimestamp = timestamp;
+    kinds[i] = role === "user" ? 2 : role === "bashExecution" ? 3 : 1;
   }
-
-  return totalActiveMs;
+  return sessionDuration(times, kinds);
 }
 
 function isTimingEntry(type: string): boolean {

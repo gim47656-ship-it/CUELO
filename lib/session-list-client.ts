@@ -1,4 +1,5 @@
 import type { SessionInfo } from "./types";
+import { takeOpeningRead } from "./startup-reads";
 
 type List = { sessions: SessionInfo[]; runningSessionIds?: string[] };
 export type SessionListSnapshot = List & {
@@ -12,7 +13,9 @@ export const initialSessionList: SessionListSnapshot = {
 };
 
 async function fetchList(query: string, timeout: number): Promise<List & { partial?: boolean }> {
-  const response = await fetch(`/api/sessions${query}`, { cache: "no-store", signal: AbortSignal.timeout(timeout) });
+  const path = `/api/sessions${query}`;
+  const opening = query === "?recent=1" ? takeOpeningRead(path) : undefined;
+  const response = (opening && await opening) ?? await fetch(path, { cache: "no-store", signal: AbortSignal.timeout(timeout) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   const data = await response.json();
   if (!Array.isArray(data?.sessions) || (data.partial && query !== "?recent=1")

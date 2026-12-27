@@ -1,4 +1,5 @@
 "use client";
+import { Navigation, workbench } from "@/lib/native/workbench";
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SessionData } from "@/hooks/useAgentSession";
@@ -10,6 +11,16 @@ import type { SessionInfo, SessionTreeNode } from "@/lib/types";
 import { clearLastOpen, getLastOpenSession, setLastOpenSession } from "@/lib/workspace-memory";
 import type { SetState, WorkspaceLayoutDispatch } from "./types";
 import type { FileTabState } from "./file-tabs";
+
+/** Only committed selections count. Resolve the previous id against the current list, never a saved transcript. */
+export function usePreviousSession(selected: SessionInfo | null, sessions: readonly SessionInfo[]) {
+  const id = selected?.id ?? null;
+  const [history, setHistory] = useState({ current: id, previous: null as string | null });
+  if (history.current !== id) setHistory({ current: id, previous: history.current });
+  if (!selected || !history.previous) return;
+  const project = selected.projectRoot ?? selected.cwd;
+  return sessions.find((row) => row.id === history.previous && (row.projectRoot ?? row.cwd) === project);
+}
 
 function replaceSessionUrl(id: string | null) {
   // Next patches the native history API to notify useSearchParams without an RSC navigation.
@@ -74,7 +85,7 @@ export function useSessionNavigation({
   }, [selectedSession?.id]);
   const [pendingSession, setPendingSession] = useState<SessionInfo | null>(null);
   const [preloadedSessionData, setPreloadedSessionData] = useState<SessionData | null>(null);
-  const sessionPreloadRequestRef = useRef(0);
+  const [navigation] = useState(() => new Navigation());
   const sessionPreloadAbortRef = useRef<AbortController | null>(null);
   // When user clicks +, we only store the cwd — no fake session id
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
@@ -159,7 +170,7 @@ export function useSessionNavigation({
     setBranchState((prev) => (
       prev.leafId === leafId ? prev : { ...prev, navigation: prev.navigation + 1 }
     ));
-    branchLeafChangeFnRef.current?.(leafId);
+    return branchLeafChangeFnRef.current?.(leafId);
   }, []);
 
 
@@ -169,7 +180,10 @@ export function useSessionNavigation({
   const handleSystemPromptChange = useCallback((prompt: string | null) => {
     setSystemPrompt(prompt);
   }, []);
-  useEffect(() => () => sessionPreloadAbortRef.current?.abort(), []);
+  useEffect(() => () => {
+    navigation.cancel();
+    sessionPreloadAbortRef.current?.abort();
+  }, [navigation]);
 
   const initialSessionId = initialNavigation.sessionId;
   useEffect(() => {
@@ -181,12 +195,10 @@ export function useSessionNavigation({
   const [initialSessionRestored, setInitialSessionRestored] = useState<boolean>(() => !initialSessionId);
   // Suppresses sessionKey bump in handleCwdChange during the initial URL restore
   const suppressCwdBumpRef = useRef(false);
-  // Guards the async workspace restore so a slow response from an earlier
-  // switch cannot resurrect a session into a project the user already left.
-  const workspaceRestoreTokenRef = useRef(0);
-
-  const invalidateWorkspaceRestore = useCallback(() => {
-    workspaceRestoreTokenRef.current += 1;
+  const abortPreload = useCallback(() => {
+    sessionPreloadAbortRef.current?.abort();
+    sessionPreloadAbortRef.current = null;
+    setPendingSession(null);
   }, []);
 
   // Persist every active-session transition, including new and forked sessions
@@ -238,12 +250,12 @@ export function useSessionNavigation({
   // is looked up against the live list so a deleted or drifted session falls
   // back to the default welcome page instead of erroring.
   const restoreWorkspaceContext = useCallback((projectKey: string, initial: boolean) => {
-    const token = ++workspaceRestoreTokenRef.current;
+    const token = navigation.ticket;
     const lastOpenSessionId = getLastOpenSession(projectKey);
     if (!lastOpenSessionId) return;
     const sessions = initial ? listClient.currentSessions() : listClient.refresh().then(listClient.currentSessions);
     void sessions.then((rows) => {
-        if (token !== workspaceRestoreTokenRef.current || !rows) return;
+        if (!navigation.accepts(token, true) || !rows) return;
         const s = rows.find((x) => x.id === lastOpenSessionId);
         if (!s) {
           clearLastOpen(projectKey);
@@ -268,38 +280,23 @@ export function useSessionNavigation({
       .catch(() => {
         // Network hiccup: keep the remembered session for a later retry.
       });
-  }, [listClient]);
+  }, [listClient, navigation]);
 
   const handleCwdChange = useCallback((cwd: string | null, projectRoot?: string | null) => {
     // A pending session preload is aborted only when the project really changes
     // (below). Selecting a session in another cwd — common in the priority view —
     // moves the sidebar cwd right after the preload starts; aborting here left the
     // chat on the previous session.
-    invalidateWorkspaceRestore();
     setActiveCwd(cwd);
-    // Skip if cwd is null (initial mount).
-    if (!cwd) return;
+    if (!cwd) { navigation.invalidateRestore(); return; }
     const newProject = projectRoot ?? cwd;
     const currentProject = activeProjectRootRef.current
       ?? (selectedSession ? (selectedSession.projectRoot ?? selectedSession.cwd) : null);
     activeProjectRootRef.current = newProject;
-
-    // Keep the project identity in sync during the initial URL restore without
-    // remounting the just-created or restored chat.
-    if (suppressCwdBumpRef.current) {
-      suppressCwdBumpRef.current = false;
-      return;
-    }
-    // Worktrees of one repo share a project root. Moving the effective cwd
-    // within the same project (e.g. switching worktree, or clicking a session
-    // that lives in another worktree) must not close the open session.
-    if (currentProject === newProject) {
-      return;
-    }
-    sessionPreloadRequestRef.current += 1;
-    sessionPreloadAbortRef.current?.abort();
-    sessionPreloadAbortRef.current = null;
-    setPendingSession(null);
+    const action = navigation.project(suppressCwdBumpRef.current, currentProject === newProject);
+    suppressCwdBumpRef.current = false;
+    if (action !== "leave") return;
+    abortPreload();
     setPreloadedSessionData(null);
     // Close any session that belongs to a different project — it no longer
     // matches the selected project directory.
@@ -322,26 +319,24 @@ export function useSessionNavigation({
     setFileTabs([]);
     setActiveFileTabId(null);
     dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-    // Restore the workspace we switched to: its last open session, or keep
-    // the default welcome page when none is remembered.
-    restoreWorkspaceContext(newProject, currentProject === null);
+    // A deliberate New action (including a fresh scratch folder) takes
+    // precedence over the project's automatic last-session restoration.
+    if (newSessionCwd !== cwd) restoreWorkspaceContext(newProject, currentProject === null);
     replaceSessionUrl(null);
-  }, [selectedSession, invalidateWorkspaceRestore, restoreWorkspaceContext, dispatchWorkspaceLayout, setActiveFileTabId, setActiveTopPanel, setFileTabs]);
+  }, [selectedSession, newSessionCwd, abortPreload, navigation, restoreWorkspaceContext, dispatchWorkspaceLayout, setActiveFileTabId, setActiveTopPanel, setFileTabs]);
 
   // 옆 창 → the pane being typed in. Its chat stays mounted (same key, same side); only the roles
   // trade, so the shell (header, 이번 턴, URL) follows the pane in use.
   const promoteBesidePane = useCallback((fromKey?: number) => {
     const next = besideSession;
-    if (!next || promotedKeyRef.current === besideKey) return;
-    if (fromKey !== undefined && fromKey !== besideKey) return;
+    const promotion = workbench().promote(!!next, promotedKeyRef.current === besideKey,
+      fromKey !== undefined && fromKey !== besideKey, !!selectedSession);
+    if (!promotion || !next) return;
     promotedKeyRef.current = besideKey;
     const previous = selectedSession;
     activeProjectRootRef.current = next.projectRoot ?? next.cwd;
-    invalidateWorkspaceRestore();
-    sessionPreloadRequestRef.current += 1;
-    sessionPreloadAbortRef.current?.abort();
-    sessionPreloadAbortRef.current = null;
-    setPendingSession(null);
+    navigation.cancel();
+    abortPreload();
     setNewSessionCwd(null);
     setNewSessionAutoWorktree(undefined);
     setPreloadedSessionData(null);
@@ -349,7 +344,7 @@ export function useSessionNavigation({
     setBranchState({ sessionId: next.id, tree: [], leafId: null, navigation: 0 });
     setSystemPrompt(null);
     setSessionKey(besideKey);
-    if (previous) {
+    if (promotion === 2) {
       setBesideSession(previous);
       setBesideKey(sessionKey);
       setMainPaneFirst((first) => !first);
@@ -358,7 +353,7 @@ export function useSessionNavigation({
       setBesideSession(null);
     }
     replaceSessionUrl(next.id);
-  }, [besideKey, besideSession, invalidateWorkspaceRestore, selectedSession, sessionKey]);
+  }, [besideKey, besideSession, abortPreload, navigation, selectedSession, sessionKey]);
 
   const openBeside = useCallback((session: SessionInfo) => {
     if (session.id === selectedSession?.id || session.id === besideSession?.id) return;
@@ -409,41 +404,19 @@ export function useSessionNavigation({
     // Otherwise selecting a session in another project looks like a manual
     // project switch and the just-selected session is cleared.
     activeProjectRootRef.current = session.projectRoot ?? session.cwd;
-    invalidateWorkspaceRestore();
-    // Choosing the session shown in the 옆 창 moves typing there instead of opening it twice.
-    if (!isRestore && besideSession?.id === session.id && splitShownRef.current) {
-      promoteBesidePane();
+    const action = navigation.select(session, isRestore, selectedSession, pendingSession?.id, besideSession?.id, splitShownRef.current);
+    if (action === "ignore") return;
+    if (action === "promote") { promoteBesidePane(); return; }
+    abortPreload();
+    if (action === "cancel") {
+      if (isCompactWorkspace) setCompactDrawerOpen(false);
       return;
     }
-    // Re-clicking the already-open session cancels any pending transition
-    // without remounting the chat or re-running its positioning cycle.
-    if (!isRestore && selectedSession) {
-      const sameProject =
-        (selectedSession.projectRoot ?? selectedSession.cwd) ===
-        (session.projectRoot ?? session.cwd);
-      if (selectedSession.id === session.id && sameProject) {
-        sessionPreloadRequestRef.current += 1;
-        sessionPreloadAbortRef.current?.abort();
-        sessionPreloadAbortRef.current = null;
-        setPendingSession(null);
-        if (isCompactWorkspace) setCompactDrawerOpen(false);
-        return;
-      }
-    }
-    if (!isRestore && pendingSession?.id === session.id) return;
-
-    sessionPreloadRequestRef.current += 1;
-    const requestId = sessionPreloadRequestRef.current;
-    sessionPreloadAbortRef.current?.abort();
-
-    // Initial restore/welcome transitions have no outgoing transcript to keep.
-    if (isRestore || !selectedSession) {
-      sessionPreloadAbortRef.current = null;
-      setPendingSession(null);
+    if (action === "commit") {
       commitSessionSelection(session, isRestore, null);
       return;
     }
-
+    const requestId = navigation.ticket;
     const controller = new AbortController();
     sessionPreloadAbortRef.current = controller;
     const preload = preloadSession(session.id, controller.signal);
@@ -456,28 +429,25 @@ export function useSessionNavigation({
     setPendingSession(session);
     void preload
       .then(data => {
-        if (sessionPreloadRequestRef.current !== requestId) return;
+        if (!navigation.accepts(requestId)) return;
         commitSessionSelection(session, false, data);
       })
       .catch((error) => {
-        if (controller.signal.aborted || sessionPreloadRequestRef.current !== requestId) return;
+        if (controller.signal.aborted || !navigation.accepts(requestId)) return;
         console.error("Failed to preload session before switching:", error);
         commitSessionSelection(session, false, null);
       })
       .finally(() => {
-        if (sessionPreloadRequestRef.current !== requestId) return;
+        if (!navigation.accepts(requestId)) return;
         sessionPreloadAbortRef.current = null;
         setPendingSession(null);
       });
-  }, [besideSession?.id, commitSessionSelection, invalidateWorkspaceRestore, isCompactWorkspace, pendingSession?.id, promoteBesidePane, selectedSession, setCompactDrawerOpen]);
+  }, [besideSession?.id, commitSessionSelection, abortPreload, navigation, isCompactWorkspace, pendingSession?.id, promoteBesidePane, selectedSession, setCompactDrawerOpen]);
 
-  const handleNewSession = useCallback((_sessionId: string, cwd: string, autoWorktree?: boolean) => {
-    sessionPreloadRequestRef.current += 1;
-    sessionPreloadAbortRef.current?.abort();
-    sessionPreloadAbortRef.current = null;
-    setPendingSession(null);
+  const resetConversation = useCallback((cwd: string | null, autoWorktree?: boolean) => {
+    navigation.cancel();
+    abortPreload();
     setPreloadedSessionData(null);
-    invalidateWorkspaceRestore();
     setSelectedSession(null);
     setNewSessionCwd(cwd);
     setNewSessionAutoWorktree(autoWorktree);
@@ -488,7 +458,14 @@ export function useSessionNavigation({
     dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
     if (isCompactWorkspace) setCompactDrawerOpen(false);
     replaceSessionUrl(null);
-  }, [dispatchWorkspaceLayout, invalidateWorkspaceRestore, isCompactWorkspace, setActiveTopPanel, setCompactDrawerOpen]);
+  }, [dispatchWorkspaceLayout, abortPreload, navigation, isCompactWorkspace, setActiveTopPanel, setCompactDrawerOpen]);
+  const handleNewSession = useCallback((_sessionId: string, cwd: string, autoWorktree?: boolean) => {
+    resetConversation(cwd, autoWorktree);
+  }, [resetConversation]);
+  const showInbox = useCallback(() => {
+    resetConversation(null);
+    setInitialSessionRestored(true);
+  }, [resetConversation]);
 
   // Client-built transient SessionInfo (new session / fork) lacks the
   // server-computed projectRoot, which the same-project check in
@@ -515,21 +492,21 @@ export function useSessionNavigation({
       setRefreshKey((k) => k + 1);
       return;
     }
-    invalidateWorkspaceRestore();
+    navigation.invalidateRestore();
     setNewSessionCwd(null);
     setNewSessionAutoWorktree(undefined);
     setSelectedSession(session);
     setRefreshKey((k) => k + 1);
     hydrateSelectedSession(session.id);
     replaceSessionUrl(session.id);
-  }, [hydrateSelectedSession, invalidateWorkspaceRestore, readerMovedOn, setRefreshKey]);
+  }, [hydrateSelectedSession, navigation, readerMovedOn, setRefreshKey]);
 
   const handleSessionForked = useCallback((newSessionId: string) => {
     if (readerMovedOn()) {
       setRefreshKey((k) => k + 1);
       return;
     }
-    invalidateWorkspaceRestore();
+    navigation.invalidateRestore();
     if (activeSessionIdRef.current) forgetSession(activeSessionIdRef.current);
     setPreloadedSessionData(null);
     setRefreshKey((k) => k + 1);
@@ -543,20 +520,18 @@ export function useSessionNavigation({
     }));
     hydrateSelectedSession(newSessionId);
     replaceSessionUrl(newSessionId);
-  }, [hydrateSelectedSession, invalidateWorkspaceRestore, readerMovedOn, setRefreshKey]);
+  }, [hydrateSelectedSession, navigation, readerMovedOn, setRefreshKey]);
 
   const handleInitialRestoreDone = useCallback(() => {
     setInitialSessionRestored(true);
   }, []);
 
   const handleSessionDeleted = useCallback((sessionId: string) => {
-    invalidateWorkspaceRestore();
+    navigation.invalidateRestore();
     forgetSession(sessionId);
     if (pendingSession?.id === sessionId) {
-      sessionPreloadRequestRef.current += 1;
-      sessionPreloadAbortRef.current?.abort();
-      sessionPreloadAbortRef.current = null;
-      setPendingSession(null);
+      navigation.cancel();
+      abortPreload();
       // The open that marked its project was called off; the shown session's project is current again.
       if (selectedSession) activeProjectRootRef.current = selectedSession.projectRoot ?? selectedSession.cwd;
     }
@@ -576,7 +551,7 @@ export function useSessionNavigation({
       requestComposerFocus();
       replaceSessionUrl(null);
     }
-  }, [dispatchWorkspaceLayout, invalidateWorkspaceRestore, pendingSession?.id, requestComposerFocus, selectedSession, setActiveTopPanel, setRefreshKey]);
+  }, [dispatchWorkspaceLayout, abortPreload, navigation, pendingSession?.id, requestComposerFocus, selectedSession, setActiveTopPanel, setRefreshKey]);
 
   const remountMainPane = useCallback(() => {
     setPreloadedSessionData(null);
@@ -617,6 +592,7 @@ export function useSessionNavigation({
     closeMainPane,
     handleSelectSession,
     handleNewSession,
+    showInbox,
     hydrateSelectedSession,
     handleSessionCreated,
     handleSessionForked,

@@ -19,7 +19,7 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
     setContextUsage, systemPrompt, setSystemPrompt, setIsCompacting, setCompaction, setRunStateKnown,
     setAgentPhase, setInboxQuestions, extensionDialogIdRef, deferredExtensionDialogRef,
     setExtensionWidgets, setQueuedMessages, setSubagents, ensuringNewSessionRef, setLoading, setSlashCommandsLoading, openAbortRef, transcriptMissedRef, sessionIdRef, sessionGenRef, setCreatedSessionId, localCommandOutputsRef,
-    agentRunningRef, liveToolKeysRef, sdkAgentActiveRef, rpcPromptPendingRef, bashRunningRef,
+    run, liveToolKeysRef, bashRunningRef,
     bashRecoveryIdRef, setGoalStatus, liveThinkingSessionRef, loadSession, loadTools, clearExtensionDialog,
     cancelEventStreamGrace, closeEvents, closeSessionSnapshots, connectSessionSnapshots, connectEvents,
     waitForPromptSettlement, waitForBashSettlement, handleLeafChange,
@@ -53,9 +53,7 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
             || agentState.state?.isPromptRunning
             || agentState.state?.isHandoffRunning
           ) {
-            sdkAgentActiveRef.current = Boolean(agentState.state.isStreaming);
-            rpcPromptPendingRef.current = Boolean(agentState.state.isPromptRunning);
-            agentRunningRef.current = true;
+            run.step("adopt", Boolean(agentState.state.isStreaming), Boolean(agentState.state.isPromptRunning));
             setAgentRunning(true);
             setAgentPhase(agentState.state.isStreaming ? { kind: "waiting_model" } : { kind: "running_command" });
             dispatch({ type: "start" });
@@ -71,7 +69,7 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
           }
         }
         const state = agentState?.state;
-        if (agentRunningRef.current || state?.subagents?.length || state?.pendingExtensionUiIds?.length) {
+        if (run.running || state?.subagents?.length || state?.pendingExtensionUiIds?.length) {
           void connectEvents(session.id);
         }
         if (state) {

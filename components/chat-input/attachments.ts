@@ -1,3 +1,4 @@
+import { workbench } from "@/lib/native/workbench";
 /** The composer's attachment model: chip types and the conversions between chips, drafts and sent messages. */
 import { MAX_ATTACHED_IMAGES, isBase64ImageWithinLimits } from "@/lib/image-attachments";
 import { attachedDocumentKind, normalizeAttachedDocuments, parseDocumentPrompt, type AttachedDocument } from "@/lib/document-attachments";
@@ -18,7 +19,8 @@ export function prepareQueuedSubmission(
   documents: AttachedDocument[],
   isExtractingDocument: boolean,
 ) {
-  if (isExtractingDocument || (!message && images.length === 0 && documents.length === 0)) return null;
+  if (!workbench().submission(!!message, !!images.length, !!documents.length, isExtractingDocument,
+    message.startsWith("/"), true, 1)) return null;
   return {
     message,
     images: images.length ? images : undefined,

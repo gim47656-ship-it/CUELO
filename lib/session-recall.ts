@@ -31,8 +31,12 @@ import { CREDENTIAL_PATTERNS } from "@oh-my-pi/pi-coding-agent/secrets/patterns"
 import { compileSecretRegex } from "@oh-my-pi/pi-coding-agent/secrets/regex";
 import { readArchivedIdsReadOnly } from "./session-archive";
 import { sessionPathKey } from "./session-path";
-import { collectBranchPath, collectDisplayEntries, listAllSessions } from "./session-reader";
-import { buildSnippet, searchableText, textOf, TRANSCRIPT_SEARCH_MIN_QUERY } from "./transcript-search";
+import { collectDisplayEntries, listAllSessions } from "./session-reader";
+import { branchScopes, searchableText, textOf, TRANSCRIPT_SEARCH_MIN_QUERY } from "./transcript-search";
+import {
+  admitRows, beginFile, excerpts, excerptText, literalFilter, newestFirst, projectionLimit,
+  recallFile, snapshotStop, speechBatch, type Scope as BranchScope,
+} from "./native/query";
 import type { SessionInfo } from "./types";
 import { resolveProject } from "./worktree";
 
@@ -263,6 +267,8 @@ function copyKey(id: string, timestamp: string | undefined, role: Role): string 
 }
 
 interface IndexNode {
+  ordinal: number;
+  scope: BranchScope;
   id: string;
   parentId: string | null;
   type: string;
@@ -379,6 +385,8 @@ async function indexSessionFile(
     (entry: unknown) => {
       if (!isStoredEntry(entry)) return;
       index.nodes.push({
+        ordinal: index.nodes.length,
+        scope: "other",
         id: entry.id,
         parentId: entry.parentId ?? null,
         type: entry.type,
@@ -407,8 +415,8 @@ async function indexSessionFile(
   // An unterminated last record is an append still in progress (recall usually reads the live session),
   // not corruption. Core 18.11.3 counts it as malformed at end of input, exactly once; take that one back.
   if (!timedOut && consumed === size && index.malformed > 0 && (await coreCountedUnterminatedTail(path, identity))) index.malformed--;
-  if (timedOut) index.incomplete = "time";
-  else if (consumed < size || !(await unchangedSince(path, identity))) index.incomplete = "changed";
+  const same = !timedOut && consumed >= size && await unchangedSince(path, identity);
+  index.incomplete = snapshotStop(size, consumed, timedOut, same);
   return index;
 }
 
@@ -460,26 +468,23 @@ interface BranchView {
   /** Current-branch nodes, root first. */
   branch: IndexNode[];
   byId: Map<string, IndexNode>;
-  onBranch: Set<string>;
-  /** Branch entries the latest compaction replaced. */
-  compacted: Set<string>;
   /** A lost or damaged record cuts the branch off from its older history. */
   broken: boolean;
 }
 
 function branchView(index: FileIndex): BranchView {
-  // Defer the lookup table and branch walk until a search has a candidate to verify.
-  const byId = new Map<string, IndexNode>();
-  for (const node of index.nodes) byId.set(node.id, node);
-  const branch = collectBranchPath(index.nodes, byId, index.nodes.at(-1)?.activeLeafId);
+  const branch: IndexNode[] = [];
+  const byId = branchScopes(index.nodes, branch);
   const rootParent = branch[0]?.parentId;
   return {
-    branch,
-    byId,
-    onBranch: new Set(branch.map((node) => node.id)),
-    compacted: new Set(collectDisplayEntries(branch).hidden.map((node) => node.id)),
+    branch, byId,
     broken: !!rootParent && !byId.has(rootParent),
   };
+}
+
+function onBranch(view: BranchView, id: string) {
+  const node = view.byId.get(id);
+  return !!node && node.scope !== "other";
 }
 
 // ---------------------------------------------------------------------------
@@ -623,9 +628,9 @@ function clip(text: string, limit: number): { text: string; clipped: boolean } {
 // Search
 // ---------------------------------------------------------------------------
 
-interface Candidate {
+interface Candidate extends Omit<SearchRow, "text"> {
   key: string;
-  hit: RecallHit;
+  snippet: string;
   redacted: number;
 }
 
@@ -665,17 +670,26 @@ class SearchCache {
   }
 }
 
-function matchSnippet(message: { role: Role; text: string }, terms: readonly string[]): { snippet: string; redacted: number } | null {
-  const text = searchableText(message);
-  const lower = text.toLowerCase();
-  if (!terms.every((term) => lower.includes(term))) return null;
-  const masked = maskSecrets(text);
-  const maskedLower = masked.text.toLowerCase();
-  // A word found only inside a masked credential is no match.
-  if (!terms.every((term) => maskedLower.includes(term))) return null;
-  const anchor = terms.reduce((longest, term) => (term.length > longest.length ? term : longest));
-  const excerpt = buildSnippet(masked.text, anchor);
-  return excerpt ? { snippet: excerpt.snippet, redacted: masked.count } : null;
+function prepareSearch(terms: readonly string[]) {
+  const anchor = terms.reduce((longest, term) => term.length > longest.length ? term : longest, "");
+  const filter = literalFilter(anchor);
+  return (accept: (row: SearchRow, snippet: string, redacted: number) => void) => {
+    const batch = speechBatch<SearchRow>(terms, anchor.length, (row, match) => {
+      const masked = maskSecrets(row.text);
+      // A word found only inside a credential is not a match. When masking
+      // changed any text, discard all offsets and match only the safe source.
+      const verified = masked.text === row.text ? match : excerpts([masked.text], terms, anchor.length)[0];
+      if (verified) accept(row, excerptText(masked.text, verified).snippet, masked.count);
+    });
+    return {
+      add(row: SearchRow) {
+        const text = searchableText(row);
+        if (filter && !filter.pattern.test(text)) return;
+        batch.add(text === row.text ? row : { ...row, text });
+      },
+      flush: batch.flush,
+    };
+  };
 }
 
 /** The project a saved session belongs to; the same rule the session list applies. */
@@ -730,10 +744,8 @@ async function resolveScope(
         return false;
       }
       return true;
-    })
-    // Newest `modified` first; ties by id, so the order (and what a budget stop keeps) is stable.
-    .sort((a, b) => (Date.parse(b.modified) || 0) - (Date.parse(a.modified) || 0) || a.id.localeCompare(b.id));
-  return { all, currentId, currentRoot, currentArchived, currentExcluded, sessions, excluded, archived };
+    });
+  return { all, currentId, currentRoot, currentArchived, currentExcluded, sessions: newestFirst(sessions, true), excluded, archived };
 }
 
 /** Keys of the messages the caller still has in its context. */
@@ -798,44 +810,60 @@ export async function recallSearch(
   const redactedIn = new Map<RecallHit, number>();
   const { displayed, hidden } = collectDisplayEntries(current.getBranch());
   const inContext = contextKeysOf(displayed);
+  const searchBatch = prepareSearch(request.terms);
 
   // Dedup runs before either limit, so copies never take a useful hit's place.
   // Within a session the latest matches win; hits are listed oldest first.
-  const admit = (candidates: Candidate[]): void => {
-    const fresh = candidates.filter((candidate) => {
-      if (inContext.has(candidate.key)) {
-        result.inContextHits++;
-        return false;
-      }
-      if (returned.has(candidate.key)) {
-        result.duplicateHits++;
-        return false;
-      }
-      return true;
-    });
-    const kept = fresh.slice(-limits.maxPerSession);
-    if (kept.length < fresh.length) {
-      result.perSessionCapped += fresh.length - kept.length;
+  const admit = (candidates: Candidate[], session?: SessionInfo, view?: BranchView): void => {
+    if (!candidates.length) return;
+    const flags = new Uint8Array(candidates.length);
+    for (let i = 0; i < candidates.length; i++) {
+      const { key, id } = candidates[i];
+      if (view && !onBranch(view, id)) flags[i] = 3;
+      else if (inContext.has(key)) flags[i] = 1;
+      else if (returned.has(key)) flags[i] = 2;
+    }
+    const plan = admitRows(flags, limits.maxPerSession, limits.maxResults - result.hits.length, !session);
+    result.offBranchHits += plan.offBranch;
+    if (plan.offBranch && view?.broken) markGap(result, "unreadable");
+    result.inContextHits += plan.context;
+    result.duplicateHits += plan.duplicates;
+    if (plan.capped) {
+      result.perSessionCapped += plan.capped;
       markGap(result, "per_session");
     }
-    const room = limits.maxResults - result.hits.length;
-    const admitted = kept.length > room ? kept.slice(kept.length - room) : kept;
-    if (admitted.length < kept.length) stop("results");
-    for (const candidate of admitted) {
-      returned.add(candidate.key);
-      result.hits.push(candidate.hit);
-      result.redacted += candidate.redacted;
-      redactedIn.set(candidate.hit, candidate.redacted);
+    if (plan.overflow) stop("results");
+    const sessionId = session?.id ?? scope.currentId;
+    const tag = session
+      ? labels(request, projectOf(session), scope.archived.has(session.id))
+      : labels(request, scope.currentRoot, scope.currentArchived);
+    for (const index of plan.rows) {
+      const { key, id, role, timestamp, snippet, compacted, redacted } = candidates[index];
+      const hit: RecallHit = {
+        sessionId, entryId: id, role, ...(timestamp ? { timestamp } : {}), snippet,
+        compacted: view ? view.byId.get(id)?.scope === "hidden" : compacted,
+        ...(!session ? { currentSession: true as const } : {}), ...tag,
+      };
+      returned.add(key);
+      result.hits.push(hit);
+      result.redacted += redacted;
+      redactedIn.set(hit, redacted);
     }
   };
+
+  // Only safe excerpts survive a batch. Do not keep the whole message alive
+  // or allocate an output object and provenance for every over-quota match.
+  const collect = (candidates: Candidate[]) => searchBatch(({ id, timestamp, role, compacted }, snippet, redacted) => {
+    candidates.push({ key: copyKey(id, timestamp, role), id, timestamp, role, compacted, snippet, redacted });
+  });
 
   // Listing sessions is not interrupted; the time it took still counts.
   if (budget.expired()) stop("time");
 
   // The calling session: only what its latest compaction replaced is recallable.
   if (!offset && !stopped && !scope.currentExcluded) {
-    const currentLabels = labels(request, scope.currentRoot, scope.currentArchived);
     const currentHits: Candidate[] = [];
+    const batch = collect(currentHits);
     // Newest first, so a budget stop keeps the messages nearest the compaction.
     for (let i = hidden.length - 1; i >= 0; i--) {
       if (budget.expired()) {
@@ -851,25 +879,11 @@ export async function recallSearch(
         break;
       }
       budget.spend(bytes);
-      const match = matchSnippet(talk, request.terms);
-      if (!match) continue;
-      currentHits.push({
-        key: copyKey(entry.id, entry.timestamp, talk.role),
-        redacted: match.redacted,
-        hit: {
-          sessionId: scope.currentId,
-          entryId: entry.id,
-          role: talk.role,
-          ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
-          snippet: match.snippet,
-          compacted: true,
-          currentSession: true,
-          ...currentLabels,
-        },
-      });
+      batch.add({ id: entry.id, timestamp: entry.timestamp, role: talk.role, text: talk.text, compacted: true });
     }
     result.scannedSessions = 1;
-    admit(currentHits.reverse());
+    batch.flush();
+    admit(currentHits);
   }
 
   let position = Math.max(1, offset);
@@ -877,35 +891,17 @@ export async function recallSearch(
   for (; position <= scope.sessions.length; position++) {
     const session = scope.sessions[position - 1];
     if (stopped) break;
-    if (result.hits.length >= limits.maxResults) {
-      stop("results");
-      break;
-    }
-    if (budget.expired()) {
-      stop("time");
+    const gap = beginFile(limits.maxResults - result.hits.length, budget.expired);
+    if (gap) {
+      stop(gap);
       break;
     }
     const candidates: Candidate[] = [];
-    const consider = (row: SearchRow) => {
-      const match = matchSnippet(row, request.terms);
-      if (!match) return;
-      candidates.push({
-        key: copyKey(row.id, row.timestamp, row.role),
-        redacted: match.redacted,
-        hit: {
-          sessionId: session.id,
-          entryId: row.id,
-          role: row.role,
-          ...(row.timestamp ? { timestamp: row.timestamp } : {}),
-          snippet: match.snippet,
-          compacted: row.compacted,
-          ...labels(request, projectOf(session), scope.archived.has(session.id)),
-        },
-      });
-    };
-    let index: FileIndex;
+    const batch = collect(candidates);
+    let index: FileIndex | { cached: true; size: number; malformed: number; incomplete: IndexStop | null };
     let rows: SearchRow[] | undefined = cache ? [] : undefined;
     let weight = 256 + 2 * session.path.length;
+    let capacity: number | undefined;
     try {
       const prior = cache?.files.get(session.path);
       if (prior && Number(prior.identity.size) <= budget.bytesLeft() && await unchangedSince(session.path, prior.identity)) {
@@ -914,81 +910,70 @@ export async function recallSearch(
         await access(session.path, constants.R_OK);
         for (const row of prior.rows) {
           if (budget.expired()) break;
-          consider(row);
+          batch.add(row);
         }
+        batch.flush();
         budget.spend(Number(prior.identity.size));
-        result.malformedRecords += prior.malformed;
-        if (budget.expired()) {
-          result.scannedSessions++;
-          result.unverifiedHits += candidates.length;
-          stop("time");
-          break;
-        }
-        result.scannedSessions++;
-        if (await unchangedSince(session.path, prior.identity)) admit(candidates);
-        else {
-          result.unverifiedHits += candidates.length;
-          markGap(result, "changed");
-          cache?.drop(session.path);
-        }
-        continue;
+        const expired = budget.expired();
+        const same = !expired && await unchangedSince(session.path, prior.identity);
+        const size = Number(prior.identity.size);
+        index = {
+          cached: true, size, malformed: prior.malformed,
+          incomplete: snapshotStop(size, size, expired, same),
+        };
+        rows = undefined;
+      } else {
+        if (prior) cache?.drop(session.path);
+        index = await indexSessionFile(session.path, budget, (entry, size) => {
+          const talk = conversationOf(entry);
+          if (!talk) return;
+          const row = { id: entry.id, timestamp: entry.timestamp, role: talk.role, text: talk.text, compacted: false };
+          batch.add(row);
+          if (rows && cache) {
+            capacity ??= projectionLimit(cache.remaining, 1, size);
+            weight += 160 + 2 * (row.id.length + (row.timestamp?.length ?? 0) + row.text.length);
+            if (weight > capacity) rows = undefined;
+            else rows.push(row);
+          }
+        });
+        batch.flush();
       }
-      if (prior) cache?.drop(session.path);
-      index = await indexSessionFile(session.path, budget, (entry, size) => {
-        const talk = conversationOf(entry);
-        if (!talk) return;
-        const row = { id: entry.id, timestamp: entry.timestamp, role: talk.role, text: talk.text, compacted: false };
-        consider(row);
-        if (rows && cache) {
-          weight += 160 + 2 * (row.id.length + (row.timestamp?.length ?? 0) + row.text.length);
-          // Don't retain a dense transcript just to discover it is too expensive
-          // to cache. Keep small files, or projections at most 1/8 of the source.
-          if (weight > cache.remaining || weight > Math.max(16_384, size / 8)) rows = undefined;
-          else rows.push(row);
-        }
-      });
     } catch {
       // Deleted, replaced by a directory, or unreadable: nothing from it is returned.
       cache?.drop(session.path);
-      result.scannedSessions++;
+      result.scannedSessions += recallFile("unreadable", 0, 0, limits.maxBytes, false).scanned;
       result.unreadableSessions++;
       markGap(result, "unreadable");
       continue;
     }
     result.malformedRecords += index.malformed;
-    if (index.incomplete === "bytes" || index.incomplete === "time") {
-      result.unverifiedHits += candidates.length;
-      if (index.incomplete === "time") result.scannedSessions++;
-      // A file larger than a whole page cannot fit on the next page either.
-      if (index.size > limits.maxBytes) {
+    const page = recallFile(index.incomplete, candidates.length, index.size, limits.maxBytes, !!rows);
+    result.unverifiedHits += page.withheld;
+    result.scannedSessions += page.scanned;
+    if (index.incomplete) {
+      if (page.oversized) {
         oversized = true;
         position++;
       }
-      stop(index.incomplete);
-      break;
-    }
-    result.scannedSessions++;
-    if (index.incomplete === "changed") {
-      // Rewritten, replaced or appended to under the read: its branch is unknown.
-      result.unverifiedHits += candidates.length;
-      markGap(result, "changed");
+      if (page.stop) {
+        stop(index.incomplete);
+        break;
+      }
+      cache?.drop(session.path);
+      markGap(result, index.incomplete);
       continue;
     }
-    if (!candidates.length && !rows) continue;
+    if (!page.verify) continue;
+    if ("cached" in index) {
+      admit(candidates, session);
+      continue;
+    }
     const view = branchView(index);
-    if (cache && rows && rows.every(row => view.onBranch.has(row.id) && !budget.expired() && maskSecrets(row.text).text === row.text)) {
-      for (const row of rows) row.compacted = view.compacted.has(row.id);
+    if (cache && rows && rows.every(row => onBranch(view, row.id) && !budget.expired() && maskSecrets(row.text).text === row.text)) {
+      for (const row of rows) row.compacted = view.byId.get(row.id)?.scope === "hidden";
       cache.store(session.path, { identity: index.identity, malformed: index.malformed, rows, weight });
     }
-    const onBranch = candidates.filter((candidate) => {
-      if (view.onBranch.has(candidate.hit.entryId)) return true;
-      result.offBranchHits++;
-      // Past a break the current history cannot be told from an abandoned branch.
-      if (view.broken) markGap(result, "unreadable");
-      return false;
-    });
-    for (const candidate of onBranch) candidate.hit.compacted = view.compacted.has(candidate.hit.entryId);
-    admit(onBranch);
+    admit(candidates, session, view);
   }
 
   if (stopped && position <= scope.sessions.length) result.nextOffset = position;
@@ -1211,7 +1196,7 @@ async function readOther(
     return withheld(index.incomplete, "The session was not read whole and unchanged, so the anchor's branch could not be checked and nothing is returned.");
   }
   const view = branchView(index);
-  if (!view.onBranch.has(request.entryId)) {
+  if (!onBranch(view, request.entryId)) {
     throw new SessionRecallError(
       view.byId.has(request.entryId)
         ? "That entry is on an abandoned branch of that session, so it is not returned."
@@ -1246,7 +1231,7 @@ async function readOther(
             role: talk.role,
             ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
             text: talk.text,
-            compacted: view.compacted.has(entry.id),
+            compacted: view.byId.get(entry.id)?.scope === "hidden",
           });
         }
         if (found.size === wanted.size) return false;

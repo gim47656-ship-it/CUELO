@@ -11,6 +11,7 @@ import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { classifyToolError } from "../run-xray";
+import { UsageBatch, type RecordedUsage as Usage } from "../native/workload";
 import { ToolObserver, type ToolObservations } from "./tool-observations";
 import { childObserver, makerCounts, type MakerObservations } from "./maker-observations";
 import { toolNonSuccess } from "../tool-outcome";
@@ -37,10 +38,6 @@ const EXCERPT_ARG_VALUE = 80;
 const EXCERPT_ERROR = 400;
 const NO_SKILLS: readonly string[] = [];
 
-type Usage = {
-  input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number; cacheWrite?: number }; credentialKind?: string;
-  cttl?: { ephemeral1h?: number };
-};
 type ContentBlock = { type?: string; id?: string; name?: string; text?: string; arguments?: { command?: string; path?: string; [key: string]: unknown } };
 type FinalizeDetails = { stage?: unknown; jobId?: unknown; ok?: unknown; commitSha?: unknown };
 type FinalizeDelivery = { id?: unknown; jobId?: unknown; status?: unknown; toolResultDetails?: FinalizeDetails };
@@ -359,16 +356,6 @@ function emptyWindow(): WindowCounts {
 
 function emptyTally(): TokenTally {
   return { requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, missing: false };
-}
-
-function addTokens(tally: TokenTally, usage: Usage) {
-  tally.requests++;
-  const fields = [usage.input, usage.output, usage.cacheRead, usage.cacheWrite];
-  if (fields.some((value) => typeof value !== "number" || !Number.isFinite(value))) tally.missing = true;
-  tally.input += Number(usage.input) || 0;
-  tally.output += Number(usage.output) || 0;
-  tally.cacheRead += Number(usage.cacheRead) || 0;
-  tally.cacheWrite += Number(usage.cacheWrite) || 0;
 }
 
 type FinalizeJob = { jobId?: unknown; status?: unknown; label?: unknown; durationMs?: unknown; toolResultDetails?: { ok?: unknown; stage?: unknown; finalizeChecks?: { checks?: unknown } } };
@@ -877,25 +864,6 @@ function isSubscription(usage: Usage, provider: string | undefined, purpose?: st
   return (provider !== undefined && Object.hasOwn(SUBSCRIPTION_PROVIDERS, provider)) || usage.credentialKind === "oauth";
 }
 
-function addUsage(target: Record<string, UsageTotal>, key: string, usage: Usage, provider: string | undefined, subscription: boolean) {
-  const row = target[key] ??= { cost: 0, input: 0, write: 0, calls: 0, subscription: 0, unknownAuth: 0, missingCost: false, missingCache: false, providers: [] };
-  if (provider && !row.providers.includes(provider)) row.providers.push(provider);
-  row.missingCost ||= typeof usage.cost?.total !== "number";
-  row.missingCache ||= typeof usage.input !== "number" || typeof usage.cacheRead !== "number" || typeof usage.cacheWrite !== "number";
-  const cost = Number(usage.cost?.total) || 0;
-  row.cost += cost;
-  row.calls++;
-  if (subscription) row.subscription += cost;
-  else if (provider === "anthropic" && usage.credentialKind === undefined) row.unknownAuth += cost;
-  row.input += (Number(usage.input) || 0) + (Number(usage.cacheRead) || 0) + (Number(usage.cacheWrite) || 0);
-  row.write += Number(usage.cacheWrite) || 0;
-  row.read = (row.read ?? 0) + (Number(usage.cacheRead) || 0);
-}
-
-function modelLoad(w: WindowCounts, model: string): ModelLoad {
-  return (w.load ??= {})[model] ??= { requests: 0, compactions: 0, results: 0, chars: 0, batches: 0, largeBatches: 0 };
-}
-
 /** 본 요청 하나. 다음 요청이 캐시를 다시 썼는지 견줄 때 쓴다. */
 type MainRequest = { at: number; prompt: number; model: string; credentialId: unknown };
 
@@ -980,6 +948,32 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   if (!splits.has(recentAt)) splits.set(recentAt, { before: emptyWindow(), after: emptyWindow() });
   const evidence: Record<string, UpkeepEvidence[]> = {};
   const costs = new SessionCostTable();
+  const usageBatch = new UsageBatch(REWRITE_CAUSES);
+  // Share immutable destination lists while timestamps stay in the same
+  // half-open interval. Earlier calls may still refer to the old list.
+  let from = Infinity, to = -Infinity;
+  let currentTargets: WindowCounts[] = [];
+  const targetsAt = (time: number, index: 0 | 1) => {
+    if (time >= from && time < to) return currentTargets;
+    from = -Infinity;
+    to = Infinity;
+    const boundary = (at: number) => {
+      if (time >= at) from = Math.max(from, at);
+      else if (time < at) to = Math.min(to, at);
+    };
+    boundary(now - 7 * DAY_MS);
+    currentTargets = [windows[index]];
+    if (index === 0) for (const [at, split] of splits) {
+      boundary(at);
+      currentTargets.push(time >= at ? split.after : split.before);
+    }
+    ranges.forEach((range, i) => {
+      boundary(range.from);
+      boundary(range.to);
+      if (time >= range.from && time < range.to) currentTargets.push(rangeCounts[i]);
+    });
+    return currentTargets;
+  };
   const slowGaps: { gap: number; row: UpkeepEvidence }[] = [];
   const rewriteRows: { first: boolean; cost: number; row: UpkeepEvidence }[] = [];
   const cwdActivity: Record<string, number> = {};
@@ -1258,10 +1252,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         if (cwd) cwdActivity[cwd] = Math.max(cwdActivity[cwd] ?? 0, time);
 
         const index: 0 | 1 = time >= now - 7 * DAY_MS ? 0 : 1;
-        // 이 사건을 세는 묶음들: 기간 묶음 하나와, 최근 7일이면 표시마다 전·후 중 하나.
-        const targets = [windows[index]];
-        if (index === 0) for (const [at, split] of splits) targets.push(time >= at ? split.after : split.before);
-        ranges.forEach((range, i) => { if (time >= range.from && time < range.to) targets.push(rangeCounts[i]); });
+        const targets = targetsAt(time, index);
         const each = (count: (w: WindowCounts) => void) => {
           for (const w of targets) count(w);
         };
@@ -1271,21 +1262,8 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           const rows = (evidence[metricId] ??= []);
           if (rows.length < EVIDENCE_LIMIT) rows.push(example(label));
         };
-        // credentialKind가 `api-key`인 사용만 실제 청구다(인증 종류는 Anthropic 호출만 기록됨).
-        const billed = (usage: Usage, cost: number) => {
-          if (usage.credentialKind !== "api-key") return;
-          each((w) => {
-            w.apiKeyCalls++;
-            w.apiKeyCost += cost;
-          });
-          if (index === 0) costs.add("api-key", sessionId, path, cost, time);
-        };
-
         if (entry.type === "compaction") {
-          each((w) => {
-            w.compactions++;
-            modelLoad(w, activeModel).compactions++;
-          });
+          usageBatch.load(targets, activeModel, "compaction");
           note("compactions", "압축");
         }
 
@@ -1326,18 +1304,13 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           const usage = entry.usage;
           const subscription = isSubscription(usage, entry.provider, purpose);
           const cost = Number(usage.cost?.total) || 0;
-          each((w) => {
-            addTokens(w.tokens.aux, usage);
-            addUsage(w.purposes, purpose, usage, entry.provider, subscription);
-            w.missingCost ||= typeof usage.cost?.total !== "number";
-            w.cost += cost;
-          });
+          usageBatch.add(targets, "aux", purpose, usage, entry.provider, subscription, cost);
           if (index === 0) {
             // 요청당 청구분의 근거: 구독 사용을 뺀 금액으로 세션을 고른다(11-21 점검에서 총비용 순 근거가 청구분을 설명하지 못했다).
             if (cost > 0 && !subscription) costs.add("billed", sessionId, path, cost, time);
             costs.add(`purpose:${purpose}`, sessionId, path, cost, time);
           }
-          billed(usage, cost);
+          if (index === 0 && usage.credentialKind === "api-key") costs.add("api-key", sessionId, path, cost, time);
         }
 
         if (entry.type !== "message" || !entry.message) continue;
@@ -1354,7 +1327,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           // 사용자 요청 하나의 완료 시간: 이 요청부터 다음 실제 요청(자동 입력 제외) 전 마지막 어시스턴트 기록까지.
           if (isRealRequest(text)) {
             closeRequest();
-            request = { start: time, last: null, targets: [...targets] };
+            request = { start: time, last: null, targets };
           }
           if (isComplaint(text)) {
             each((w) => w.complaints++);
@@ -1387,42 +1360,13 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             const usage = m.usage;
             const subscription = isSubscription(usage, m.provider);
             const cost = Number(usage.cost?.total) || 0;
-            const writeCost = Number(usage.cost?.cacheWrite) || 0;
-            const prompt = (Number(usage.input) || 0) + (Number(usage.cacheRead) || 0) + (Number(usage.cacheWrite) || 0);
-            each((w) => {
-              addTokens(w.tokens[childSession ? "child" : "main"], usage);
-              if (prompt > 0) {
-                w.requests++;
-                modelLoad(w, key).requests++;
-              }
-              if (m.provider === "anthropic" && prompt > 0) {
-                const calls = (w.anthropic ??= { calls: 0, rewrites: 0, rewriteCost: 0 });
-                calls.calls++;
-                if (rewrite && rewrite.cause !== "first") {
-                  calls.rewrites++;
-                  calls.rewriteCost += rewrite.cost;
-                }
-              }
-              addUsage(w.models, key, usage, m.provider, subscription);
-              w.missingCost ||= typeof usage.cost?.total !== "number";
-              w.cost += cost;
-              w.cacheWriteCost += writeCost;
-              w.missingRewriteCost ||= rewrite !== null && rewrite.cause !== "first" && typeof usage.cost?.cacheWrite !== "number";
-              if (rewrite) {
-                w.rewrites[rewrite.cause].count++;
-                w.rewrites[rewrite.cause].cost += rewrite.cost;
-                if (rewrite.deploy) {
-                  w.deployRewrites.count++;
-                  w.deployRewrites.cost += rewrite.cost;
-                }
-              }
-            });
+            usageBatch.add(targets, childSession ? "child" : "main", key, usage, m.provider, subscription, cost, rewrite);
             if (index === 0) {
               if (cost > 0 && !subscription) costs.add("billed", sessionId, path, cost, time);
               costs.add(`model:${key}`, sessionId, path, cost, time);
               if (rewrite) rewriteRows.push({ first: rewrite.cause === "first", cost: rewrite.cost, row: example(`캐시 다시 쓰기 $${rewrite.cost.toFixed(2)} · ${REWRITE_CAUSE_LABELS[rewrite.cause]}${rewrite.deploy ? " · 배포 직후" : ""}`) });
             }
-            billed(usage, cost);
+            if (index === 0 && usage.credentialKind === "api-key") costs.add("api-key", sessionId, path, cost, time);
           }
           for (const block of Array.isArray(m.content) ? (m.content as ContentBlock[]) : []) {
             if (block?.type !== "toolCall" || !block.id || seenCalls.has(block.id)) continue;
@@ -1455,19 +1399,12 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
         if (m.role === "toolResult") {
           lastResultAt = time;
           const chars = typeof m.contentChars === "number" ? m.contentChars : 0;
-          for (const w of targets) {
-            const load = modelLoad(w, activeModel);
-            load.results++;
-            load.chars += chars;
-          }
+          usageBatch.load(targets, activeModel, batchTargets ? "result" : "first", chars);
           // 기간 경계에 걸친 묶음도 첫 결과가 속한 기간에서만 센다. 그래야 비율의 분자와 분모가 갈라지지 않는다.
-          if (!batchTargets) {
-            batchTargets = targets;
-            for (const w of targets) modelLoad(w, activeModel).batches++;
-          }
+          batchTargets ??= targets;
           const before = batchChars;
           batchChars += chars;
-          if (before < LARGE_OUTPUT_CHARS && batchChars >= LARGE_OUTPUT_CHARS) for (const w of batchTargets) modelLoad(w, activeModel).largeBatches++;
+          if (before < LARGE_OUTPUT_CHARS && batchChars >= LARGE_OUTPUT_CHARS) usageBatch.load(batchTargets, activeModel, "large");
           const nonSuccess = toolNonSuccess(m);
           // 보낸 지시는 전달이 성공한 뒤에만 효력이 있다. 실패한 전송은 Maker가 지시를 받지 못한 것이다.
           const sent = typeof m.toolCallId === "string" ? pendingDirectives.get(`${sessionId}#${m.toolCallId}`) : undefined;
@@ -1640,6 +1577,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
     await signals.finish(path);
   }
   index.close();
+  usageBatch.finish();
 
   evidence["slow-gaps"] = slowGaps.sort((a, b) => b.gap - a.gap).slice(0, EVIDENCE_LIMIT).map((x) => x.row);
   // 피할 수 있었던 다시 쓰기를 먼저, 그 안에서 비싼 순으로 보인다(세션 첫 요청은 판정에서 빠진다).

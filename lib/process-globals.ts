@@ -8,7 +8,7 @@ import type { ListenerHandover, NewSessionRequestEntry } from "./rpc/registry";
 import type { AgentSessionWrapper } from "./rpc/wrapper";
 import type { SessionActivityTimes } from "./session-reader";
 import type { UpdateMutationBlock } from "./update-maintenance";
-import type { SessionInfo } from "./types";
+import type { Catalog } from "../native/server/engine";
 import type { SidechatService } from "./services/sidechat-runtime";
 
 declare global {
@@ -36,10 +36,7 @@ declare global {
   var __ompSessionFirstMessageCache: Map<string, { mtimeMs: number; size: number; text: string | null }> | undefined;
   var __ompSessionPathCache: Map<string, string> | undefined;
   var __ompPathToSessionIdCache: Map<string, string> | undefined;
-  var __ompSessionListPromise: Promise<SessionInfo[]> | undefined;
-  var __ompSessionListPromiseGeneration: number | undefined;
-  var __ompSessionListGeneration: number | undefined;
-  var __ompSessionListCache: { data: SessionInfo[]; ts: number } | undefined;
+  var __cueloSessionCatalog: Catalog | undefined;
 
   // services
   var __cueloSidechatService: SidechatService | undefined;

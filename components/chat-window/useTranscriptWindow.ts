@@ -1,3 +1,4 @@
+import { workbench } from "@/lib/native/workbench";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { AgentMessage } from "@/lib/types";
@@ -136,12 +137,14 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
   const handledJumpRef = useRef<number | null>(null);
   const [jumpMissing, setJumpMissing] = useState(false);
   useEffect(() => {
-    if (!jumpRequest || handledJumpRef.current === jumpRequest.id) return;
-    if (jumpRequest.sessionId !== sessionId || loading || messages.length === 0) return;
+    if (!jumpRequest) return;
+    const messageIdx = entryIds.indexOf(jumpRequest.entryId);
+    const action = workbench().jump(handledJumpRef.current === jumpRequest.id,
+      jumpRequest.sessionId === sessionId, loading, messages.length, messageIdx);
+    if (!action) return;
     handledJumpRef.current = jumpRequest.id;
     onJumpHandled?.(jumpRequest.id);
-    const messageIdx = entryIds.indexOf(jumpRequest.entryId);
-    if (messageIdx < 0) {
+    if (action < 0) {
       setJumpMissing(true);
       return;
     }
@@ -176,15 +179,14 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
     // Two visible chats would race for Ctrl+F; the shell-connected one answers it.
     if (!shellConnected) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey) return;
-      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "f") return;
-      const container = scrollContainerRef.current;
-      // Only the chat the reader is looking at: not a replaced transcript or a covered one.
-      if (!container || !container.checkVisibility({ visibilityProperty: true })) return;
+      // Avoid reading layout on ordinary typing, even in the inactive pane.
+      if (event.key.toLowerCase() !== "f" || !(event.ctrlKey || event.metaKey)) return;
       const target = event.target instanceof Element ? event.target : null;
-      if (target?.closest("[data-capture-keys], [role='dialog']")) return;
       const editable = target?.closest("input, textarea, select, [contenteditable='true']");
-      if (editable && !editable.closest("[data-chat-composer], .chat-find-bar")) return;
+      if (!workbench().find_shortcut(event.defaultPrevented, event.isComposing, event.altKey, event.shiftKey,
+        !!scrollContainerRef.current?.checkVisibility({ visibilityProperty: true }),
+        !!target?.closest("[data-capture-keys], [role='dialog']"), !!editable,
+        !!editable?.closest("[data-chat-composer], .chat-find-bar"))) return;
       event.preventDefault();
       setSearchOpen(true);
       setSearchFocusRequest((request) => request + 1);

@@ -4,62 +4,10 @@ import { SlashCommandInfo } from "../omp-types";
 import { getUpdateTurnAdmissionBlock, UpdateTurnAdmissionError } from "../update-maintenance";
 import { AgentSessionLike } from "../omp-types";
 
-export const HANDOFF_ALLOWED_COMMAND_TYPES: Record<string, true> = {
-  abort: true,
-  abort_compaction: true,
-  extension_ui_input: true,
-  extension_ui_response: true,
-  get_commands: true,
-  get_last_assistant_text: true,
-  get_session_stats: true,
-  get_state: true,
-  get_subagent_messages: true,
-  get_subagents: true,
-  get_tools: true,
-};
-
-// 삭제를 위해 닫힘이 예약된 세션에서 새로 시작하면 안 되는 명령. 곧 지워질
-// 기록에 쓰거나, 시작해도 결과를 돌려받지 못하는 작업들이다. 조회·중단·
-// 확장 UI 응답은 종료 경로가 그대로 쓰므로 막지 않는다.
-export const CLOSING_REJECTED_COMMAND_TYPES: Record<string, true> = {
-  bash: true,
-  compact: true,
-  follow_up: true,
-  fork: true,
-  continue_work: true,
-  handoff: true,
-  prompt: true,
-  steer: true,
-};
-
-export const UPDATE_TURN_COMMAND_TYPES: Record<string, true> = {
-  bash: true,
-  compact: true,
-  continue_work: true,
-  execute_slash_command: true,
-  follow_up: true,
-  goal: true,
-  handoff: true,
-  navigate_tree: true,
-  prompt: true,
-  steer: true,
-};
-
 export function assertUpdateTurnAdmission(sessionId: string): void {
   const maintenance = getUpdateTurnAdmissionBlock(sessionId);
   if (maintenance) throw new UpdateTurnAdmissionError(maintenance);
 }
-
-// 모델·thinking 상태를 바꾸는 명령. Main 프리셋 transaction은 모델·계정·thinking을 한 동작으로 수행하므로,
-// 그 사이에 끼어든 다른 mutation은 복원이 그 성공을 덮지 않도록 이 세션 안에서만 거절한다.
-// 조회·중단·steer·follow_up·확장 응답은 그대로 통과한다.
-export const MODEL_MUTATION_COMMAND_TYPES: Record<string, true> = {
-  set_model: true,
-  set_role_model: true,
-  set_thinking_level: true,
-  set_thinking_ceiling: true,
-  set_fast_mode: true,
-};
 
 export type ForkBranchEntry = {
   id?: string;

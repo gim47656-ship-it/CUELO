@@ -53,3 +53,84 @@
 @source "../components";
 @source "../hooks";
 @source "../lib";
+@source "../native/kernels/workbench";
+
+/* Studio and its on-demand tools share one measured viewport and session. */
+.studio-application {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  inline-size: 100%;
+  block-size: var(--app-viewport-height, 100dvh);
+  min-block-size: 0;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+}
+.studio-application > .workspace-shell,
+.studio-stage {
+  flex: 1 1 0%;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+.studio-stage { position: relative; }
+.studio-island, .studio-host { inline-size: 100%; block-size: 100%; }
+.studio-top-anchor {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: min(2vw, 1.5rem);
+  inline-size: min(54rem, 96vw);
+  pointer-events: none;
+}
+.studio-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 210;
+  display: flex;
+  justify-content: flex-end;
+  background: rgb(0 0 0 / 24%);
+}
+.studio-details {
+  inline-size: min(54rem, 78vw);
+  max-inline-size: 100%;
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-float);
+}
+.studio-details[data-expanded="true"] { inline-size: 100%; }
+@media (max-width: 760px) {
+  .studio-details { inline-size: 100%; }
+}
+.studio-start {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 1rem;
+  padding: 1.5rem;
+  text-align: center;
+  background: var(--bg);
+}
+.studio-start strong { font-size: 1.4rem; letter-spacing: .02em; }
+.studio-start p { max-inline-size: 32rem; color: var(--text-muted); }
+.studio-start button, .studio-return button {
+  padding: .45rem .8rem;
+  border-radius: var(--radius-control);
+  background: var(--bg-raised);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+.studio-start button:hover, .studio-return button:hover { background: var(--bg-hover); }
+.studio-start button:focus-visible, .studio-return button:focus-visible { outline: 2px solid var(--accent); }
+.studio-start button + button { margin-inline-start: .6rem; }
+.studio-return {
+  flex: none;
+  font-size: .8125rem;
+  padding: .25rem max(.5rem, env(safe-area-inset-left));
+}
+.studio-quota {
+  flex: none;
+  max-block-size: 30%;
+  overflow: auto;
+}

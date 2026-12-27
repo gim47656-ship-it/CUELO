@@ -1,20 +1,13 @@
 "use client";
+import { workbench } from "@/lib/native/workbench";
+import { surface, dom, widget } from "@/components/workbench";
 
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { SessionInfo } from "@/lib/types";
 import { WorkbenchIcon } from "../workspace/WorkbenchIcon";
 import { readSessionDragId, SESSION_DRAG_TYPE, type SessionBesideControls } from "../workspace/session-beside";
 import type { Translate } from "./types";
-
-/** 옆 창: each chat pane needs this much width; two panes and their gutter fit, or the split folds. */
-const SPLIT_PANE_MIN_PX = 520;
-const SPLIT_GUTTER_PX = 8;
-/** The pane list in screen order. Keyed elements in one array let a pane keep its chat when roles trade. */
-export function orderPanes(mainFirst: boolean, beside: ReactNode, main: ReactNode): ReactNode[] {
-  if (!beside) return [main];
-  return mainFirst ? [main, beside] : [beside, main];
-}
 
 /** 옆 창 layout: whether the two panes fit and show, the drop target for a dragged session, and the list's beside controls. */
 export function useSplitView({
@@ -61,9 +54,10 @@ export function useSplitView({
   // 옆 창 needs the conversation on screen and room for two readable panes. On a narrower layout it
   // folds to the pane being typed in and returns when there is room again; compact and phone
   // layouts never split, and neither does a view that replaces the conversation.
-  const splitAvailable = !isCompactWorkspace && !isMobile && showChat && !deckReplacesTranscript;
-  const splitFits = chatLayoutWidth >= SPLIT_PANE_MIN_PX * 2 + SPLIT_GUTTER_PX;
-  const splitShown = splitAvailable && splitFits && besideSession !== null;
+  const mode = workbench().split(isCompactWorkspace, isMobile, showChat, deckReplacesTranscript, chatLayoutWidth, !!besideSession);
+  const splitAvailable = !!(mode & 1);
+  const splitFits = !!(mode & 2);
+  const splitShown = !!(mode & 4);
   useLayoutEffect(() => { splitShownRef.current = splitShown; });
   const besideBlockedReason = splitFits
     ? null
@@ -75,20 +69,22 @@ export function useSplitView({
   ), [besideBlockedReason, besideSession?.id, openBeside, splitAvailable, splitShown]);
 
   const handleChatDragOver = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!splitAvailable || !event.dataTransfer.types.includes(SESSION_DRAG_TYPE)) return;
+    const effect = workbench().drag(mode, 0, event.dataTransfer.types.includes(SESSION_DRAG_TYPE), false);
+    if (!effect) return;
     event.preventDefault();
-    event.dataTransfer.dropEffect = splitFits ? "copy" : "none";
+    event.dataTransfer.dropEffect = effect === 2 ? "copy" : "none";
     if (!besideDropActive) setBesideDropActive(true);
   };
   const handleChatDragLeave = (event: React.DragEvent<HTMLDivElement>) => {
-    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+    if (!workbench().drag(mode, 1, false, event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) return;
     setBesideDropActive(false);
   };
   const handleChatDrop = (event: React.DragEvent<HTMLDivElement>) => {
-    if (!event.dataTransfer.types.includes(SESSION_DRAG_TYPE)) return;
+    const effect = workbench().drag(mode, 2, event.dataTransfer.types.includes(SESSION_DRAG_TYPE), false);
+    if (!effect) return;
     event.preventDefault();
     setBesideDropActive(false);
-    if (!splitAvailable || !splitFits) return;
+    if (effect !== 4) return;
     const sessionId = readSessionDragId(event.dataTransfer);
     const session = sessionId ? fullSessions.find((listed) => listed.id === sessionId) : undefined;
     if (session) openBeside(session);
@@ -110,17 +106,15 @@ export function useSplitView({
 export function ChatPaneHead({ title, onClose }: { title: string; onClose: () => void }) {
   const { t: translate } = useI18n();
   return (
-    <div className="chat-pane-head">
-      <span className="chat-pane-title" title={title}>{title}</span>
-      <button
-        type="button"
-        className="chat-pane-close"
-        onClick={onClose}
-        aria-label={translate("workspace.closePane")}
-        title={translate("workspace.closePane")}
-      >
-        <WorkbenchIcon name="x" size={14} />
-      </button>
-    </div>
+    surface("pane_head", [], {
+      chatPaneTitle: () => dom<"span">({ title }),
+      title: () => title,
+      chatPaneClose: () => dom<"button">({
+        onClick: onClose,
+        "aria-label": translate("workspace.closePane"),
+        title: translate("workspace.closePane"),
+      }),
+      workbenchIcon: () => widget(WorkbenchIcon, { name: "x", size: 14 }),
+    })
   );
 }

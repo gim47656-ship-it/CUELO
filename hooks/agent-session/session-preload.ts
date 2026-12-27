@@ -1,4 +1,5 @@
 import type { AgentStateResponse, SessionData } from "./types";
+import { takeOpeningRead } from "@/lib/startup-reads";
 
 // Only client event handlers and effects populate this cache. Never cache live agent state.
 const recent = new Map<string, { data: SessionData; cost: number }>();
@@ -70,7 +71,9 @@ let primed: { id: string; transcript: Promise<SessionData> } | null = null;
 
 /** App start on a session link: read its transcript alongside the session list, not after it. */
 export function primeSession(id: string) {
-  const transcript = fetchBriefTranscript(id);
+  const opening = takeOpeningRead(`/api/sessions/${encodeURIComponent(id)}?${TRANSCRIPT_QUERY}&brief=1`);
+  const transcript = opening ? opening.then(response => response ? readTranscript(response, id) : fetchBriefTranscript(id))
+    : fetchBriefTranscript(id);
   transcript.catch(() => {});
   primed = { id, transcript };
 }

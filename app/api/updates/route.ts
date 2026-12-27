@@ -10,7 +10,7 @@ export async function GET(req: Request) {
   }
 
   try {
-    const status = await getCueloUpdateStatus();
+    const status = await getCueloUpdateStatus({ allowStale: true });
     return NextResponse.json(status, {
       headers: { "Cache-Control": "private, no-store" },
     });

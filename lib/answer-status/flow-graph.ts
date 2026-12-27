@@ -1,3 +1,4 @@
+import { replayEvidence } from "../native/evidence";
 import type { WrittenFile } from "@/lib/turn-written-files";
 import type { MakerPresentation } from "./dispatch";
 import { layoutMakerBars, type MakerBar, type MakerTiming, type TurnSpan } from "./turn-summary";
@@ -95,41 +96,5 @@ export type ReplayBeat = WorkStage | "branch" | "return" | "outputs";
  * - 변경 결과는 맨 끝이다.
  */
 export function replayBeats(stages: readonly StageView[], loops: readonly LoopBack[], hasBranch: boolean, hasOutputs: boolean): ReplayBeat[] {
-  const editIndex = WORK_STAGES.indexOf("edit");
-  const reached = (view: StageView) => view.status !== "waiting" && view.status !== "skipped" && view.status !== "notNeeded";
-  const beats: ReplayBeat[] = [];
-  let branchPending = hasBranch;
-  const push = (view: StageView) => {
-    const index = WORK_STAGES.indexOf(view.stage);
-    if (branchPending && index > editIndex) {
-      beats.push("branch");
-      branchPending = false;
-    }
-    beats.push(view.stage);
-    if (branchPending && index === editIndex) {
-      beats.push("branch");
-      branchPending = false;
-    }
-  };
-  const loop = loops[loops.length - 1];
-  if (loop) {
-    const fromIndex = WORK_STAGES.indexOf(loop.from);
-    for (const view of stages) {
-      const index = WORK_STAGES.indexOf(view.stage);
-      if (index <= fromIndex && (reached(view) || view.earlier.length > 0 || view.stage === loop.from)) push(view);
-    }
-    if (branchPending) {
-      beats.push("branch");
-      branchPending = false;
-    }
-    beats.push("return");
-    for (const view of stages) {
-      if (WORK_STAGES.indexOf(view.stage) >= editIndex && reached(view)) push(view);
-    }
-  } else {
-    for (const view of stages) if (reached(view)) push(view);
-  }
-  if (branchPending) beats.push("branch");
-  if (hasOutputs) beats.push("outputs");
-  return beats;
+  return replayEvidence(WORK_STAGES, stages, loops.at(-1), hasBranch, hasOutputs);
 }

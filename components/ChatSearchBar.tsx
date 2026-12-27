@@ -1,4 +1,6 @@
 "use client";
+import { workbench } from "@/lib/native/workbench";
+import { Surface, dom } from "@/components/workbench";
 
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { listChatSearchHits, resolveActiveHit, type ChatSearchKey } from "@/lib/chat-search";
@@ -141,21 +143,18 @@ export function ChatSearchBar({
       const hit = hits[at];
       const current = activeKeyRef.current;
       if (!current || current.item !== hit.item || current.k !== hit.k) setActiveKey(hit);
-      const rendered = hit.item >= renderedStart && hit.item < renderedEnd;
       const shown = shownRef.current;
-      const moved = shown.needle !== needle
-        || shown.key?.item !== hit.item
-        || shown.key?.k !== hit.k
-        || (!shown.rendered && rendered);
-      shownRef.current = { key: hit, needle, rendered };
-      if (!rendered) {
+      const action = workbench().find_hit(hit.item, hit.k, renderedStart, renderedEnd, shown.key?.item ?? -1,
+        shown.key?.k ?? -1, shown.needle === needle, shown.rendered);
+      shownRef.current = { key: hit, needle, rendered: action >= 2 };
+      if (action < 2) {
         setHighlight(HIGHLIGHT_ACTIVE, []);
-        if (moved) onReveal(hit.item);
+        if (action === 1) onReveal(hit.item);
         return;
       }
       const range = ranges.get(hit.item)?.[hit.k];
       setHighlight(HIGHLIGHT_ACTIVE, range ? [range] : []);
-      if (!moved) return;
+      if (action === 2) return;
       onProgrammaticScroll();
       if (range) {
         scrollRangeIntoView(container, range);
@@ -168,9 +167,8 @@ export function ChatSearchBar({
 
   const step = useCallback((direction: 1 | -1) => {
     const hits = hitsRef.current;
-    if (hits.length === 0) return;
-    const at = resolveActiveHit(hits, activeKeyRef.current);
-    setActiveKey(hits[(at + direction + hits.length) % hits.length]);
+    const at = workbench().find_step(hits.length, resolveActiveHit(hits, activeKeyRef.current), direction < 0);
+    if (at !== -1) setActiveKey(hits[at]);
   }, []);
 
   if (!open) return null;
@@ -181,43 +179,56 @@ export function ChatSearchBar({
       ? t("chat.searchNoResults")
       : t("chat.searchCount", { index: counter.index + 1, total: counter.total });
   return (
-    <div
-      className="chat-find-bar"
-      role="search"
-      data-dismissible-layer=""
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.preventDefault();
-          event.stopPropagation();
-          onClose();
-        }
-      }}
-    >
-      <input
-        ref={inputRef}
-        type="search"
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        onKeyDown={(event) => {
+    <Surface name="find_bar" bindings={{
+      chatFindBar: () => dom<"div">({
+        onKeyDown: (event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          }
+        },
+      }),
+      inputRef: () => dom<"input">({
+        ref: inputRef,
+        value: query,
+        onChange: (event) => setQuery(event.target.value),
+        onKeyDown: (event) => {
           if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
           event.preventDefault();
           step(event.shiftKey ? -1 : 1);
-        }}
-        placeholder={t("chat.searchPlaceholder")}
-        aria-label={t("chat.searchPlaceholder")}
-        autoComplete="off"
-        spellCheck={false}
-      />
-      <span className="chat-find-count" aria-live="polite">{status}</span>
-      <button type="button" onClick={() => step(-1)} disabled={counter.total === 0} aria-label={t("chat.searchPrevious")} title={`${t("chat.searchPrevious")} (Shift+Enter)`}>
+        },
+        placeholder: t("chat.searchPlaceholder"),
+        "aria-label": t("chat.searchPlaceholder"),
+        spellCheck: false,
+      }),
+      status: () => status,
+      chatSearchPrevious: () => dom<"button">({
+        onClick: () => step(-1),
+        disabled: counter.total === 0,
+        "aria-label": t("chat.searchPrevious"),
+        title: `${t("chat.searchPrevious")} (Shift+Enter)`,
+      }),
+      previousIcon: () => (
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m18 15-6-6-6 6" /></svg>
-      </button>
-      <button type="button" onClick={() => step(1)} disabled={counter.total === 0} aria-label={t("chat.searchNext")} title={`${t("chat.searchNext")} (Enter)`}>
+      ),
+      chatSearchNext: () => dom<"button">({
+        onClick: () => step(1),
+        disabled: counter.total === 0,
+        "aria-label": t("chat.searchNext"),
+        title: `${t("chat.searchNext")} (Enter)`,
+      }),
+      nextIcon: () => (
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
-      </button>
-      <button type="button" onClick={onClose} aria-label={t("chat.searchClose")} title={`${t("chat.searchClose")} (Esc)`}>
+      ),
+      onClose: () => dom<"button">({
+        onClick: onClose,
+        "aria-label": t("chat.searchClose"),
+        title: `${t("chat.searchClose")} (Esc)`,
+      }),
+      closeIcon: () => (
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M18 6 6 18" /><path d="m6 6 12 12" /></svg>
-      </button>
-    </div>
+      ),
+    }} />
   );
 }

@@ -1,4 +1,6 @@
 import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
+import { isSyntheticToolResultMessage, type AgentMessage } from "@oh-my-pi/pi-agent-core";
+import { hasVisibleAssistantContent } from "@oh-my-pi/pi-ai/utils/empty-completion-retry";
 import { CompactionCancelledError } from "@oh-my-pi/pi-agent-core/compaction";
 import { type AgentSession, getAgentDir, SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { executeAcpBuiltinSlashCommand, type AcpBuiltinSlashCommandResult } from "@oh-my-pi/pi-coding-agent/slash-commands/acp-builtins";
@@ -27,8 +29,8 @@ import { findModelWithRecovery, recoverMissingModelRefs } from "../omp-runtime";
 import { describeMissingModel } from "../model-discovery-recovery";
 import { computerTakeoverState, revokeComputerTakeover, setComputerTakeover, type ComputerTakeoverState } from "../computer-takeover";
 import { getUpdateTurnAdmissionBlock, UpdateTurnAdmissionError } from "../update-maintenance";
-import { GoalModeController } from "../goal-mode";
-import { mergeSubagentSnapshot } from "../subagent-snapshots";
+import { GoalModeController, latestModeChange } from "../goal-mode";
+import { SubagentHistory } from "./subagent-history";
 import { isThinkingCeiling, latestThinkingCeiling, THINKING_CEILING_ENTRY_TYPE } from "../thinking-ceiling";
 import { AgentSessionLike, ExtensionFormDialogResultLike, ExtensionInputResultLike, ExtensionUiContextLike, OmpImageContent } from "../omp-types";
 import { ExtensionAskDialogResult, ExtensionUiRequest, ExtensionUiResponse, ExtensionWidgetItem, SessionContext, SubagentSnapshot } from "../types";
@@ -43,16 +45,20 @@ import { notifySessionWorktreeClosed } from "../session-worktree/runtime";
 import { isRetiredModel } from "../harness-contracts/retired-providers.mjs";
 import { EXTENSION_UI_ACTIVITY, selectRequestOptions, timedOutAskResult, CUSTOM_UI_KEYBINDINGS } from "./extension-ui";
 import type { PendingUiResponse, ActiveCustomUi, ExtensionUiRequestBody, ExtensionBindingOptions } from "./extension-ui";
-import { RUNNING_STATE_EVENT_TYPES, IDLE_RESET_EVENT_TYPES, runEndingOf } from "./events";
+import { runEndingOf } from "./events";
+import {
+  Activation, agent, Bind, Dialog, DialogEffect, Drain, EventEffect, Fact, Finish, Life, Overlay,
+  Release, Reload, restorePlan, Review, reviewPlan, SessionRuntime, State, Stop, ViewEffect,
+} from "../native/agent";
 import type { AgentEvent, EventListener, SessionSnapshotEvent, EventSubscriptionOptions } from "./events";
-import { HANDOFF_ALLOWED_COMMAND_TYPES, CLOSING_REJECTED_COMMAND_TYPES, UPDATE_TURN_COMMAND_TYPES, assertUpdateTurnAdmission, MODEL_MUTATION_COMMAND_TYPES, resolveForkEntryId, getAvailableSlashCommands } from "./commands";
+import { assertUpdateTurnAdmission, resolveForkEntryId, getAvailableSlashCommands } from "./commands";
 import type { ForkBranchEntry } from "./commands";
 import { snapshotProviderAccount, pinProviderAccount, rollbackModelTransaction, describeRollback, lastModelChangeRole } from "./model-account";
 import type { ProviderAccountSnapshot } from "./model-account";
 import { TOOL_SELECTION_ENTRY_TYPE, withExtensionTools, listTools } from "./tools";
 import type { RestoredRpcTools } from "./tools";
-import { DRAIN_DELIVERY_GRACE_MS, DRAIN_SETTLE_POLL_MS, drainJobManagerOf, backgroundJobManagerOf, delay } from "./job-manager";
-import { captureQueue, type DrainQueueAgent, type DrainState } from "./drain";
+import { drainJobManagerOf, backgroundJobManagerOf, delay } from "./job-manager";
+import { captureQueue, restoreQueue, type DrainQueueAgent, type DrainState } from "./drain";
 import { getListenerHandovers, notifyRunningChange, notifySessionFailed, scheduleRunningChange, trackSessionTeardown } from "./registry";
 import { startRpcSession } from "./start";
 import { workCard, continueWork } from "./work-card";
@@ -72,18 +78,6 @@ function recordSteeringReceived(sessionId: string | undefined, via: "steer" | "p
   });
 }
 
-/**
- * genuine 사용자 요청 판별식. SDK `input` 이벤트(요청 단위 상태 — 예: command-guard의
- * task budget — 를 이 요청에서 리셋하는 유일한 지원 경로)를 발화할지 정한다.
- *
- * - `internalPrompt`: 하네스가 보내는 내부 지시문. 사용자 요청이 아니다.
- * - `streamingBehavior`: 실행 중인 턴에 큐잉되는 steer/follow_up 입력. 제품 의미의 독립
- *   사용자 prompt가 아니라 이미 진행 중인 요청의 연속이므로 새 예산·새 경계를 만들지 않는다.
- */
-function isGenuineUserRequest(internalPrompt: boolean, streamingBehavior: string | undefined): boolean {
-  return !internalPrompt && streamingBehavior === undefined;
-}
-
 // The SDK prepares memory before before_agent_start and otherwise uses the entire
 // RPC message as its query. Decorate only this session's first-turn lookup: guards,
 // the model and the transcript must still receive the original request.
@@ -96,8 +90,6 @@ function focusSuperModeRecall(session: AgentSessionLike): void {
   focusedRecall.add(state);
 }
 
-const MAX_SUBAGENT_HISTORY = 128;
-
 /** One string per loaded Plugin Lab set: ids, entry paths, and the newest file time of each plugin. */
 export function labSignatureOf(entries: readonly LabExtensionEntry[]): string {
   return entries.map((entry) => entry.signature).join("|");
@@ -105,7 +97,11 @@ export function labSignatureOf(entries: readonly LabExtensionEntry[]): string {
 
 // The SDK's local classifier sees the model ladder but not the user's ceiling.
 // Share only a scoped predicate with the separately loaded harness extension.
-const effortScope = new AsyncLocalStorage<WeakRef<AgentSessionLike>>();
+// The harness resolves the predicate by process-global symbol, including
+// when Next loads the sender and the wrapper through different route bundles.
+const effortKey = Symbol.for("cuelo.webAutoMax.scope");
+const effortHost = globalThis as typeof globalThis & { [effortKey]?: AsyncLocalStorage<WeakRef<AgentSessionLike>> };
+const effortScope = effortHost[effortKey] ??= new AsyncLocalStorage<WeakRef<AgentSessionLike>>();
 Reflect.set(globalThis, Symbol.for("cuelo.webAutoMax"), (provider: string, id: string) => {
   const session = effortScope.getStore()?.deref();
   if (!session || session.model?.provider !== provider || session.model.id !== id) return false;
@@ -116,59 +112,56 @@ Reflect.set(globalThis, Symbol.for("cuelo.webAutoMax"), (provider: string, id: s
 /** Child agents whose turns already go through the update fence. */
 const fencedChildAgents = new WeakSet<object>();
 
+// Inspect only the last step, before the provider projection can discard
+// synthetic result markers. A skipped call emits tool_execution_start too;
+// that event alone is not progress. Loop notices can follow the actual result.
+function modelStep(messages: readonly AgentMessage[]) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.role === "user" || (message.role === "custom" && message.attribution === "user")) return "input";
+    if (message.role === "toolResult") {
+      if (!isSyntheticToolResultMessage(message)) return "tool";
+      if (message.details?.source === "assistant_stop_length") return "cut";
+    }
+    if (message.role === "assistant") {
+      if (!message.content.some(block => block.type === "toolCall") && hasVisibleAssistantContent(message)) return "visible";
+      break;
+    }
+  }
+  return "none";
+}
+
 export class AgentSessionWrapper {
   private listeners: EventListener[] = [];
-  private pendingUiResponses = new Map<string, PendingUiResponse>();
+  private pendingUiResponses = new Map<string, PendingUiResponse & { ticket: number }>();
   private keepAliveListeners = new Set<EventListener>();
   private pendingUiRequests = new Map<string, AgentEvent>();
   private activeCustomUis = new Map<string, ActiveCustomUi>();
   private extensionStatuses = new Map<string, string>();
   private extensionWidgets = new Map<string, ExtensionWidgetItem>();
-  private promptRunning = false;
-  // Input hooks can overlap. The first to open a turn invalidates its peers, even if
-  // that turn ends before they return. A stop also invalidates pending queued inputs.
-  private pendingInputAdmissions = 0;
-  private promptGeneration = 0;
-  private abortGeneration = 0;
-  // A failed preparation may settle before its peers. A dispatch or stop supersedes it.
-  private rejectedInputEpoch?: number;
-  private pendingSdkSubmissions = 0;
-  /** 진행 중인 모델 mutation 수. 평범한 변경끼리는 겹칠 수 있으므로 개수로 센다. */
-  private modelMutations = 0;
-  /**
-   * Main 프리셋 transaction이 이 세션의 모델·계정·thinking을 소유하는 동안 true. 그 동안에는
-   * 다른 모델 변경과 프롬프트까지 거절해, 실패 복원이 다른 성공을 덮거나 진행 중인 턴이 바뀐
-   * 모델과 겹치지 않게 한다.
-   */
-  private presetMutation = false;
-  // Set while the handoff RPC is in flight so state polls and the running-set
-  // stay honest during the long oneshot generation + session transition.
-  private handoffRunning = false;
+  private readonly runtime = new SessionRuntime();
+  private effortSession?: WeakRef<AgentSessionLike>;
+  private get _alive() { return !this.runtime.has(State.Dead); }
   // When the compaction in flight began here and what triggered it, so a reopened tab's
   // banner keeps counting from the real start instead of from zero.
   private compactionStarted: { at: number; reason: string | null } | null = null;
-  private extensionsBound = false;
   private extensionBindingPromise: Promise<void> | null = null;
-  private extensionBindingError: unknown = null;
-  private forceEmptySystemPrompt = false;
   private unsubscribe: (() => void) | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private onDestroyCallback: (() => void) | null = null;
   private shutdownPromise: Promise<void> | null = null;
   private readonly subagents: RpcSubagentRegistry;
-  // The SDK registry removes terminal entries after emitting their lifecycle frame.
-  // Keep a bounded per-session copy so state requests can still expose history.
-  private readonly subagentHistory = new Map<string, SubagentSnapshot>();
+  private subagentHistory?: SubagentHistory;
   private goalModeController: GoalModeController | null = null;
   private drainAbort: Promise<void> | null = null;
-  /** 업데이트가 스스로 열려던 턴을 막았고 그 뒤로 새 턴이 없었다. */
-  private refusedTurn = false;
   /** How the current or last run was cut short: it failed, or `abort` stopped it. Null once a run starts or goes on. */
-  runEnding: "failed" | "stopped" | null = null;
-  private _alive = true;
-  // 삭제 경로가 건 닫힘 예약. 세션 파일을 건드리기 전에 세워지고, 이후
-  // 도착한 새 작업 명령은 거부된다.
-  private closing = false;
+  get runEnding(): "failed" | "stopped" | null {
+    const state = this.runtime.life(Life.Read);
+    return state & State.Failed ? "failed" : state & State.Stopped ? "stopped" : null;
+  }
+  set runEnding(value: "failed" | "stopped" | null) {
+    this.runtime.life(Life.Ending, value === "failed" ? State.Failed : value === "stopped" ? State.Stopped : 0);
+  }
   /** True when this session uses the runtime's shared Settings instance (cwd equals the server's cwd). */
   sharesRuntimeSettings = false;
   /** Plugin Lab extension set this session loaded (`labSignatureOf`); `reload` restarts the session when it changed. */
@@ -197,13 +190,14 @@ export class AgentSessionWrapper {
     if (session.steer) session.steer = this.fenceSdkDispatch(session.steer, true);
     if (session.followUp) session.followUp = this.fenceSdkDispatch(session.followUp, true);
     this.subagents = new RpcSubagentRegistry(eventBus, (frame) => {
+      const effects = this.runtime.event(frame.type);
+      if (!effects) return;
+      (this.subagentHistory ??= new SubagentHistory(this.runtime)).observe(frame, this.subagents);
       const event = frame as unknown as AgentEvent;
-      this.rememberSubagentFrame(event);
       this.emit(event);
-      this.resetIdleTimer();
-      // Progress frames repeat while a subagent runs; lifecycle frames change running state and flush at once.
-      if (event.type === "subagent_progress") scheduleRunningChange();
-      else notifyRunningChange();
+      if (effects & EventEffect.Reset) this.resetIdleTimer();
+      if (effects & EventEffect.DeferNotify) scheduleRunningChange();
+      if (effects & EventEffect.Notify) notifyRunningChange();
     });
     this.subagents.setSubscriptionLevel("progress");
   }
@@ -215,14 +209,14 @@ export class AgentSessionWrapper {
           assertUpdateTurnAdmission(this.sessionId);
           const operation = Reflect.apply(target, receiver, args) as ReturnType<F>;
           if (trackSubmission) {
-            this.pendingSdkSubmissions += 1;
-            const settled = () => { this.pendingSdkSubmissions -= 1; };
+            this.runtime.life(Life.Submit);
+            const settled = () => { this.runtime.life(Life.Submitted); };
             void operation.then(settled, settled);
-          } else this.refusedTurn = false;
+          } else this.runtime.life(Life.Refuse, 0);
           return operation;
         } catch (error) {
           if (error instanceof UpdateTurnAdmissionError) {
-            this.refusedTurn = true;
+            this.runtime.life(Life.Refuse, 1);
             // The SDK can consume a detached send/continuation's rejection.
             console.warn(`[update-drain] ${this.sessionId}: ${error.message} — SDK turn rejected`);
           }
@@ -232,85 +226,8 @@ export class AgentSessionWrapper {
     });
   }
 
-  private rememberSubagentSnapshot(snapshot: SubagentSnapshot): void {
-    this.subagentHistory.set(snapshot.id, mergeSubagentSnapshot(this.subagentHistory.get(snapshot.id), snapshot));
-    if (this.subagentHistory.size <= MAX_SUBAGENT_HISTORY) return;
-    const removable = [...this.subagentHistory.values()]
-      .filter((entry) => entry.status !== "pending" && entry.status !== "running")
-      .sort((left, right) => left.lastUpdate - right.lastUpdate);
-    while (this.subagentHistory.size > MAX_SUBAGENT_HISTORY && removable.length > 0) {
-      const oldest = removable.shift();
-      if (oldest) this.subagentHistory.delete(oldest.id);
-    }
-  }
-
-  private rememberSubagentFrame(event: AgentEvent): void {
-    if (event.type === "subagent_progress") {
-      const payload = event.payload as { progress?: { id?: string } } | undefined;
-      const id = payload?.progress?.id;
-      if (!id) return;
-      const live = this.subagents.getSubagents().find((entry) => entry.id === id);
-      if (live) this.rememberSubagentSnapshot(live as unknown as SubagentSnapshot);
-      return;
-    }
-    if (event.type !== "subagent_lifecycle") return;
-    const payload = event.payload as {
-      id?: string;
-      index?: number;
-      agent?: string;
-      agentSource?: "bundled" | "user" | "project";
-      description?: string;
-      status?: "started" | "completed" | "failed" | "aborted";
-      sessionFile?: string;
-      parentToolCallId?: string;
-    } | undefined;
-    if (!payload?.id || !payload.status) return;
-    const live = this.subagents.getSubagents().find((entry) => entry.id === payload.id);
-    if (payload.status === "started") {
-      if (live) this.rememberSubagentSnapshot(live as unknown as SubagentSnapshot);
-      return;
-    }
-    const previous = (live as unknown as SubagentSnapshot | undefined) ?? this.subagentHistory.get(payload.id);
-    const terminalStatus: SubagentSnapshot["status"] = payload.status === "failed"
-      ? "failed"
-      : payload.status === "aborted"
-        ? "aborted"
-        : "completed";
-    this.rememberSubagentSnapshot({
-      id: payload.id,
-      index: payload.index ?? previous?.index ?? 0,
-      agent: payload.agent ?? previous?.agent ?? payload.id,
-      agentSource: payload.agentSource ?? previous?.agentSource ?? "bundled",
-      description: payload.description ?? previous?.description,
-      status: terminalStatus,
-      task: previous?.task,
-      assignment: previous?.assignment,
-      sessionFile: payload.sessionFile ?? previous?.sessionFile,
-      lastUpdate: Date.now(),
-      parentToolCallId: payload.parentToolCallId ?? previous?.parentToolCallId,
-      progress: previous?.progress
-        ? { ...previous.progress, status: terminalStatus }
-        : undefined,
-    });
-  }
-
   private getSubagentSnapshots(): SubagentSnapshot[] {
-    for (const live of this.subagents.getSubagents()) {
-      const snapshot = live as unknown as SubagentSnapshot;
-      this.rememberSubagentSnapshot(snapshot);
-    }
-    const snapshots = new Map(this.subagentHistory);
-    // A live entry the bounded history had to evict is still listed.
-    for (const live of this.subagents.getSubagents()) {
-      if (!snapshots.has(live.id)) snapshots.set(live.id, live as unknown as SubagentSnapshot);
-    }
-    return [...snapshots.values()].sort((left, right) => {
-      const leftActive = left.status === "pending" || left.status === "running";
-      const rightActive = right.status === "pending" || right.status === "running";
-      if (leftActive !== rightActive) return leftActive ? -1 : 1;
-      if (leftActive) return left.index - right.index || left.id.localeCompare(right.id);
-      return right.lastUpdate - left.lastUpdate || left.id.localeCompare(right.id);
-    });
+    return this.subagentHistory?.snapshot(this.subagents) ?? [];
   }
 
   get sessionId(): string {
@@ -331,32 +248,20 @@ export class AgentSessionWrapper {
 
   /** 사용자 답(ask·승인 등 확장 UI)을 기다리는 중인지. 재시작 뒤 자동 재개 대상에서 빼는 근거다. */
   isWaitingForUser(): boolean {
-    for (const id of this.pendingUiResponses.keys()) {
-      if (this.pendingUiRequests.get(id)?.background !== true) return true;
-    }
-    return false;
+    return !!this.runtime.life(Life.Waiting);
   }
 
   get isPromptRunning(): boolean {
-    return this.promptRunning || this.pendingInputAdmissions > 0;
+    return this.runtime.has(State.Prompt);
   }
 
   isRunning(): boolean {
-    return this._alive && (
-      this.turnActive
-      || this.inner.isBashRunning
-      || this.subagents.getSubagents().length > 0
-    );
+    return !!this.runtime.life(Life.Running, +this.sdkBusy());
   }
 
-  /**
-   * A close reserved by beginClose(), or a shutdown already awaiting session_shutdown hooks.
-   * Idle expiry, Plugin Lab restart and fork reach shutdown() without beginClose(); work admitted
-   * in that window would start on a session destroy() is about to dispose. beginClose() keeps
-   * reading `closing` alone, so a running session still refuses an idle-only reservation.
-   */
-  private get refusesNewWork(): boolean {
-    return this.closing || this.shutdownPromise !== null;
+  private sdkBusy(): boolean {
+    return this._alive && !!(this.inner.isStreaming || this.inner.isRunActive || this.inner.isCompacting ||
+      this.inner.isBashRunning || this.subagents.getSubagents().length > 0);
   }
 
   /**
@@ -365,8 +270,8 @@ export class AgentSessionWrapper {
    * active goal, 이미 걸린 닫힘 예약을 모두 진행 중인 작업으로 본다.
    */
   isSafelyIdle(): boolean {
-    if (!this._alive || this.refusesNewWork || this.isRunning() || this.pendingUiResponses.size > 0) return false;
-    if (this.pendingSdkSubmissions > 0 || this.inner.queuedMessageCount > 0) return false;
+    if (!this.runtime.life(Life.Safe, +this.sdkBusy())) return false;
+    if (this.inner.queuedMessageCount > 0) return false;
     if ("hasAdmittedSubmission" in this.inner && this.inner.hasAdmittedSubmission === true) return false;
     if ("hasPendingWake" in this.inner && this.inner.hasPendingWake === true) return false;
     const manager = backgroundJobManagerOf(this.inner);
@@ -384,10 +289,7 @@ export class AgentSessionWrapper {
    * 이미 종료된 세션은 더 잃을 작업이 없으므로 true다.
    */
   beginClose({ onlyWhenIdle = false }: { onlyWhenIdle?: boolean } = {}): boolean {
-    if (!this._alive) return true;
-    if (onlyWhenIdle && !this.closing && this.isRunning()) return false;
-    this.closing = true;
-    return true;
+    return !!this.runtime.life(Life.Close, onlyWhenIdle ? (this.sdkBusy() ? 2 : 1) : 0);
   }
 
   /**
@@ -395,12 +297,34 @@ export class AgentSessionWrapper {
    * 되돌릴 것이 없으므로 그대로 둔다(멈춘 채 남는 래퍼를 만들지 않는다).
    */
   cancelClose(): void {
-    if (!this._alive || this.shutdownPromise) return;
-    this.closing = false;
+    this.runtime.life(Life.CancelClose);
   }
 
   bindToolUiContext(setter: (uiContext: ExtensionUiContextLike, hasUI: boolean) => void): void {
     setter(this.createExtensionUiContext(), true);
+  }
+
+  /**
+   * Add a ceiling alongside the SDK's quota and extension gates. Input at a
+   * queue boundary resets the resample count. Live steering can instead
+   * interrupt an in-flight generation inside the same SDK turn: the core
+   * may keep its own count and stop earlier. Never reopen a turn it ended.
+   */
+  bindModelLoop(session: AgentSession): void {
+    let run: WeakRef<AbortSignal> | undefined;
+    let step: ReturnType<typeof modelStep> = "none";
+    session.addDisposer(session.agent.addBeforeModelCallHook((signal, context) => {
+      // A fresh dispatch can begin with a resumed transcript ending in old cuts.
+      step = signal && run?.deref() !== signal ? "none" : modelStep(context.messages);
+    }));
+    session.addDisposer(session.agent.addBeforeModelCall((_context, signal) => {
+      const fresh = signal !== run?.deref();
+      if (fresh) run = signal ? new WeakRef(signal) : undefined;
+      const progress = step === "input" || step === "tool" || step === "visible";
+      if (!this.runtime.allowSample(fresh, progress, step === "cut")) {
+        return { stop: true, reason: "Tool calls repeatedly exceeded the model output limit" };
+      }
+    }));
   }
 
 
@@ -409,6 +333,7 @@ export class AgentSessionWrapper {
    * (hint compression) that must not run while a finished session is only being opened.
    */
   start(onAgentStart?: () => void): void {
+    if (!this.runtime.activate(Activation.Start)) return;
     this.syncPlanModeFromSession();
     void this.goalMode.restore().catch((error) => {
       console.error(
@@ -416,30 +341,26 @@ export class AgentSessionWrapper {
         error instanceof Error ? error.message : error,
       );
     });
-    let agentStarted = false;
     this.unsubscribe = this.inner.subscribe((sdkEvent) => {
-      if (!agentStarted && sdkEvent.type === "agent_start") {
-        agentStarted = true;
-        onAgentStart?.();
-      }
+      const effects = this.runtime.event(sdkEvent.type);
+      if (!effects) return;
+      if (effects & EventEffect.Hint) onAgentStart?.();
       // SDK interfaces need no index signature; web consumers retain every event field unchanged.
       const event = sdkEvent as AgentEvent;
-      if (event.type === "agent_end") {
-        invalidateSessionListCache();
-      }
-      if (IDLE_RESET_EVENT_TYPES.has(event.type)) this.resetIdleTimer();
-      if (event.type === "agent_start") this.runEnding = null;
-      if (event.type === "auto_compaction_start" || event.type === "compaction_start") {
+      if (effects & EventEffect.Invalidate) invalidateSessionListCache();
+      if (effects & EventEffect.Reset) this.resetIdleTimer();
+      if (effects & (EventEffect.Compact | EventEffect.Reason)) {
         const reason = typeof event.reason === "string" ? event.reason : null;
         this.compactionStarted = {
-          at: this.compactionStarted?.at ?? Date.now(),
+          at: effects & EventEffect.Compact ? Date.now() : this.compactionStarted?.at ?? Date.now(),
           reason: reason ?? this.compactionStarted?.reason ?? null,
         };
-      } else if (event.type === "auto_compaction_end" || event.type === "compaction_end") {
+      } else if (effects & EventEffect.Clear) {
         this.compactionStarted = null;
       }
       this.emit(event);
-      if (RUNNING_STATE_EVENT_TYPES.has(event.type)) notifyRunningChange();
+      if (effects & EventEffect.Notify) notifyRunningChange();
+      if (!(effects & EventEffect.Goal)) return;
       void this.goalMode.handleSessionEvent(event).catch((error) => {
         console.error(
           "[cuelo] goal mode failed to handle a session event:",
@@ -452,7 +373,7 @@ export class AgentSessionWrapper {
   }
 
   setForceEmptySystemPrompt(force: boolean): void {
-    this.forceEmptySystemPrompt = force;
+    this.runtime.activate(Activation.SetEmpty, force);
     this.applyForcedEmptySystemPrompt();
   }
 
@@ -467,16 +388,19 @@ export class AgentSessionWrapper {
   }
 
   private ensureExtensionsBound(options: ExtensionBindingOptions = {}): Promise<void> {
-    if (options.forceEmptySystemPrompt) this.forceEmptySystemPrompt = true;
-    if (this.extensionsBound) {
+    const binding = this.runtime.activate(Activation.Bind, options.forceEmptySystemPrompt);
+    if (binding === Bind.Done) {
       this.applyForcedEmptySystemPrompt();
       return Promise.resolve();
     }
-    if (this.extensionBindingPromise) return this.extensionBindingPromise;
-
-    this.extensionBindingError = null;
-    this.extensionBindingPromise = (async () => {
-      if (!this._alive) return;
+    if (binding === Bind.Join) {
+      if (!this.extensionBindingPromise) throw new Error("Missing extension startup");
+      return this.extensionBindingPromise;
+    }
+    // Publish the join target before a startup hook can reenter this wrapper.
+    const pending = Promise.withResolvers<void>();
+    this.extensionBindingPromise = pending.promise;
+    void (async () => {
       // omp wires extensions the same way for every non-interactive host; reuse
       // its shared initializer so CUELO sessions expose exactly the action set
       // `omp --mode rpc` does, then layer our browser-backed UI context on top.
@@ -502,13 +426,17 @@ export class AgentSessionWrapper {
           message: "Extension requested shutdown, but shutdown is not supported in CUELO.",
         } as ExtensionUiRequest as AgentEvent),
       });
-      await this.stopResumeToolReplay?.reapplyAfterStartup?.();
-      this.extensionsBound = true;
+      let action = this.runtime.activate(Activation.Bound, !!this.stopResumeToolReplay?.reapplyAfterStartup);
+      if (action === Bind.Replay) {
+        await this.stopResumeToolReplay?.reapplyAfterStartup?.();
+        action = this.runtime.activate(Activation.Bound);
+      }
+      if (action !== Bind.Ready) return;
       this.applyForcedEmptySystemPrompt();
       console.log(`[cuelo] session_start dispatched to extensions for session ${this.inner.sessionId}`);
-    })().catch((err) => {
-      this.extensionBindingError = err;
-      throw err;
+    })().then(pending.resolve, err => {
+      this.runtime.activate(Activation.Failed);
+      pending.reject(err);
     });
 
     return this.extensionBindingPromise;
@@ -519,31 +447,6 @@ export class AgentSessionWrapper {
       if (this.extensionBindingPromise) await this.extensionBindingPromise;
     } catch (err) {
       throw err instanceof Error ? err : new Error(String(err));
-    }
-    if (this.extensionBindingError) {
-      throw this.extensionBindingError instanceof Error
-        ? this.extensionBindingError
-        : new Error(String(this.extensionBindingError));
-    }
-  }
-
-  private shouldWaitForExtensions(type: string): boolean {
-    return type === "handoff"
-      || type === "get_work_card"
-      || type === "continue_work"
-      || type === "get_commands"
-      || type === "execute_slash_command"
-      || type === "goal"
-      || type === "set_tools"
-      || (type === "get_tools" && this.stopResumeToolReplay?.reapplyAfterStartup !== undefined);
-  }
-
-  private async withFinalRunningNotification<T>(operation: () => Promise<T>): Promise<T> {
-    try {
-      return await operation();
-    } finally {
-      this.resetIdleTimer();
-      notifyRunningChange();
     }
   }
 
@@ -561,7 +464,7 @@ export class AgentSessionWrapper {
   }
 
   private applyForcedEmptySystemPrompt(): void {
-    if (this.forceEmptySystemPrompt && this.inner.agent.state) {
+    if (this.runtime.activate(Activation.Empty) && this.inner.agent.state) {
       this.inner.agent.state.systemPrompt = [];
     }
   }
@@ -573,14 +476,10 @@ export class AgentSessionWrapper {
     if (!this.goalModeController) {
       this.goalModeController = new GoalModeController(this.inner, {
         restoredToolSelection: this.stopResumeToolReplay !== undefined,
-        isBusy: () => this.isPromptRunning
-          || this.handoffRunning
-          || this.inner.isStreaming
-          || this.inner.isCompacting
-          || this.inner.isBashRunning,
+        isBusy: () => !!this.runtime.life(Life.GoalBusy, +(this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning)),
         runContinuation: (prompt) => this.runGoalContinuation(prompt),
         onStatusChange: (status) => this.emit({ type: "goal_status", status }),
-      });
+      }, this.runtime);
     }
     return this.goalModeController;
   }
@@ -592,14 +491,13 @@ export class AgentSessionWrapper {
    */
   private async runGoalContinuation(prompt: string): Promise<void> {
     const maintenance = getUpdateTurnAdmissionBlock(this.sessionId);
-    if (maintenance) {
-      this.refusedTurn = true;
+    if (!this.runtime.life(Life.StartGoal, +!!maintenance)) {
+      if (!maintenance) throw new Error("Missing update admission block");
       const error = new UpdateTurnAdmissionError(maintenance);
       // The update, or its failure, wakes this session again.
       this.emit({ type: "prompt_error", errorMessage: error.message, runContinues: true });
       throw error;
     }
-    this.promptRunning = true;
     notifyRunningChange();
     try {
       await this.inner.promptCustomMessage({
@@ -615,7 +513,7 @@ export class AgentSessionWrapper {
       });
       throw error;
     } finally {
-      this.promptRunning = false;
+      this.runtime.life(Life.FinishGoal);
       this.resetIdleTimer();
       this.emit({ type: "prompt_done" });
       notifyRunningChange();
@@ -623,33 +521,18 @@ export class AgentSessionWrapper {
   }
 
   private syncPlanModeFromSession(): void {
-    let state = this.inner.getPlanModeState?.();
-    if (!state) {
-      const entries = this.inner.sessionManager.getEntries() as Array<{
-        type?: string;
-        mode?: string;
-        data?: Record<string, unknown>;
-      }>;
-      let persistedMode: (typeof entries)[number] | undefined;
-      for (let index = entries.length - 1; index >= 0; index -= 1) {
-        if (entries[index]?.type !== "mode_change") continue;
-        persistedMode = entries[index];
-        break;
-      }
-      const planFilePath = persistedMode?.data?.planFilePath;
-      if (persistedMode?.mode === "plan" && typeof planFilePath === "string" && planFilePath.length > 0) {
-        state = {
-          enabled: true,
-          planFilePath,
-          workflow: persistedMode.data?.workflow === "sequential" ? "sequential" : "parallel",
-          reentry: true,
-        };
-        this.inner.setPlanModeState?.(state);
-      }
+    const current = this.inner.getPlanModeState?.();
+    const mode = current ? undefined : latestModeChange(this.inner);
+    const path = mode?.data?.planFilePath;
+    const action = restorePlan(current?.enabled, mode?.mode, path);
+    if (action === 2 && typeof path === "string") {
+      this.inner.setPlanModeState?.({
+        enabled: true, planFilePath: path, reentry: true,
+        workflow: mode?.data?.workflow === "sequential" ? "sequential" : "parallel",
+      });
     }
-
-    if (state?.enabled) {
-      this.inner.setPlanProposalHandler?.((title) => this.handlePlanProposal(title));
+    if (action) {
+      this.inner.setPlanProposalHandler?.(title => this.handlePlanProposal(title));
     }
   }
 
@@ -658,6 +541,7 @@ export class AgentSessionWrapper {
     details?: unknown;
   }> {
     const state = this.inner.getPlanModeState?.();
+    const vm = agent();
     if (!state?.enabled || !this.inner.preparePlanForReview) {
       throw new Error("Plan mode is not active.");
     }
@@ -687,17 +571,30 @@ export class AgentSessionWrapper {
     );
     let choice: { action?: unknown; feedback?: unknown } = {};
     try {
-      choice = JSON.parse(responseValue) as { action?: unknown; feedback?: unknown };
+      choice = JSON.parse(responseValue) ?? {};
     } catch {
       // Treat malformed or stale browser responses as a request to keep planning.
     }
 
     const details = { planFilePath, title: resolvedTitle, planExists: true };
-    if (choice.action === "approve") {
-      this.inner.setPlanReferencePath?.(planFilePath);
-      this.inner.setPlanProposalHandler?.(null);
-      this.inner.setPlanModeState?.(undefined);
-      this.inner.sessionManager.appendModeChange("none");
+    let action = reviewPlan(choice.action === "approve", state.planFilePath !== planFilePath);
+    while (action !== Review.Approved && action !== Review.Refine) {
+      switch (action) {
+        case Review.Reference: this.inner.setPlanReferencePath?.(planFilePath); break;
+        case Review.Exit:
+          this.inner.setPlanProposalHandler?.(null);
+          this.inner.setPlanModeState?.(undefined);
+          break;
+        case Review.Commit: this.inner.sessionManager.appendModeChange("none"); break;
+        case Review.Move:
+          this.inner.setPlanModeState?.({ ...state, planFilePath });
+          break;
+        case Review.Persist: this.inner.sessionManager.appendModeChange("plan", { planFilePath }); break;
+        default: throw new Error(`Unexpected plan review effect: ${action}`);
+      }
+      action = vm.review_step(action, 0);
+    }
+    if (action === Review.Approved) {
       return {
         content: [{
           type: "text",
@@ -707,10 +604,6 @@ export class AgentSessionWrapper {
       };
     }
 
-    if (state.planFilePath !== planFilePath) {
-      this.inner.setPlanModeState?.({ ...state, planFilePath });
-      this.inner.sessionManager.appendModeChange("plan", { planFilePath });
-    }
     const feedback = typeof choice.feedback === "string" ? choice.feedback.trim() : "";
     return {
       content: [{
@@ -741,28 +634,32 @@ export class AgentSessionWrapper {
 
   private emit(event: AgentEvent): void {
     // A failed SSE write can unsubscribe itself while this event is being dispatched.
-    for (const listener of this.listeners.slice()) {
+    const count = this.listeners.length;
+    const listeners = count > 1 ? this.listeners.slice() : this.listeners;
+    for (let i = 0; i < count; i++) {
+      const listener = listeners[i];
       try { listener(event); } catch (error) { console.error("[pi-web] event listener failed", error); }
     }
     const ending = runEndingOf(event);
-    // What already cut the run short stands: the user's stop can leave the transcript of a failed run, and a failed run can end aborted.
-    if (!ending || (event.type === "agent_end" && this.runEnding)) return;
-    this.runEnding = ending;
-    if (ending === "failed") notifySessionFailed(this.sessionId);
+    if (ending && this.runtime.ending(ending, event.type === "agent_end")) notifySessionFailed(this.sessionId);
   }
 
   private resetIdleTimer(): void {
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => this.expireIfIdle(), 10 * 60 * 1000);
+    if (this.idleTimer) {
+      this.idleTimer.refresh();
+      return;
+    }
+    const delay = this.runtime.life(Life.Timeout);
+    if (delay) this.idleTimer = setTimeout(() => this.expireIfIdle(), delay);
   }
 
   private expireIfIdle(): void {
-    if (this.keepAliveListeners.size > 0 || this.isRunning() || this.pendingUiResponses.size > 0) {
-      return this.resetIdleTimer();
-    }
-    // queuedMessageCount also includes hidden advisor cards. Keep only user input alive.
-    const { steering, followUp } = this.inner.getQueuedMessages();
-    if (steering.length || followUp.length) return this.resetIdleTimer();
+    // Only visible queues count here. Hidden advisor notices do not keep a session alive.
+    const held = this.runtime.activate(Activation.Held) || this.sdkBusy();
+    const queued = held ? undefined : this.inner.getQueuedMessages();
+    const expiry = this.runtime.life(Life.Expiry, +!!(held || queued?.steering.length || queued?.followUp.length));
+    if (!expiry) return;
+    if (expiry > 1) return this.resetIdleTimer();
     void this.shutdown("idle").catch((error) => {
       console.error("[cuelo] failed to shut down idle session:", error);
     });
@@ -791,8 +688,9 @@ export class AgentSessionWrapper {
   onEvent(listener: EventListener, options: EventSubscriptionOptions = {}): () => void {
     this.listeners.push(listener);
     if (options.keepAlive) {
+      const attach = this.runtime.activate(Activation.Attach, !this.keepAliveListeners.has(listener));
       this.keepAliveListeners.add(listener);
-      this.resetIdleTimer();
+      if (attach) this.resetIdleTimer();
     }
     for (const event of this.pendingUiRequests.values()) listener(event);
     return () => {
@@ -801,7 +699,7 @@ export class AgentSessionWrapper {
       const i = host.listeners.indexOf(listener);
       if (i !== -1) host.listeners.splice(i, 1);
       const releasedKeepAlive = host.keepAliveListeners.delete(listener);
-      if (releasedKeepAlive && host.keepAliveListeners.size === 0 && host._alive) {
+      if (releasedKeepAlive && host.runtime.activate(Activation.Release)) {
         host.resetIdleTimer();
       }
     };
@@ -823,7 +721,10 @@ export class AgentSessionWrapper {
   private adoptListeners(listeners: readonly EventListener[], keepAlive: ReadonlySet<EventListener>): void {
     for (const listener of listeners) {
       this.listeners.push(listener);
-      if (keepAlive.has(listener)) this.keepAliveListeners.add(listener);
+      if (keepAlive.has(listener) && !this.keepAliveListeners.has(listener)) {
+        this.runtime.activate(Activation.Attach, true);
+        this.keepAliveListeners.add(listener);
+      }
     }
     this.resetIdleTimer();
   }
@@ -836,32 +737,56 @@ export class AgentSessionWrapper {
     next.adoptListeners(listeners, keepAlive);
   }
 
-  /**
-   * omp binds extensions once per AgentSession, so a changed Plugin Lab set needs a new
-   * session object. Shut this one down and start it again through `startRpcSession` (same id
-   * and file, the path an idle-expired session revives through); that start moves the open
-   * event streams over. Returns false when the lab set is unchanged.
-   */
-  private async restartForLabPlugins(): Promise<boolean> {
-    const entries = await labExtensionEntries().catch((error: unknown) => {
-      console.error("[plugin-lab] failed to list lab extensions:", error instanceof Error ? error.message : error);
-      return null;
-    });
-    if (entries === null || labSignatureOf(entries) === this.labSignature) return false;
-    const sessionFile = this.inner.sessionFile as string | undefined;
-    if (!sessionFile || !(await access(sessionFile).then(() => true, () => false))) {
-      throw new Error("Plugin Lab changes load once this session has a saved message. Send one or start a new session, then /reload.");
-    }
-    if (!this.isSafelyIdle()) {
-      throw new Error("Plugin Lab changes need an idle session. Wait for the running work to finish, then /reload again.");
-    }
+  private async reloadPlugins(checkLab: boolean): Promise<boolean> {
+    await this.waitForExtensionsBound();
+    const vm = agent();
+    let action: Reload = vm.reload_step(Reload.Begin, +checkLab);
+    let file: string | undefined;
     const sessionId = this.sessionId;
-    // shutdown() clears the keep-alive set, so remember it first. The handover is parked before
-    // the start: if this start fails, the next request that revives the id still picks the streams up.
-    getListenerHandovers().set(sessionId, { from: this, keepAlive: new Set(this.keepAliveListeners) });
-    await this.shutdown("plugin-lab-restart");
-    await startRpcSession(sessionId, sessionFile, undefined, this.restrictTools === undefined ? {} : { restrictTools: [...this.restrictTools] });
-    return true;
+    for (;;) {
+      let result = false;
+      switch (action) {
+        case Reload.List: {
+          const entries = await labExtensionEntries().catch((error: unknown) => {
+            console.error("[plugin-lab] failed to list lab extensions:", error instanceof Error ? error.message : error);
+            return null;
+          });
+          result = entries !== null && labSignatureOf(entries) !== this.labSignature;
+          break;
+        }
+        case Reload.Access:
+          file = this.inner.sessionFile;
+          result = !!file && await access(file).then(() => true, () => false);
+          break;
+        case Reload.Unsaved:
+          throw new Error("Plugin Lab changes load once this session has a saved message. Send one or start a new session, then /reload.");
+        case Reload.Check: result = this.isSafelyIdle(); break;
+        case Reload.Idle:
+          throw new Error("Plugin Lab changes need an idle session. Wait for the running work to finish, then /reload again.");
+        case Reload.Park:
+          // A failed start leaves the listeners parked for the next revival.
+          getListenerHandovers().set(sessionId, { from: this, keepAlive: new Set(this.keepAliveListeners) });
+          await this.shutdown("plugin-lab-restart");
+          break;
+        case Reload.Start:
+          if (!file) throw new Error("Plugin Lab restart lost its saved session");
+          await startRpcSession(sessionId, file, undefined, this.restrictTools === undefined ? {} : { restrictTools: [...this.restrictTools] });
+          break;
+        case Reload.Restarted: return true;
+        case Reload.Reset:
+          this.extensionStatuses.clear();
+          this.extensionWidgets.clear();
+          await this.inner.reload();
+          break;
+        case Reload.Refresh: await this.inner.refreshSkills?.(); break;
+        case Reload.Restore:
+          this.applyForcedEmptySystemPrompt();
+          invalidateModelsCache();
+          return false;
+        default: throw new Error(`Unexpected reload effect: ${action}`);
+      }
+      action = vm.reload_step(action, +result);
+    }
   }
 
   onDestroy(cb: () => void): void {
@@ -913,186 +838,184 @@ export class AgentSessionWrapper {
    * 열 수 없다.
    */
   async send(command: Record<string, unknown>, internalPrompt = false): Promise<unknown> {
-    return effortScope.run(new WeakRef(this.inner), () => this.dispatchCommand(command, internalPrompt));
+    this.resetIdleTimer();
+    const type = command.type as string;
+    const key = this.runtime.open(type, internalPrompt, command.streamingBehavior,
+      command.thinkingLevel !== undefined || command.oauthPosition !== undefined);
+    if (typeof key === "string" && key !== "extension_ui_input" && key !== "extension_ui_response") {
+      return this.applySdkEffect(key, command);
+    }
+    return effortScope.run(this.effortSession ??= new WeakRef(this.inner), () =>
+      typeof key === "string" ? this.applySdkEffect(key, command) : this.dispatchCommand(key, type, command));
   }
 
-  private assertCommandAvailable(type: string): void {
-    if (UPDATE_TURN_COMMAND_TYPES[type] === true) assertUpdateTurnAdmission(this.sessionId);
-    if (this.refusesNewWork && CLOSING_REJECTED_COMMAND_TYPES[type] === true) {
-      throw new Error("Session is closing");
-    }
-    if (this.handoffRunning && HANDOFF_ALLOWED_COMMAND_TYPES[type] !== true) {
-      throw new Error("Cannot modify the session while a handoff is in progress");
-    }
+  private finishCommand(key: number, failed: boolean, error?: unknown) {
+    // A consumed input can be the last peer to settle an earlier rejection.
+    const checkBusy = failed || this.runtime.has(State.DeferredRejection);
+    const effects = this.runtime.finish(key, failed, checkBusy && this.sdkBusy());
+    if (effects & Finish.Timer) this.resetIdleTimer();
+    if (effects & Finish.Models) invalidateModelsCache();
+    if (effects & Finish.Invalidate) invalidateSessionListCache();
+    if (effects & Finish.Error) this.emit({
+      type: "prompt_error",
+      errorMessage: error instanceof Error ? error.message : String(error),
+      runContinues: !!(effects & Finish.Continues),
+    });
+    if (effects & Finish.Done) this.emit({ type: "prompt_done" });
+    if (effects & Finish.Failure) notifySessionFailed(this.sessionId);
+    if (effects & Finish.Notify) notifyRunningChange();
   }
 
   private async dispatchInput(
-    type: "prompt" | "steer" | "follow_up",
     command: Record<string, unknown>,
-    internalPrompt: boolean,
+    step: (extra?: number) => string,
+    accepted: (run: Promise<unknown>) => void,
   ): Promise<null> {
     const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
-    const main = type === "prompt" && !streamingBehavior;
-    const generation = this.promptGeneration;
-    const abort = this.abortGeneration;
-    // A scheduled wake has no input hook and must not jump ahead of a user waiting in one.
-    const lateWake = internalPrompt && this.pendingInputAdmissions > 0;
-    const checkAdmission = () => {
-      if (abort !== this.abortGeneration) throw new Error("Input cancelled before dispatch");
-      if (!this._alive) throw new Error("Session is closing");
-      this.assertCommandAvailable(type);
-      if (type !== "prompt") return;
-      if (main && (this.promptRunning || lateWake || generation !== this.promptGeneration)) {
-        throw new Error("Cannot send another prompt while the session is busy");
-      }
-      if (!internalPrompt && this.presetMutation) throw new Error("Cannot send a prompt while a Main preset is being applied");
-      if (this.inner.isBashRunning) throw new Error("Cannot send a prompt while a shell command is running");
-    };
-    checkAdmission();
     const imageError = validateAgentImages(command.images);
     if (imageError) throw new Error(imageError);
     let images = command.images as OmpImageContent[] | undefined;
     let message = command.message as string;
-    let promptRun: Promise<unknown>;
-    if (main) {
-      this.runEnding = null;
-      this.pendingInputAdmissions++;
-    }
-    try {
-      if (main) notifyRunningChange();
-      await this.waitForExtensionsBound();
-      checkAdmission();
-      this.syncPlanModeFromSession();
-      if (images?.length && companyModeOn()) {
-        images = await prepareCompanyImages(images);
-        checkAdmission();
-      }
-      if (type === "steer") {
-        recordSteeringReceived(this.sessionId, "steer", message);
-        await this.inner.steer(message, images?.length ? images : undefined);
-        return null;
-      }
-      if (type === "follow_up") {
-        await this.inner.followUp(message, images?.length ? images : undefined);
-        return null;
-      }
-
-      this.goalMode.onUserPrompt();
-      const genuine = isGenuineUserRequest(internalPrompt, streamingBehavior);
-      if (genuine) {
-        const applied = await this.emitGenuineUserInput(message, images);
-        if (applied === null) return null;
-        ({ text: message, images } = applied);
-        if (!message && !images?.length) return null;
-        checkAdmission();
-        if (message.startsWith(SUPER_MODE_MARKER)) focusSuperModeRecall(this.inner);
-      }
-
-      const skill = resolveRpcSkillInvocation(this.inner, message);
-      if (skill) {
-        const build = this.inner.buildUserSkillPrompt(skill.skill, skill);
-        const dispatch = (built: Awaited<typeof build>) => {
-          checkAdmission();
-          return this.inner.promptCustomMessage({
-            customType: SKILL_PROMPT_MESSAGE_TYPE,
-            content: images?.length ? [{ type: "text" as const, text: built.message }, ...images] : built.message,
-            display: true,
-            details: built.details,
-            attribution: "user",
-          }, { ...(streamingBehavior ? { streamingBehavior } : {}), queueChipText: message });
-        };
-        // Queued skill failures use the existing prompt_error channel. A main prompt
-        // is not accepted by the HTTP caller until its preparation has succeeded.
-        promptRun = main ? dispatch(await build) : build.then(dispatch);
-      } else {
-        promptRun = this.inner.prompt(message, {
-          ...(images?.length ? { images } : {}),
-          ...(streamingBehavior ? { streamingBehavior } : {}),
-          ...(genuine && this.inner.model?.provider === "openai-codex" && this.inner.model.id === "gpt-6.3-astra" &&
-            requestsCodexPersistent(command.message as string) && requestsCodexPersistent(message)
-            ? { codexPersistent: true } : {}),
-          userInitiated: true,
-        });
-      }
-      if (main) {
-        this.promptGeneration++;
-        this.promptRunning = true;
-        this.rejectedInputEpoch = undefined;
-      }
-    } catch (error) {
-      if (main && generation === this.promptGeneration && abort === this.abortGeneration) {
-        this.rejectedInputEpoch = abort;
-      }
-      throw error;
-    } finally {
-      if (main) {
-        this.pendingInputAdmissions--;
-        if (!this.isPromptRunning) {
-          // The HTTP rejection already reports the error to the sender. Notify
-          // once, only if no peer actually ran and no stop superseded the failure.
-          const rejected = this.rejectedInputEpoch === this.abortGeneration;
-          this.rejectedInputEpoch = undefined;
-          if (rejected && !this.runEnding && !this.isRunning()) {
-            this.runEnding = "failed";
-            notifySessionFailed(this.sessionId);
+    let facts = 0;
+    let skill: ReturnType<typeof resolveRpcSkillInvocation> = null;
+    let effect: string;
+    for (;;) {
+      effect = step(facts);
+      facts = 0;
+      switch (effect) {
+        case "prepare":
+        case "prepareMain":
+          if (effect === "prepareMain") notifyRunningChange();
+          await this.waitForExtensionsBound();
+          continue;
+        case "syncPlan":
+          this.syncPlanModeFromSession();
+          if (images?.length && companyModeOn()) facts = Fact.Images;
+          continue;
+        case "images":
+          if (!images) throw new Error("Missing input images");
+          images = await prepareCompanyImages(images);
+          continue;
+        case "steer":
+          recordSteeringReceived(this.sessionId, "steer", message);
+          await this.inner.steer(message, images?.length ? images : undefined);
+          return null;
+        case "follow_up":
+          await this.inner.followUp(message, images?.length ? images : undefined);
+          return null;
+        case "startPrompt": this.goalMode.onUserPrompt(); continue;
+        case "hook": {
+          const applied = await this.emitGenuineUserInput(message, images);
+          if (!applied || (!applied.text && !applied.images?.length)) facts = Fact.Consumed;
+          else {
+            ({ text: message, images } = applied);
+            if (message.startsWith(SUPER_MODE_MARKER)) facts = Fact.Super;
           }
-          notifyRunningChange();
+          continue;
         }
+        case "focus": focusSuperModeRecall(this.inner); continue;
+        case "resolve":
+        case "resolveUser": {
+          skill = resolveRpcSkillInvocation(this.inner, message);
+          if (skill) facts = Fact.Skill;
+          else if (effect === "resolveUser" && this.inner.model?.provider === "openai-codex" && this.inner.model.id === "gpt-6.3-astra") {
+            const original = requestsCodexPersistent(command.message as string);
+            const applied = command.message === message ? original : requestsCodexPersistent(message);
+            facts = Fact.Astra | (original ? Fact.OriginalRequest : 0) | (applied ? Fact.AppliedRequest : 0);
+          }
+          continue;
+        }
+        case "end": return null;
       }
+      break;
     }
-    notifyRunningChange();
-    const finish = () => {
-      if (main) this.promptRunning = false;
-      this.resetIdleTimer();
-    };
-    promptRun.then(() => {
-      finish();
-      if (main) this.emit({ type: "prompt_done" });
-      notifyRunningChange();
-    }, (error) => {
-      finish();
-      invalidateSessionListCache();
-      this.emit({
-        type: "prompt_error",
-        errorMessage: error instanceof Error ? error.message : String(error),
-        runContinues: !main && this.isRunning(),
+    let pending: Promise<unknown>;
+    if (effect === "prompt" || effect === "persistent") {
+      pending = this.inner.prompt(message, {
+        ...(images?.length ? { images } : {}),
+        ...(streamingBehavior ? { streamingBehavior } : {}),
+        ...(effect === "persistent" ? { codexPersistent: true } : {}),
+        userInitiated: true,
       });
-      if (main) this.emit({ type: "prompt_done" });
-      notifyRunningChange();
-    });
+    } else {
+      if (!skill) throw new Error(`Unexpected prompt effect: ${effect}`);
+      const build = this.inner.buildUserSkillPrompt(skill.skill, skill);
+      const submit = (built: Awaited<typeof build>) => {
+        if (step() !== "custom") throw new Error("Unexpected skill effect");
+        return this.inner.promptCustomMessage({
+          customType: SKILL_PROMPT_MESSAGE_TYPE,
+          content: images?.length ? [{ type: "text" as const, text: built.message }, ...images] : built.message,
+          display: true,
+          details: built.details,
+          attribution: "user",
+        }, { ...(streamingBehavior ? { streamingBehavior } : {}), queueChipText: message });
+      };
+      // The HTTP request waits for a main skill's preparation, not its turn.
+      // Queued skills report preparation failure through prompt_error instead.
+      if (effect === "buildQueued") {
+        accepted(build.then(built => {
+          const run = submit(built);
+          step();
+          return run;
+        }));
+        return null;
+      }
+      pending = submit(await build);
+    }
+    const outcome = step();
+    if (outcome !== "acceptMain" && outcome !== "acceptQueued") throw new Error(`Unexpected acceptance: ${outcome}`);
+    accepted(pending);
     return null;
   }
 
-  private async dispatchCommand(command: Record<string, unknown>, internalPrompt: boolean): Promise<unknown> {
-    this.resetIdleTimer();
-    const type = command.type as string;
-    if (type === "prompt" || type === "steer" || type === "follow_up") {
-      return this.dispatchInput(type, command, internalPrompt);
+  private async dispatchCommand(key: number, type: string, command: Record<string, unknown>): Promise<unknown> {
+    let detached = false;
+    let failed = false;
+    const step = (extra = 0) => {
+      const facts = extra |
+        (this.stopResumeToolReplay?.reapplyAfterStartup ? Fact.Replay : 0) |
+        (this.restrictTools ? Fact.Restricted : 0) |
+        (this.restrictTools?.includes("bash") ? Fact.HasBash : 0) |
+        (this.inner.isBashRunning ? Fact.Bash : 0) |
+        (this.inner.isStreaming ? Fact.Streaming : 0) |
+        (this.inner.isCompacting ? Fact.Compacting : 0) |
+        (type === "abort" && this.sdkBusy() ? Fact.Running : 0);
+      let effect = this.runtime.step(key, type, facts);
+      if (effect === "fence") {
+        assertUpdateTurnAdmission(this.sessionId);
+        effect = this.runtime.step(key, type, facts);
+      }
+      return effect;
+    };
+    try {
+      let effect = step();
+      if (effect === "wait") {
+        await this.waitForExtensionsBound();
+        effect = step();
+      }
+      if (effect === "validate") {
+        return await this.dispatchInput(command, step, run => {
+          detached = true;
+          notifyRunningChange();
+          void run.then(() => this.finishCommand(key, false), error => this.finishCommand(key, true, error));
+        });
+      }
+      return await this.applySdkEffect(effect, command, step);
+    } catch (error) {
+      failed = true;
+      throw error;
+    } finally {
+      if (!detached) this.finishCommand(key, failed);
     }
-    if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
-    this.assertCommandAvailable(type);
-    if (this.restrictTools !== undefined &&
-      (type === "execute_slash_command" || (type === "bash" && !this.restrictTools.includes("bash")))) {
-      throw new Error("Command is unavailable in this restricted session");
-    }
-    // 프리셋 transaction은 모델·계정·thinking을 한 동작으로 바꾼다. 그 사이(또는 그 앞)에
-    // 다른 model/thinking 변경이 끼어들면 복원이 그 성공을 덮을 수 있으므로, 프리셋이 낀
-    // 겹침만 이 세션 안에서 거절한다. 평범한 모델 변경끼리는 기존처럼 겹쳐도 된다.
-    const presetRequest = type === "set_model"
-      && (command.thinkingLevel !== undefined || command.oauthPosition !== undefined);
-    if (MODEL_MUTATION_COMMAND_TYPES[type] === true && (this.presetMutation || (presetRequest && this.modelMutations > 0))) {
-      throw new Error("Cannot change the model while another model change is in progress");
-    }
-    if (type === "bash" || type === "compact" || type === "handoff" || type === "continue_work") this.runEnding = null;
+  }
 
-    switch (type) {
+  private async applySdkEffect(effect: string, command: Record<string, unknown>, step?: (extra?: number) => string): Promise<unknown> {
+    switch (effect) {
       case "abort":
-        this.abortGeneration++;
         this.goalMode.onAbort();
-        if (this.isRunning()) this.runEnding = "stopped";
         // Without this reason the core treats the stop as internal, and a notice or background result
         // that lands while the run stops opens a new turn. They wait for the next prompt instead.
-        await this.withFinalRunningNotification(() => this.inner.abort({ reason: USER_INTERRUPT_LABEL }));
+        await this.inner.abort({ reason: USER_INTERRUPT_LABEL });
         return null;
 
       case "get_state": {
@@ -1102,11 +1025,14 @@ export class AgentSessionWrapper {
           : null;
         if (command.contextOnly === true) return { contextUsage };
         const model = this.inner.model;
+        const system = this.inner.agent.state?.systemPrompt;
+        const queued = this.inner.getQueuedMessages();
+        const state = this.runtime.life(Life.Read);
         return {
           sessionId: this.inner.sessionId,
           sessionFile: this.inner.sessionFile ?? "",
           isStreaming: this.inner.isStreaming,
-          isPromptRunning: this.isPromptRunning,
+          isPromptRunning: !!(state & State.Prompt),
           isBashRunning: this.inner.isBashRunning,
           isCompacting: this.inner.isCompacting,
           // The tool calls the SDK is executing now (it adds them at tool_execution_start and drops them at the
@@ -1117,18 +1043,18 @@ export class AgentSessionWrapper {
           compaction: this.inner.isCompacting && this.compactionStarted
             ? { elapsedMs: Math.max(0, Date.now() - this.compactionStarted.at), reason: this.compactionStarted.reason }
             : null,
-          isHandoffRunning: this.handoffRunning,
+          isHandoffRunning: !!(state & State.Handoff),
           autoCompactionEnabled: this.inner.autoCompactionEnabled,
           autoRetryEnabled: this.inner.autoRetryEnabled,
           model: model ? { id: model.id, provider: model.provider } : undefined,
           messageCount: 0,
           pendingMessageCount: this.inner.queuedMessageCount,
           queuedMessages: {
-            steering: [...this.inner.getQueuedMessages().steering],
-            followUp: [...this.inner.getQueuedMessages().followUp],
+            steering: [...queued.steering],
+            followUp: [...queued.followUp],
           },
           contextUsage,
-          systemPrompt: [this.inner.agent.state?.systemPrompt ?? ""].flat().join("\n"),
+          systemPrompt: Array.isArray(system) ? system.join("\n") : system ?? "",
           thinkingLevel: this.inner.agent.state?.thinkingLevel ?? "off",
           configuredThinkingLevel: this.inner.configuredThinkingLevel() ?? "off",
           thinkingCeiling: this.inner.thinkingLevelCeiling ?? null,
@@ -1163,6 +1089,7 @@ export class AgentSessionWrapper {
 
 
       case "set_model": {
+        if (!step) throw new Error("Missing model transaction");
         const { provider, modelId, role, oauthPosition, thinkingLevel } = command as {
           provider: string;
           modelId: string;
@@ -1170,129 +1097,78 @@ export class AgentSessionWrapper {
           oauthPosition?: number;
           thinkingLevel?: string;
         };
-        // 프리셋 transaction은 모델·계정·thinking을 한 동작으로 바꾸므로, 이 동안 다른
-        // model/thinking/prompt mutation은 send()에서 거부된다. 실패 복원이 다른 명령의
-        // 성공을 덮지 않게 하는 세션 안 보호다.
-        const presetTransaction = thinkingLevel !== undefined || oauthPosition !== undefined;
-        this.modelMutations += 1;
-        if (presetTransaction) this.presetMutation = true;
-        try {
-          // 접은 공급자(B.AI, TypeSafe)나 다른 공급자가 파는 Jev로는 새로 전환하지 않는다. 이미 그 모델로 열린 세션의 기록은 그대로다.
-          if (isRetiredModel(provider, modelId)) throw new Error(`${provider}/${modelId} is no longer offered`);
-          // modelRegistry.find() takes (provider, modelId) as two arguments — passing a
-          // pre-joined "provider/modelId" selector leaves modelId undefined and throws
-          // inside the SDK before we ever get a chance to report "model not found".
-          // A direct model change is an explicit user request, so it may bypass
-          // the background spacing window. Provider-scoped in-flight discovery
-          // remains shared, preventing concurrent clicks from multiplying fetches.
-          const lookup = await findModelWithRecovery(this.inner.modelRegistry, provider, modelId, {
-            forceDiscovery: true,
-          });
-          if (lookup.miss) throw new Error(describeMissingModel(lookup.miss));
-          const model = lookup.model;
-          // 호출자가 쓴 철자가 아니라 레지스트리가 돌려준 모델로도 한 번 더 막는다.
-          if (isRetiredModel(model.provider, model.id)) throw new Error(`${model.provider}/${model.id} is no longer offered`);
-          // 되돌릴 상태는 **변경 전에** 잡는다: 전환 전 모델과 그 role 기록, 설정된 thinking,
-          // 그리고 바꿀 provider의 기존 선호 계정. 모델 변경·계정 설정·thinking 적용은 이
-          // 명령 하나의 동작이므로, 어느 단계든 실패하면 이 스냅샷으로 복원한 뒤 오류로 끝난다.
-          const previousModel = this.inner.model;
-          // 되돌릴 수 있는 단계가 하나라도 있을 때만 스냅샷을 읽는다 — 평범한 모델 변경에
-          // thinking·branch 조회를 얹지 않는다.
-          const mayRollback = oauthPosition !== undefined || thinkingLevel !== undefined;
-          const previousRole = mayRollback ? lastModelChangeRole(this.inner) : undefined;
-          const previousThinking = thinkingLevel !== undefined ? this.inner.configuredThinkingLevel() : undefined;
-          // 계정을 되돌릴 수 있어야 계정을 바꾼다 — 스냅샷을 못 읽으면 아무것도 바꾸지 않고
-          // 실패한다(변경 뒤에 되돌릴 근거가 없는 상태를 만들지 않는다).
-          let accountSnapshot: ProviderAccountSnapshot | undefined;
-          if (oauthPosition !== undefined) {
-            const snapshot = await snapshotProviderAccount(this.inner, model.provider);
-            if (!snapshot.ok) throw new Error(`${snapshot.reason} 계정 변경을 시작하지 않았습니다.`);
-            accountSnapshot = snapshot.snapshot;
-          }
-          // omp records the role a model change came from, so the transcript and
-          // the `/model` carousel agree on which role is currently driving.
-          await this.inner.setModel(model, role);
-          // 계정 지정은 모델 변경과 한 동작이다. 자리가 없거나 설정되지 않으면 방금 바꾼 모델을
-          // 되돌려 기존 모델·선호를 유지하고 오류로 끝낸다 — 다른 계정으로 대체하지 않는다.
-          if (oauthPosition !== undefined) {
-            const pinned = await pinProviderAccount(this.inner, model.provider, oauthPosition);
-            if (!pinned.ok) {
-              // pin이 이미 선호를 바꿨을 수 있으므로 모델만이 아니라 계정도 함께 되돌린다.
-              const restored = await rollbackModelTransaction(this.inner, {
-                previousModel, previousRole, previousThinking, account: accountSnapshot,
-              });
-              throw new Error(`${pinned.reason} ${describeRollback(restored)}`);
+        if (isRetiredModel(provider, modelId)) throw new Error(`${provider}/${modelId} is no longer offered`);
+        const lookup = await findModelWithRecovery(this.inner.modelRegistry, provider, modelId, { forceDiscovery: true });
+        if (lookup.miss) throw new Error(describeMissingModel(lookup.miss));
+        const model = lookup.model;
+        if (isRetiredModel(model.provider, model.id)) throw new Error(`${model.provider}/${model.id} is no longer offered`);
+        const options = (oauthPosition !== undefined ? Fact.Account : 0) | (thinkingLevel !== undefined ? Fact.Thinking : 0);
+        const previousModel = this.inner.model;
+        const previousRole = options ? lastModelChangeRole(this.inner) : undefined;
+        const previousThinking = thinkingLevel !== undefined ? this.inner.configuredThinkingLevel() : undefined;
+        let account: ProviderAccountSnapshot | undefined;
+        let rejection: string | undefined;
+        for (;;) {
+          const action = step(options | (rejection === undefined ? 0 : Fact.Rejected));
+          switch (action) {
+            case "snapshot": {
+              const snapshot = await snapshotProviderAccount(this.inner, model.provider);
+              if (!snapshot.ok) throw new Error(`${snapshot.reason} 계정 변경을 시작하지 않았습니다.`);
+              account = snapshot.snapshot;
+              break;
             }
-          }
-          // thinking auto도 같은 동작의 한 단계다. 적용이 실패하면 모델·계정·강도를 모두
-          // 스냅샷으로 되돌린다 — 실패를 삼키고 성공으로 보고하지 않는다.
-          if (thinkingLevel !== undefined) {
-            try {
-              this.inner.setThinkingLevel(thinkingLevel);
-            } catch (error) {
-              const reason = `thinking level ${thinkingLevel} 적용에 실패했습니다: ${error instanceof Error ? error.message : String(error)}`;
-              const restored = await rollbackModelTransaction(this.inner, {
-                previousModel, previousRole, previousThinking, account: accountSnapshot,
-              });
-              throw new Error(`${reason} ${describeRollback(restored)}`);
+            case "applyModel":
+              await this.inner.setModel(model, role);
+              break;
+            case "pin": {
+              if (oauthPosition === undefined) throw new Error("Missing account position");
+              const pinned = await pinProviderAccount(this.inner, model.provider, oauthPosition);
+              if (!pinned.ok) rejection = pinned.reason;
+              break;
             }
+            case "think":
+              if (thinkingLevel === undefined) throw new Error("Missing thinking level");
+              try { this.inner.setThinkingLevel(thinkingLevel); }
+              catch (error) {
+                rejection = `thinking level ${thinkingLevel} 적용에 실패했습니다: ${error instanceof Error ? error.message : String(error)}`;
+              }
+              break;
+            case "rollback": {
+              const restored = await rollbackModelTransaction(this.inner, { previousModel, previousRole, previousThinking, account });
+              throw new Error(`${rejection} ${describeRollback(restored)}`);
+            }
+            case "end": return { id: model.id, provider: model.provider, ...(role ? { role } : {}) };
+            default: throw new Error(`Unexpected model effect: ${action}`);
           }
-          invalidateModelsCache();
-          invalidateSessionListCache();
-          return { id: model.id, provider: model.provider, ...(role ? { role } : {}) };
-        } finally {
-          if (presetTransaction) this.presetMutation = false;
-          this.modelMutations -= 1;
         }
       }
 
       case "set_role_model": {
         const role = command.role as string;
-        this.modelMutations += 1;
-        try {
-          // The role's model is resolved against the shared registry, so a model that
-          // is missing from this process's catalog must be repaired before the lookup
-          // fails: child spawns resolve their model the same way.
-          await recoverMissingModelRefs(this.inner.modelRegistry, readConfiguredModelRoleRefs(this.inner.settings));
-          const model = this.inner.resolveRoleModel(role);
-          if (!model) throw new Error(`No model configured for role "${role}"`);
-          // 역할 고정은 그대로 두고, 접은 모델로 세션이 넘어가는 것만 막는다.
-          if (isRetiredModel(model.provider, model.id)) throw new Error(`${model.provider}/${model.id} is no longer offered`);
-          await this.inner.setModel(model, role);
-          invalidateModelsCache();
-          invalidateSessionListCache();
-          return { id: model.id, provider: model.provider, role };
-        } finally {
-          this.modelMutations -= 1;
-        }
+        await recoverMissingModelRefs(this.inner.modelRegistry, readConfiguredModelRoleRefs(this.inner.settings));
+        const model = this.inner.resolveRoleModel(role);
+        if (!model) throw new Error(`No model configured for role "${role}"`);
+        if (isRetiredModel(model.provider, model.id)) throw new Error(`${model.provider}/${model.id} is no longer offered`);
+        await this.inner.setModel(model, role);
+        return { id: model.id, provider: model.provider, role };
       }
 
-      case "get_work_card":
-      case "continue_work": {
-        if (this.restrictTools !== undefined || this.forceEmptySystemPrompt || !this.isSafelyIdle()) throw new Error("Work handoff unavailable");
+      case "cardGuard": {
+        if (!step || step(this.isSafelyIdle() ? Fact.Idle : 0) !== "readCard") throw new Error("Unexpected work card effect");
         const manager = this.inner.sessionManager;
         const leaf = manager.getLeafId();
         const card = await workCard(manager);
-        if (!this.isSafelyIdle() || manager.getLeafId() !== leaf) throw new Error("Session changed during handoff");
-        if (type === "get_work_card") return { card, leaf };
-        if (!card || !leaf || command.leaf !== leaf) throw new Error("Refresh the work card before continuing");
-        assertUpdateTurnAdmission(this.sessionId);
-        this.handoffRunning = true;
+        const idle = this.isSafelyIdle();
+        const next = step((idle ? Fact.Idle : 0) | (idle && manager.getLeafId() === leaf ? Fact.SameLeaf : 0)
+          | (card && leaf && command.leaf === leaf ? Fact.CurrentCard : 0));
+        if (next === "end") return { card, leaf };
+        if (next !== "continue_work" || !card) throw new Error("Unexpected work handoff effect");
         notifyRunningChange();
-        try {
-          const { target, file } = await continueWork(manager, card);
-          cacheSessionPath(target, file);
-          invalidateSessionListCache();
-          return { newSessionId: target };
-        } finally {
-          this.handoffRunning = false;
-          notifyRunningChange();
-        }
+        const { target, file } = await continueWork(manager, card);
+        cacheSessionPath(target, file);
+        return { newSessionId: target };
       }
       case "fork": {
-        if (this.inner.isBashRunning) {
-          throw new Error("Cannot fork while a shell command is running");
-        }
         const sessionManager = this.inner.sessionManager;
         const entryId = resolveForkEntryId(
           sessionManager.getBranch() as ForkBranchEntry[],
@@ -1345,52 +1221,30 @@ export class AgentSessionWrapper {
       }
 
       case "handoff": {
-        // Keep the web RPC exclusive while the SDK commits its in-place handoff.
-        if (this.handoffRunning || this.isPromptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
-          throw new Error("Cannot hand off while the session is busy");
-        }
         const customInstructions = command.customInstructions as string | undefined;
-        this.handoffRunning = true;
         notifyRunningChange();
         try {
           await this.inner.compact(customInstructions, { mode: "handoff" });
-          // The session id and file are unchanged, so only the cached listing
-          // (modified time, token counts) has gone stale.
-          invalidateSessionListCache();
           return { cancelled: false };
         } catch (error) {
           if (error instanceof CompactionCancelledError) return { cancelled: true };
           throw error;
-        } finally {
-          this.handoffRunning = false;
-          notifyRunningChange();
         }
       }
 
       case "navigate_tree": {
-        if (this.inner.isBashRunning) {
-          throw new Error("Cannot navigate while a shell command is running");
-        }
         const result = await this.inner.navigateTree(command.targetId as string, {});
         return { cancelled: result.cancelled };
       }
 
       case "set_thinking_level": {
         const level = command.level as string;
-        this.modelMutations += 1;
-        try {
-          this.inner.setThinkingLevel(level);
-          // setThinkingLevel clamps xhigh→high for models where supportsXhigh()===false.
-          // If the model has DeepSeek thinking compat (reasoningEffortMap maps xhigh→max),
-          // force the state back so the compat layer can use it correctly.
-          if (level === "xhigh" && (this.inner.model as { compat?: { thinkingFormat?: string } } | null)?.compat?.thinkingFormat === "deepseek" && this.inner.agent?.state) {
-            this.inner.agent.state.thinkingLevel = "xhigh";
-          }
-          invalidateSessionListCache();
-          return null;
-        } finally {
-          this.modelMutations -= 1;
+        this.inner.setThinkingLevel(level);
+        // The SDK clamps xhigh to high, but DeepSeek's compatibility layer maps xhigh to max.
+        if (level === "xhigh" && (this.inner.model as { compat?: { thinkingFormat?: string } } | null)?.compat?.thinkingFormat === "deepseek" && this.inner.agent?.state) {
+          this.inner.agent.state.thinkingLevel = "xhigh";
         }
+        return null;
       }
 
       case "set_thinking_ceiling": {
@@ -1400,50 +1254,31 @@ export class AgentSessionWrapper {
         if (ceiling !== null && !isThinkingCeiling(ceiling)) {
           throw new Error(`Invalid thinking ceiling: ${String(ceiling)}`);
         }
-        this.modelMutations += 1;
-        try {
-          this.inner.setThinkingLevelCeiling(ceiling ?? undefined);
-          const sessionManager = this.inner.sessionManager;
-          if (latestThinkingCeiling(sessionManager.getBranch()) !== ceiling) {
-            sessionManager.appendCustomEntry(THINKING_CEILING_ENTRY_TYPE, { ceiling });
-          }
-          invalidateSessionListCache();
-          return null;
-        } finally {
-          this.modelMutations -= 1;
+        this.inner.setThinkingLevelCeiling(ceiling ?? undefined);
+        const sessionManager = this.inner.sessionManager;
+        if (latestThinkingCeiling(sessionManager.getBranch()) !== ceiling) {
+          sessionManager.appendCustomEntry(THINKING_CEILING_ENTRY_TYPE, { ceiling });
         }
+        return null;
       }
 
       case "set_fast_mode": {
         // SDK rpc-mode의 `set_fast_mode`와 같은 의미. 켜기가 거절되면 이 모델에 Fast가 없다는 뜻이고,
         // 끄기는 실패로 보지 않는다. 응답은 언제나 세션이 실제로 가진 상태다.
         if (typeof command.enabled !== "boolean") throw new Error("set_fast_mode requires a boolean enabled");
-        this.modelMutations += 1;
-        try {
-          const supported = this.inner.setFastMode(command.enabled);
-          if (command.enabled && !supported) throw new Error("Fast mode is unavailable for the current model.");
-          invalidateSessionListCache();
-          return { enabled: this.inner.isFastModeEnabled(), active: this.inner.isFastModeActive() };
-        } finally {
-          this.modelMutations -= 1;
-        }
+        const supported = this.inner.setFastMode(command.enabled);
+        if (command.enabled && !supported) throw new Error("Fast mode is unavailable for the current model.");
+        return { enabled: this.inner.isFastModeEnabled(), active: this.inner.isFastModeActive() };
       }
 
       case "compact": {
-        try {
-          return await this.withFinalRunningNotification(() =>
-            this.inner.compact(command.customInstructions as string | undefined)
-          );
-        } finally {
-          invalidateSessionListCache();
-        }
+        return this.inner.compact(command.customInstructions as string | undefined);
       }
 
       case "set_session_name": {
         const name = (command.name as string | undefined)?.trim();
         if (!name) throw new Error("Session name cannot be empty");
         await this.inner.sessionManager.setSessionName(name, "user");
-        invalidateSessionListCache();
         return null;
       }
 
@@ -1515,15 +1350,7 @@ export class AgentSessionWrapper {
             output.push(text);
           },
           refreshCommands: () => {},
-          reloadPlugins: async () => {
-            await this.waitForExtensionsBound();
-            this.extensionStatuses.clear();
-            this.extensionWidgets.clear();
-            await this.inner.reload();
-            await this.inner.refreshSkills?.();
-            this.applyForcedEmptySystemPrompt();
-            invalidateModelsCache();
-          },
+          reloadPlugins: async () => { await this.reloadPlugins(false); },
         });
         if (result === false) return { handled: false, output };
         return {
@@ -1571,17 +1398,8 @@ export class AgentSessionWrapper {
         return null;
       }
 
-      case "reload": {
-        await this.waitForExtensionsBound();
-        if (await this.restartForLabPlugins()) return { success: true, restarted: true };
-        this.extensionStatuses.clear();
-        this.extensionWidgets.clear();
-        await this.inner.reload();
-        await this.inner.refreshSkills?.();
-        this.applyForcedEmptySystemPrompt();
-        invalidateModelsCache();
-        return { success: true };
-      }
+      case "reload":
+        return await this.reloadPlugins(true) ? { success: true, restarted: true } : { success: true };
 
       case "abort_compaction": {
         this.inner.abortCompaction();
@@ -1590,7 +1408,8 @@ export class AgentSessionWrapper {
 
       case "extension_ui_response": {
         const response = command as ExtensionUiResponse;
-        await this.pendingUiResponses.get(response.id)?.resolve(response);
+        const delivery = this.pendingUiResponses.get(response.id)?.resolve(response);
+        if (delivery) await delivery;
         return null;
       }
 
@@ -1605,24 +1424,15 @@ export class AgentSessionWrapper {
       }
 
       case "bash": {
-        if (this.isPromptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
-          throw new Error("Cannot run a shell command while the session is busy");
-        }
         const execution = this.inner.executeBash(
           command.command as string,
           undefined,
           { excludeFromContext: command.excludeFromContext as boolean | undefined },
         );
         notifyRunningChange();
-        try {
-          const result = await execution;
-          this.persistBashOnlySession();
-          return result;
-        } finally {
-          this.resetIdleTimer();
-          invalidateSessionListCache();
-          notifyRunningChange();
-        }
+        const result = await execution;
+        this.persistBashOnlySession();
+        return result;
       }
 
       case "abort_bash": {
@@ -1631,7 +1441,7 @@ export class AgentSessionWrapper {
       }
 
       default:
-        throw new Error(`Unsupported command: ${type}`);
+        throw new Error(`Unsupported SDK effect: ${effect}`);
     }
   }
 
@@ -1652,45 +1462,63 @@ export class AgentSessionWrapper {
    * by something other than the wrapper; an unnamed caller also logs its stack, taken where it called.
    */
   destroy(reason = "unspecified", caller = reason === "unspecified" ? new Error("close caller").stack : undefined): void {
-    if (!this._alive) return;
-    this._alive = false;
+    if (!this.runtime.life(Life.Destroy)) return;
     console.info(`[cuelo] session closed ${this.sessionId} reason=${reason}`, caller?.split("\n").slice(1, 7).join(" | ") ?? "");
-    // Back to the configured `refuse`; this Settings instance is also what revived children read.
-    revokeComputerTakeover(this.inner.settings);
-    if (this.idleTimer) clearTimeout(this.idleTimer);
-    if (this.inner.isBashRunning) this.inner.abortBash();
-    this.unsubscribe?.();
-    this.goalModeController?.dispose();
-    this.subagents.dispose();
-    this.subagentHistory.clear();
-    this.keepAliveListeners.clear();
-    for (const pending of this.pendingUiResponses.values()) pending.cancel();
-    for (const custom of this.activeCustomUis.values()) custom.close();
-    this.pendingUiResponses.clear();
-    this.pendingUiRequests.clear();
-    try {
-      trackSessionTeardown(this.sessionId, this.inner.sessionManager, this.inner.dispose?.());
-    } finally {
+    // Continue cleanup after a failing host effect (including session disposal),
+    // but propagate the failure rather than reporting a successful shutdown.
+    let failure: { error: unknown } | undefined;
+    let bash = false;
+    for (let effect = this.runtime.release(bash); effect !== Release.Done; effect = this.runtime.release(bash)) {
       try {
-        this.onDestroyCallback?.();
-      } finally {
-        notifyRunningChange();
-        // Best-effort worktree sweep; reading cwd must not break teardown.
-        let closedCwd: string | undefined;
-        try {
-          closedCwd = this.cwd;
-        } catch {
-          closedCwd = undefined;
+        switch (effect) {
+          case Release.Revoke: revokeComputerTakeover(this.inner.settings); break;
+          case Release.Timer:
+            if (this.idleTimer) clearTimeout(this.idleTimer);
+            this.idleTimer = null;
+            // Read the live SDK flag only after revoking takeover and the timer.
+            bash = !!this.inner.isBashRunning;
+            break;
+          case Release.Bash: this.inner.abortBash(); break;
+          case Release.Unsubscribe: this.unsubscribe?.(); break;
+          case Release.Goal: this.goalModeController?.dispose(); break;
+          case Release.Children:
+            this.subagentHistory = undefined;
+            this.keepAliveListeners.clear();
+            this.subagents.dispose();
+            break;
+          case Release.Questions:
+            for (const pending of this.pendingUiResponses.values()) {
+              try { pending.cancel(); } catch (error) { failure ??= { error }; }
+            }
+            for (const custom of this.activeCustomUis.values()) {
+              try { custom.close(); } catch (error) { failure ??= { error }; }
+            }
+            this.pendingUiResponses.clear();
+            this.pendingUiRequests.clear();
+            break;
+          case Release.Dispose: trackSessionTeardown(this.sessionId, this.inner.sessionManager, this.inner.dispose?.()); break;
+          case Release.Unregister: this.onDestroyCallback?.(); break;
+          case Release.Notify: notifyRunningChange(); break;
+          case Release.Worktree: {
+            let cwd: string;
+            try { cwd = this.cwd; } catch { break; }
+            if (cwd) void notifySessionWorktreeClosed(cwd);
+            break;
+          }
         }
-        if (closedCwd) void notifySessionWorktreeClosed(closedCwd);
-      }
+      } catch (error) { failure ??= { error }; }
     }
+    if (failure) throw failure.error;
   }
 
   async shutdown(reason = "unspecified"): Promise<void> {
     const caller = reason === "unspecified" ? new Error("close caller").stack : undefined;
-    if (this.shutdownPromise) return this.shutdownPromise;
-    if (!this._alive) return;
+    const action = this.runtime.life(Life.Shutdown);
+    if (action === 2) {
+      if (!this.shutdownPromise) throw new Error("Missing shutdown operation");
+      return this.shutdownPromise;
+    }
+    if (!action) return;
 
     this.shutdownPromise = (async () => {
       try {
@@ -1717,7 +1545,7 @@ export class AgentSessionWrapper {
 
   /** 업데이트가 막은 턴이 남아 멈춰 있다. 그 업데이트가 교체 없이 끝났으면 다시 깨워야 이어진다. */
   get awaitsRefusedTurn(): boolean {
-    return this._alive && this.refusedTurn && !this.isRunning();
+    return this._alive && this.runtime.has(State.Refused) && !this.isRunning();
   }
 
   /**
@@ -1725,12 +1553,12 @@ export class AgentSessionWrapper {
    * 업데이트가 막은 턴도 센다. 세지 않으면 그 세션은 새 서버에서 이어지지 않는다.
    */
   willContinue(): boolean {
-    return this._alive && (this.pendingSdkSubmissions > 0 || this.goalModeController?.continuationScheduled === true || this.refusedTurn);
+    return !!this.runtime.life(Life.Continue, +(this.goalModeController?.continuationScheduled === true));
   }
 
   /** 답을 기다리는 대화상자나 확장 화면이 떠 있다. 보관함에 남는 질문은 세지 않는다. */
   hasOpenDialog(): boolean {
-    return this._alive && (this.isWaitingForUser() || this.activeCustomUis.size > 0);
+    return !!this.runtime.life(Life.OpenDialog);
   }
 
   /** drain이 새 서버로 넘길 대기열과 목표. */
@@ -1745,9 +1573,7 @@ export class AgentSessionWrapper {
 
   /** drain이 적어 둔 대기열을 되돌린다. 먼저 받은 메시지이므로 그 사이 쌓인 메시지 앞에 둔다. 넣기만 하고 턴은 열지 않는다. */
   restoreDrainQueue(state: DrainState): void {
-    const agent = this.inner.agent as unknown as DrainQueueAgent;
-    if (state.steering) agent.replaceQueue("steering", [...state.steering, ...agent.peekSteeringQueue()]);
-    if (state.followUp) agent.replaceQueue("followUp", [...state.followUp, ...agent.peekFollowUpQueue()]);
+    restoreQueue(this.inner.agent as unknown as DrainQueueAgent, state);
   }
 
   /** drain이 멈춘 목표를 다시 켠다. 그 사이 끝났거나 지운 목표면 아무 일도 없다. */
@@ -1755,22 +1581,17 @@ export class AgentSessionWrapper {
     await this.goalMode.handleCommand("resume");
   }
 
-  /** 아직 서버를 붙잡고 있는 실행. 대기열·목표·보관된 질문·named service는 실행이 아니므로 세지 않는다. */
-  private drainHolds(): string[] {
-    if (!this._alive) return [];
-    return [
-      ...(this.drainAbort ? ["abort"] : []),
-      ...(this.turnActive ? ["turn"] : []),
-      ...(this.inner.isBashRunning ? ["bash"] : []),
-      ...(this.subagents.getSubagents().length > 0 ? ["children"] : []),
-      ...((backgroundJobManagerOf(this.inner)?.getRunningJobs().length ?? 0) > 0 ? ["jobs"] : []),
-      ...(this.hasOpenDialog() ? ["dialog"] : []),
-    ];
-  }
-
-  private get turnActive(): boolean {
-    return this.isPromptRunning || this.handoffRunning
-      || this.inner.isStreaming || this.inner.isRunActive || this.inner.isCompacting;
+  private drainFacts(): number {
+    if (!this._alive) return 0;
+    const manager = backgroundJobManagerOf(this.inner);
+    return (this.drainAbort ? Drain.Abort : 0) |
+      (this.inner.isStreaming || this.inner.isRunActive || this.inner.isCompacting ? Drain.Turn : 0) |
+      (this.inner.isBashRunning ? Drain.Bash : 0) |
+      (this.subagents.getSubagents().length ? Drain.Children : 0) |
+      (manager?.getRunningJobs().length ? Drain.Jobs : 0) |
+      (this.hasOpenDialog() ? Drain.Dialog : 0) |
+      (("hasAdmittedSubmission" in this.inner && this.inner.hasAdmittedSubmission === true) ||
+        manager?.hasPendingDeliveries() ? Drain.Delivering : 0);
   }
 
   /**
@@ -1786,54 +1607,48 @@ export class AgentSessionWrapper {
     const manager = drainJobManagerOf(this.inner);
     const abortingChildren = new Set<string>();
     let error: string | undefined;
-    let jobsSettled = manager === undefined;
+    const vm = agent();
+    const key = vm.drain_open(deadline);
     let settling: Promise<void> | null = null;
-    let quietSince = 0;
-    for (let round = 0; this._alive && !isClosed(); round += 1) {
-      if (!this.drainAbort && (this.turnActive || this.inner.isBashRunning)) {
-        this.drainAbort = this.send({ type: "abort" }).then(
-          () => undefined,
-          (reason: unknown) => { error = reason instanceof Error ? reason.message : String(reason); },
-        ).finally(() => { this.drainAbort = null; });
-      }
-      // abort 신호를 받는 대화상자는 스스로 닫힌다. 그다음에도 남아 턴을 붙잡는 것만 닫는다. 보관함 질문은 새 서버에 남으므로 둔다.
-      if (round > 0) this.closeBlockingUi();
-      if (manager) {
-        manager.cancelAll(undefined, ASYNC_JOB_MANAGER_SHUTDOWN_REASON);
-        if (!settling) {
-          jobsSettled = false;
-          settling = manager.waitForAll().catch(() => {}).then(() => { jobsSettled = true; settling = null; });
+    const facts = () => this.drainFacts() | (manager ? Drain.Manager : 0) | (settling ? Drain.Settling : 0);
+    try {
+      while (!isClosed()) {
+        const actions = this.runtime.drain(key, 0, facts());
+        if (!actions) break;
+        if (actions & Stop.Abort) {
+          this.drainAbort = this.send({ type: "abort" }).then(
+            () => undefined,
+            (reason: unknown) => { error = reason instanceof Error ? reason.message : String(reason); },
+          ).finally(() => { this.drainAbort = null; });
         }
+        if (actions & Stop.Dialog) this.closeBlockingUi();
+        if (actions & Stop.Jobs) manager?.cancelAll(undefined, ASYNC_JOB_MANAGER_SHUTDOWN_REASON);
+        if (manager && actions & Stop.Wait) {
+          settling = manager.waitForAll().catch(() => {}).then(() => { settling = null; });
+        }
+        if (actions & Stop.Children) for (const { id } of this.subagents.getSubagents()) {
+          const child = AgentRegistry.global().get(id)?.session;
+          if (!child || abortingChildren.has(id)) continue;
+          this.fenceChildTurns(child);
+          abortingChildren.add(id);
+          void child.abort().catch(() => {}).finally(() => abortingChildren.delete(id));
+        }
+        await delay(0);
+        const wait = this.runtime.drain(key, 1, facts(), Date.now());
+        if (!wait) break;
+        await delay(wait);
       }
-      for (const { id } of this.subagents.getSubagents()) {
-        const child = AgentRegistry.global().get(id)?.session;
-        if (!child || abortingChildren.has(id)) continue;
-        this.fenceChildTurns(child);
-        abortingChildren.add(id);
-        void child.abort().catch(() => {}).finally(() => abortingChildren.delete(id));
-      }
-      // 취소가 바로 끝난 job을 한 간격 더 기다리지 않게 먼저 양보한다.
-      await delay(0);
-      const now = Date.now();
-      if (this.drainHolds().length === 0 && jobsSettled) {
-        // 배달·기록 중인 결과는 잠깐만 기다린다. 새 턴은 열리지 않으므로 이것 때문에 정지를 미루지는 않는다.
-        quietSince ||= now;
-        const delivering = this.pendingSdkSubmissions > 0
-          || ("hasAdmittedSubmission" in this.inner && this.inner.hasAdmittedSubmission === true)
-          || backgroundJobManagerOf(this.inner)?.hasPendingDeliveries() === true;
-        if (!delivering || now - quietSince >= DRAIN_DELIVERY_GRACE_MS) break;
-      } else quietSince = 0;
-      if (now >= deadline) break;
-      await delay(Math.min(DRAIN_SETTLE_POLL_MS, deadline - now));
+      const mask = this.runtime.drain(key, 2, facts());
+      const held = ["abort", "turn", "bash", "children", "jobs", "dialog"].filter((_, i) => mask & (1 << i));
+      return { held, ...(error ? { error } : {}) };
+    } finally {
+      vm.drain_free(key);
     }
-    const held = this.drainHolds();
-    if (this._alive && !jobsSettled && !held.includes("jobs")) held.push("jobs");
-    return { held, ...(error ? { error } : {}) };
   }
 
   private closeBlockingUi(): void {
-    for (const [id, pending] of this.pendingUiResponses) {
-      if (this.pendingUiRequests.get(id)?.background !== true) pending.cancel();
+    for (const pending of this.pendingUiResponses.values()) {
+      if (this.runtime.respond(pending.ticket, Dialog.Blocking)) pending.cancel();
     }
     for (const custom of this.activeCustomUis.values()) custom.close();
   }
@@ -1855,14 +1670,13 @@ export class AgentSessionWrapper {
     return Array.from(this.extensionWidgets.values());
   }
 
-  private emitCustomUiRender(id: string, lines: string[]): void {
+  private emitCustomUiRender(id: string, lines: string[], opened: boolean): void {
     const event = {
       type: "extension_ui_request",
       id,
       method: "custom",
       lines,
     } as ExtensionUiRequest as AgentEvent;
-    const opened = !this.pendingUiRequests.has(id);
     this.pendingUiRequests.set(id, event);
     this.emit(event);
     if (opened) notifyRunningChange();
@@ -1914,12 +1728,11 @@ export class AgentSessionWrapper {
 
     const id = randomUUID();
     const { promise, resolve, reject } = Promise.withResolvers<T>();
-    let hidden = false;
-    let presented = false;
+    const ticket = this.runtime.overlay(0, Overlay.Open);
+    const visible = () => !!this.runtime.overlay(ticket, Overlay.Visible);
     const onError = (error: unknown) => {
       // Hiding an overlay must not settle the request, even if view cleanup fails.
-      if (hidden || !this.activeCustomUis.has(id)) return;
-      finish(() => resolve(undefined as T));
+      if (!finish(() => resolve(undefined as T), Overlay.Error)) return;
       this.emit({
         type: "extension_error",
         extensionPath: `custom-ui:${id}`,
@@ -1928,14 +1741,14 @@ export class AgentSessionWrapper {
       });
     };
     const view = createHeadlessCustomUi((lines) => {
-      if (hidden) return;
-      this.emitCustomUiRender(id, lines);
-      if (presented || hidden) return;
-      presented = true;
+      const action = this.runtime.overlay(ticket, Overlay.Render);
+      if (!(action & ViewEffect.Render)) return;
+      this.emitCustomUiRender(id, lines, !!(action & ViewEffect.First));
+      if (!(action & ViewEffect.First) || !visible()) return;
       if (options?.overlay && options.onHandle) {
         try {
           // The web modal holds focus for as long as it is shown.
-          options.onHandle({ get closed() { return hidden; }, close: hide, isFocused: () => !hidden });
+          options.onHandle({ get closed() { return !visible(); }, close: hide, isFocused: visible });
         } catch (error) {
           onError(error);
         }
@@ -1943,23 +1756,23 @@ export class AgentSessionWrapper {
     }, onError);
     // The web already presents all custom views in a modal. Like the TUI, the
     // extension's overlay handle may hide the view without settling custom().
-    const hide = () => {
-      if (hidden) return;
-      hidden = true;
-      try {
-        view.dispose();
-      } finally {
-        this.clearCustomUiRender(id);
-      }
+    const dispose = (action: number) => {
+      if (!(action & ViewEffect.Dispose)) return;
+      try { view.dispose(); }
+      finally { if (action & ViewEffect.Clear) this.clearCustomUiRender(id); }
     };
-    const finish = (settle: () => void) => {
-      if (!this.activeCustomUis.delete(id)) return;
+    const hide = () => dispose(this.runtime.overlay(ticket, Overlay.Hide));
+    const finish = (settle: () => void, event = Overlay.Finish) => {
+      const action = this.runtime.overlay(ticket, event);
+      if (!(action & ViewEffect.Settle)) return false;
+      this.activeCustomUis.delete(id);
       signal?.removeEventListener("abort", onAbort);
       try {
-        hide();
+        dispose(action);
       } finally {
         settle();
       }
+      return true;
     };
     const onAbort = () => finish(() => reject(signal?.reason));
     const done = (value: T) => finish(() => resolve(value));
@@ -1988,9 +1801,15 @@ export class AgentSessionWrapper {
   }
 
   async admitQuestionAnswer(text: string, images: OmpImageContent[] = []): Promise<void> {
-    if (!this._alive || this.closing || this.handoffRunning) throw new Error("Session unavailable for a question answer.");
-    assertUpdateTurnAdmission(this.sessionId);
-    if (images.length && companyModeOn()) images = await prepareCompanyImages(images);
+    const check = () => {
+      if (!this.runtime.life(Life.Answer)) throw new Error("Session unavailable for a question answer.");
+      assertUpdateTurnAdmission(this.sessionId);
+    };
+    check();
+    if (images.length && companyModeOn()) {
+      images = await prepareCompanyImages(images);
+      check();
+    }
     const receipt = Promise.withResolvers<void>();
     let admitted = false;
     void this.inner.prompt(text, {
@@ -2012,24 +1831,24 @@ export class AgentSessionWrapper {
     signal?: AbortSignal,
     /** Value to settle with when the timeout fires; also lets user activity restart the timeout. */
     timeoutValue?: () => T,
-    /** Receives what a timed form's browser reports with each activity (its current values); false drops a stale report, which then does not restart the wait. */
-    onActivityPayload?: (payload: string) => boolean,
+    /** The server stores only the most recently accepted form snapshot. */
+    onSnapshot?: (snapshot: unknown) => void,
     archive?: { toolCallId: string; prepared: PreparedAskForm; interrupted?: () => boolean },
   ): Promise<T> {
-    if (signal?.aborted) return Promise.resolve(defaultValue);
+    if (signal?.aborted || !this._alive) return Promise.resolve(defaultValue);
 
     const id = randomUUID();
+    const ticket = this.runtime.question(false, timeout);
     if (archive) this.recordAsk(id, archive.toolCallId, archive.prepared);
     const fullRequest = {
       type: "extension_ui_request",
       id,
       ...request,
-      ...(timeout ? { timeout, expiresAt: Date.now() + timeout } : {}),
+      ...(timeout ? { timeout, expiresAt: this.runtime.deadline(ticket) } : {}),
     };
 
     const { promise, resolve } = Promise.withResolvers<T>();
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
-    let settled = false;
     const cleanup = () => {
       clearTimeout(timeoutId);
       signal?.removeEventListener("abort", onAbort);
@@ -2038,19 +1857,20 @@ export class AgentSessionWrapper {
       notifyRunningChange();
     };
     // Submit, cancel, abort and timeout can race; only the first one settles.
-    const settle = (value: T, reason: UnansweredReason | "answered", notifyClosed = false) => {
-      if (settled) return;
+    const settle = (value: T, reason: UnansweredReason | "answered", event: Dialog) => {
+      const action = this.runtime.respond(ticket, event);
+      if (action === DialogEffect.Ignore) return;
       if (archive && this.questionArchiveDir) finishArchivedQuestion(id, reason, this.questionArchiveDir);
-      settled = true;
       cleanup();
-      if (notifyClosed) this.emit({ ...fullRequest, closed: true } as AgentEvent);
+      if (action === DialogEffect.Terminal) this.emit({ ...fullRequest, closed: true } as AgentEvent);
+      if (action === DialogEffect.Closed) this.emit({ type: "extension_ui_closed", id });
       resolve(value);
     };
-    const onAbort = () => settle(defaultValue, archive?.interrupted?.() ? "interrupted" : "cancelled", true);
+    const onAbort = () => settle(defaultValue, archive?.interrupted?.() ? "interrupted" : "cancelled", Dialog.Interrupt);
     // The server stops waiting at the deadline, so the browser surface is closed with it.
     const armTimeout = () => {
       if (timeoutId) clearTimeout(timeoutId);
-      timeoutId = setTimeout(() => settle(timeoutValue ? timeoutValue() : defaultValue, "timeout", true), timeout);
+      timeoutId = setTimeout(() => settle(timeoutValue ? timeoutValue() : defaultValue, "timeout", Dialog.Interrupt), timeout);
     };
 
     if (timeout) armTimeout();
@@ -2058,20 +1878,24 @@ export class AgentSessionWrapper {
 
     this.pendingUiRequests.set(id, fullRequest as AgentEvent);
     this.pendingUiResponses.set(id, {
+      ticket,
       resolve: (response) => {
-        settle(parseResponse(response), "value" in response ? "answered" : "cancelled");
-        this.emit({ type: "extension_ui_closed", id });
+        settle(parseResponse(response), "value" in response ? "answered" : "cancelled", Dialog.Submit);
       },
-      cancel: () => settle(defaultValue, "session-closed"),
+      cancel: () => settle(defaultValue, "session-closed", Dialog.Close),
       ...(timeout && timeoutValue
         ? {
           activity: (payload) => {
-            if (payload !== undefined && onActivityPayload?.(payload) === false) return;
+            const report = payload !== undefined && onSnapshot ? parseAskFormActivity(payload) : undefined;
+            if (report === null) return;
+            const expiresAt = this.runtime.activity(ticket, report);
+            if (!expiresAt) return;
+            if (report) onSnapshot?.(report.snapshot);
             armTimeout();
             // Replays after a reconnect carry the extended deadline; the live surface is not re-sent,
             // so its in-progress selection and typing stay intact.
             const stored = this.pendingUiRequests.get(id);
-            if (stored) this.pendingUiRequests.set(id, { ...stored, expiresAt: Date.now() + timeout } as AgentEvent);
+            if (stored) this.pendingUiRequests.set(id, { ...stored, expiresAt });
           },
         }
         : {}),
@@ -2104,11 +1928,14 @@ export class AgentSessionWrapper {
         if (requiresBlockingAsk(html)) throw new Error("This decision requires a blocking ask. Omit background and autoSelectRecommended.");
         const prepared = await prepareAskForm(html, { cwd: this.cwd, signal });
         signal?.throwIfAborted();
-        if (!this._alive || this.closing) throw new Error("Session closed before posting the inbox question.");
+        if (!this.runtime.life(Life.Inbox)) throw new Error("Session closed before posting the inbox question.");
         const id = randomUUID();
+        const ticket = this.runtime.question(true);
         this.recordAsk(id, toolCallId, prepared);
         const request: AgentEvent = { type: "extension_ui_request", method: "form", background: true, form: prepared.model, id };
         const close = (reason: UnansweredReason | "answered") => {
+          const event = reason === "session-closed" ? Dialog.Close : Dialog.Submit;
+          if (this.runtime.respond(ticket, event) !== DialogEffect.Closed) return;
           if (this.questionArchiveDir) finishArchivedQuestion(id, reason, this.questionArchiveDir);
           this.pendingUiRequests.delete(id);
           this.pendingUiResponses.delete(id);
@@ -2136,7 +1963,18 @@ export class AgentSessionWrapper {
         };
         this.pendingUiRequests.set(id, request);
         this.pendingUiResponses.set(id, {
-          resolve: response => delivering ??= deliver(response).finally(() => { delivering = undefined; }),
+          ticket,
+          resolve: response => {
+            const action = this.runtime.respond(ticket, Dialog.Deliver);
+            if (action === DialogEffect.Join) return delivering;
+            if (action !== DialogEffect.Start) return;
+            // Publish the Promise before a formatter can reenter with another response.
+            delivering = Promise.resolve().then(() => deliver(response)).catch(error => {
+              this.runtime.respond(ticket, Dialog.Retry);
+              throw error;
+            });
+            return delivering;
+          },
           cancel: () => close("session-closed"),
         });
         this.emit(request);
@@ -2155,7 +1993,6 @@ export class AgentSessionWrapper {
         // reports; a report that arrives after a newer one from the same card is dropped, and once ordered
         // reports arrive an old-format one cannot roll them back (#83). The card edited last wins.
         let snapshot: unknown;
-        const lastSeq = new Map<string, number>();
         return this.requestExtensionUi<ExtensionFormDialogResultLike | undefined>(
           { method: "form", form: prepared.model, ...(opts?.timeout ? { timeout: opts.timeout } : {}) },
           undefined,
@@ -2169,18 +2006,7 @@ export class AgentSessionWrapper {
           opts?.timeout,
           opts?.signal,
           () => ({ data: timedOutAskFormData(prepared, snapshot), timedOut: true }),
-          (payload) => {
-            const activity = parseAskFormActivity(payload);
-            if (!activity) return false;
-            if (activity.editor === null) {
-              if (lastSeq.size > 0) return false;
-            } else {
-              if (activity.seq <= (lastSeq.get(activity.editor) ?? 0)) return false;
-              lastSeq.set(activity.editor, activity.seq);
-            }
-            snapshot = activity.snapshot;
-            return true;
-          },
+          value => { snapshot = value; },
           opts?.askToolCallId ? { toolCallId: opts.askToolCallId, prepared, interrupted: opts.askInterrupted } : undefined,
         );
       },

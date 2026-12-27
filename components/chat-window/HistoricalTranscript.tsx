@@ -1,5 +1,6 @@
 "use client";
-import { Fragment, memo, useEffect, useMemo, type ReactNode } from "react";
+import { required, surface, dom, widget } from "@/components/workbench";
+import { memo, useEffect, useMemo, type ReactNode } from "react";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, CustomMessage, ToolResultMessage, UserMessage } from "@/lib/types";
 import { isRecoveredAssistantError, withAssistantBlocks } from "@/lib/message-display";
 import { AUTOLEARN_SAVED_CUSTOM_TYPE, collectUserInputTranslations, isLocalCommandEntryId, type ConversationRenderItem, type ProcessTurnGroup } from "@/lib/transcript-plan";
@@ -165,28 +166,11 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
   // Each conversation item sits in a box-less holder that names its index, so
   // search, the question rail and palette jumps can find it in the DOM. Only the
   // item itself is inside; cards and threads after it are not its text.
-  const holder = (position: number, node: ReactNode) => {
-    const item = main[position];
-    const question = item.kind === "message" && messages[item.idx]?.role === "user";
-    return (
-      <div
-        data-chat-item={position}
-        data-chat-question={question ? "" : undefined}
-        className={flashItem === position ? "chat-item chat-jump-flash" : "chat-item"}
-      >
-        {node}
-      </div>
-    );
-  };
-
   return (
-    <>
-      {hasMore && (
-        <div ref={sentinelRef} className="py-3 text-center text-xs text-text-muted">
-          {t("chat.loadEarlier", { count: startIndex })}
-        </div>
-      )}
-      {main.slice(startIndex, endIndex).map((item, offset) => {
+    surface("transcript", [hasMore, hasLater], {
+      earlier: () => dom<"div">({ ref: sentinelRef }),
+      chatLoadEarlier: () => t("chat.loadEarlier", { count: startIndex }),
+      mainRows: () => main.slice(startIndex, endIndex).map((item, offset) => {
         const position = startIndex + offset;
         // 이 턴의 발화는 그 턴의 마지막 항목 뒤에 붙는다. 어느 항목이 턴의 끝인지는
         // 작업 로그가 턴을 묶는 자리(anchorIdx)와 같은 규칙이라 두 화면이 어긋나지 않는다.
@@ -195,50 +179,28 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
         const nextTurn = next ? (next.kind === "message" ? next.anchorIdx ?? next.idx : next.anchorIdx) : null;
         const turnEnds = nextTurn !== turnIndex;
         const savedNotice = savedLessonNotices.get(position);
-        const savedLessons = savedNotice ? (
-          <MessageView key={`saved-lessons-${position}`} message={savedNotice} cwd={messageCwd} onOpenFile={onOpenFile} />
-        ) : null;
-        const thread = !turnEnds ? null : (
-          <InlineTurnThreads
-            turnIndex={turnIndex}
-            turnEntryId={entryIds[turnIndex]}
-            sessionId={sessionId}
-            cwd={messageCwd}
-            onOpenFile={onOpenFile}
-          />
-        );
-        if (item.kind === "message") {
-          return (
-            <Fragment key={`message-${item.idx}`}>
-              {holder(position, renderMessage(item.idx))}
-              {savedLessons}
-              {thread}
-            </Fragment>
-          );
-        }
-        // Each tool call is its own assistant entry, so the write/edit summaries
-        // of this answer's own segment ride along with it.
-        const writtenFiles = extractTurnWrittenFiles(item.precedingBlocks, toolResultsMap, messageCwd);
-        const turnSummary = turnSummaries.get(position);
-        return (
-          <Fragment key={`answer-${item.idx}-${item.runIndex}`}>
-            {holder(position, renderMessage(item.idx, {
-              keyPrefix: `answer-${item.runIndex}`,
-              messageOverride: answerRunMessage(messages[item.idx] as AssistantMessage, item.blocks, next?.idx !== item.idx),
-              writtenFiles,
+        const answer = item.kind === "message" ? null : item;
+        const turnSummary = answer ? turnSummaries.get(position) : undefined;
+        return surface("transcript_row", [answer, messages[item.idx]?.role === "user", flashItem === position, turnSummary, savedNotice, turnEnds], {
+          row: () => ({ key: answer ? `answer-${item.idx}-${answer.runIndex}` : `message-${item.idx}` }),
+          holder: () => dom<"div">({ "data-chat-item": position }),
+          message: () => renderMessage(item.idx),
+          answer: () => {
+            const entry = required(answer);
+            return renderMessage(entry.idx, {
+              keyPrefix: `answer-${entry.runIndex}`,
+              messageOverride: answerRunMessage(messages[entry.idx] as AssistantMessage, entry.blocks, next?.idx !== entry.idx),
+              writtenFiles: extractTurnWrittenFiles(entry.precedingBlocks, toolResultsMap, messageCwd),
               turnSummary,
-            }))}
-            {turnSummary && <TurnStreamRow summary={turnSummary} turnKey={position} />}
-            {savedLessons}
-            {thread}
-          </Fragment>
-        );
-      })}
-      {hasLater && (
-        <div ref={laterSentinelRef} className="py-3 text-center text-xs text-text-muted">
-          {t("chat.loadLater", { count: main.length - endIndex })}
-        </div>
-      )}
-    </>
+            });
+          },
+          summary: () => widget(TurnStreamRow, { summary: required(turnSummary), turnKey: position }),
+          saved: () => widget(MessageView, { key: `saved-lessons-${position}`, message: required(savedNotice), cwd: messageCwd, onOpenFile }),
+          thread: () => widget(InlineTurnThreads, { turnIndex, turnEntryId: entryIds[turnIndex], sessionId, cwd: messageCwd, onOpenFile }),
+        });
+      }),
+      later: () => dom<"div">({ ref: laterSentinelRef }),
+      chatLoadLater: () => t("chat.loadLater", { count: main.length - endIndex }),
+    })
   );
 });

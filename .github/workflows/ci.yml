@@ -82,7 +82,7 @@ jobs:
     name: Rebuild Rust kernels and verify Rune rules
     if: github.repository == 'gim47656-ship-it/CUELO'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 35
     env:
       RUSTUP_TOOLCHAIN: "1.100.0"
     steps:
@@ -95,7 +95,10 @@ jobs:
       - name: Install pinned Rust and Wasm target
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
       - name: Compare generated modules with source and VM results
-        run: bash native/verify.sh
+        run: |
+          bash native/verify.sh
+          cargo test --locked --manifest-path native/studio/Cargo.toml
+          bun native/studio/generate.mjs --check
 
   verify-linux:
     name: Verify ${{ matrix.task }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }} (Linux)
@@ -151,7 +154,9 @@ jobs:
       - name: Build package
         id: test-build
         if: matrix.task == 'build'
-        run: bun run build
+        run: |
+          bun run build
+          bun native/server/smoke.mjs
 
       - name: Summarize checks
         if: always()

@@ -1,11 +1,15 @@
 "use client";
+import { isStudioEntry } from "./studio/Canvas";
+import { workbench, workspaceActions } from "@/lib/native/workbench";
+import { required, surface, Surface, dom, widget } from "@/components/workbench";
+import { SessionOwner, usePaneChannels, type Agent } from "./studio/session";
+import { StudioWorkspace } from "./studio/Workspace";
 
 import { useState, useCallback, useRef, useEffect, useReducer, type ReactNode, type SyntheticEvent } from "react";
 import { useSearchParams, type ReadonlyURLSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import type { SessionActivity } from "./SessionSidebar";
-import { ChatWindow, type ChatJumpRequest } from "./ChatWindow";
-import { UnansweredQuestionsDialog } from "./UnansweredQuestionsDialog";
+import type { ChatJumpRequest } from "./ChatWindow";
 import { NotificationPermission, useNotificationPermission } from "./NotificationPermission";
 import type { AuxiliaryDeckView } from "./workspace/AuxiliaryDeck";
 import type { NavigatorMode } from "@/lib/navigator-modes";
@@ -50,22 +54,25 @@ import { ServerRestartOverlay, ShellStatusBanners, useShellMaintenance } from ".
 import { useNavigator } from "./app-shell/navigator";
 import { useFullScreenPlaces } from "./app-shell/places";
 import { useRelogin } from "./app-shell/relogin";
-import { SidebarContent } from "./app-shell/SidebarContent";
 import { useInspectorOpen, useShellWidth, useWideChat } from "./app-shell/shell-preferences";
 import { useComposerStartPlace } from "./app-shell/start-place";
 import { useTopPanel } from "./app-shell/top-panel";
 import { useStartUpkeepSession } from "./app-shell/upkeep-session";
 import { getInspectorViewLabels, getViewLabels } from "./app-shell/view-labels";
 import { useMainRunEvents } from "./app-shell/run-events";
-import { useSessionNavigation } from "./app-shell/session-navigation";
-import { ChatPaneHead, orderPanes, useSplitView } from "./app-shell/split-view";
-import { TopPanelLayer } from "./app-shell/TopPanelLayer";
+import { usePreviousSession, useSessionNavigation } from "./app-shell/session-navigation";
+import { ChatPaneHead, useSplitView } from "./app-shell/split-view";
 import { TranscriptPlaceholder } from "./app-shell/TranscriptPlaceholder";
-import { WorkspaceDeck } from "./app-shell/WorkspaceDeck";
-import { WorkspaceDock, usePreviousSession } from "./app-shell/WorkspaceDock";
 import { describeSession, useAutoName, useSubagentCap, useWindowTitle, WorkspaceHeader } from "./app-shell/WorkspaceHeader";
 import { WorkspaceRail } from "./app-shell/WorkspaceRail";
 
+const ChatWindow = lazyView(async () => (await import("./ChatWindow")).ChatWindow);
+const SidebarContent = lazyView(async () => (await import("./app-shell/SidebarContent")).SidebarContent);
+const WorkspaceDeck = lazyView(async () => (await import("./app-shell/WorkspaceDeck")).WorkspaceDeck);
+const WorkspaceDock = lazyView(async () => (await import("./app-shell/WorkspaceDock")).WorkspaceDock);
+const TopPanelLayer = lazyView(async () => (await import("./app-shell/TopPanelLayer")).TopPanelLayer);
+const StudioDetails = lazyView(async () => (await import("./studio/Details")).StudioDetails);
+const UnansweredQuestionsDialog = lazyView(async () => (await import("./UnansweredQuestionsDialog")).UnansweredQuestionsDialog);
 const ModelsConfig = lazyView(async () => (await import("./ModelsConfig")).ModelsConfig);
 const SettingsConfig = lazyView(async () => (await import("./SettingsConfig")).SettingsConfig);
 const TranslatorView = lazyView(async () => (await import("./translator/TranslatorView")).TranslatorView);
@@ -73,6 +80,7 @@ const UpkeepView = lazyView(async () => (await import("./upkeep/UpkeepView")).Up
 const SecurityAuditView = lazyView(async () => (await import("./security/SecurityAuditView")).SecurityAuditView);
 
 export interface AppShellProps {
+  entry?: "studio" | "workspace";
   /** Optional auxiliary override; native AuxiliaryDeck is the default. */
   auxiliaryDeck?: ReactNode;
   /** Optional usage/models override; it renders inside the auxiliary panel. */
@@ -88,6 +96,7 @@ function createAppSideChatStore() {
 }
 
 export function AppShell({
+  entry = "studio",
   auxiliaryDeck,
   resourcePanel,
 }: AppShellProps = {}) {
@@ -96,7 +105,10 @@ export function AppShell({
   // under the App Router, where the hook is declared to return the params themselves.
   const searchParams = useSearchParams() as ReadonlyURLSearchParams;
   const [initialNavigation] = useState(() => getInitialNavigation(searchParams));
-  const { preference, toggleTheme } = useTheme();
+  const [studio, setStudio] = useState(() => entry === "studio" && isStudioEntry(searchParams.get("view")));
+  const applicationRef = useRef<HTMLDivElement>(null);
+  const [studioDeckKey, setStudioDeckKey] = useState<number | null>(null);
+  const { preference, toggleTheme, isDark } = useTheme();
   const themeLabelKey =
     preference === "light" ? "theme.light" : preference === "dark" ? "theme.dark" : "theme.auto";
   const { locale, setLocale, t: translate, supportedLocales } = useI18n();
@@ -188,12 +200,16 @@ export function AppShell({
     translate,
   });
   const { inspectorResizer, formatInspectorWidth, inspectorReadoutRef, setShellNode, inspectorReadoutVisible } = inspectorSizing;
-  const { pinDecision, wideShell } = useShellWidth(shellRef);
+  const { pinDecision, wideShell } = useShellWidth(applicationRef);
   useEffect(() => {
     if (!composerFocusRequest) return;
     let secondFrame = 0;
     const firstFrame = requestAnimationFrame(() => {
-      secondFrame = requestAnimationFrame(() => composerFocusRef.current?.());
+      secondFrame = requestAnimationFrame(() => {
+        const editor = applicationRef.current?.querySelector<HTMLTextAreaElement>("textarea[data-ru=composer]");
+        if (editor) editor.focus({ preventScroll: true });
+        else composerFocusRef.current?.();
+      });
     });
     return () => {
       cancelAnimationFrame(firstFrame);
@@ -259,11 +275,15 @@ export function AppShell({
   const [sessionActivity, setSessionActivity] = useState<SessionActivity>({ running: 0, waiting: [] });
 
   const selectWorkspaceView = useCallback((view: WorkspaceViewId, restoreFocus = false) => {
-    dispatchWorkspaceLayout({ type: "select-view", view });
-    setActiveTopPanel(null);
-    if (view === "chat") setTurnStackOpen(false);
-    if (restoreFocus || view === "chat") requestComposerFocus();
-    if (isCompactWorkspace) setCompactDrawerOpen(false);
+    for (const action of workspaceActions(workbench().activate(view === "chat", restoreFocus, isCompactWorkspace))) {
+      switch (action) {
+        case "select": dispatchWorkspaceLayout({ type: "select-view", view }); break;
+        case "clearPanel": setActiveTopPanel(null); break;
+        case "hideStack": setTurnStackOpen(false); break;
+        case "focus": requestComposerFocus(); break;
+        case "closeDrawer": setCompactDrawerOpen(false); break;
+      }
+    }
   }, [isCompactWorkspace, requestComposerFocus, setActiveTopPanel, setCompactDrawerOpen]);
 
   const fileTabState = useFileTabs({
@@ -309,6 +329,7 @@ export function AppShell({
     closeMainPane,
     handleSelectSession,
     handleNewSession,
+    showInbox,
     hydrateSelectedSession,
     handleSessionCreated,
     handleSessionForked,
@@ -327,14 +348,24 @@ export function AppShell({
     setFileTabs,
     setActiveFileTabId,
   });
-  // Show chat area if a session is selected, or if we have a cwd to start a new session in
-  const effectiveNewSessionCwd = newSessionCwd ?? (selectedSession === null && activeCwd ? activeCwd : null);
+  // A fresh inbox is not an empty chat. Returning from a project composer
+  // keeps the existing owner (and any model/account overrides) for this pane.
+  const [returningDraft, setReturningDraft] = useState<number | null>(null);
+  const keepProjectDraft = !studio || returningDraft === sessionKey;
+  const effectiveNewSessionCwd = newSessionCwd ?? (keepProjectDraft && selectedSession === null ? activeCwd : null);
   const projectCwd = selectedSession?.cwd ?? effectiveNewSessionCwd;
   const maintenance = useShellMaintenance({ selectedSession, setRefreshKey, setGitRefreshKey });
 
   const { expandFocusPendingRef, toggleDeckExpanded } = useDeckExpansion(workspaceLayout.deckExpanded, dispatchWorkspaceLayout);
 
   const selectedSessionId = selectedSession?.id ?? null;
+  const studioDeck = studio && studioDeckKey === sessionKey && workspaceLayout.activeView !== "chat";
+  if (studioDeckKey !== null && !studioDeck) setStudioDeckKey(null);
+  const closeDetails = useCallback(() => {
+    setStudioDeckKey(null);
+    setActiveTopPanel(null);
+    selectWorkspaceView("chat", true);
+  }, [selectWorkspaceView, setActiveTopPanel]);
   const { selectedMaker, setSelectedMaker, openMaker, returnToDispatch } = useMakerSelection({
     selectedSessionId,
     selectWorkspaceView,
@@ -402,19 +433,20 @@ export function AppShell({
   });
 
   const handleSidebarToggle = useCallback(() => {
-    setActiveTopPanel(null);
-    if (isCompactWorkspace) {
-      const opening = workspaceLayout.transientLayer !== "navigator-drawer";
-      setCompactDrawerOpen(opening);
-      if (!opening) requestComposerFocus();
-      return;
+    for (const action of workspaceActions(workbench().toggle_sidebar(isCompactWorkspace, workspaceLayout.transientLayer === "navigator-drawer"))) {
+      switch (action) {
+        case "clearPanel": setActiveTopPanel(null); break;
+        case "openDrawer": case "closeDrawer": setCompactDrawerOpen(action === "openDrawer"); break;
+        case "focus": requestComposerFocus(); break;
+        case "closeLayer": dispatchWorkspaceLayout({ type: "close-layer" }); break;
+        case "togglePinned":
+          setSidebarOpen((open) => {
+            pinnedSidebarOpenRef.current = !open;
+            return !open;
+          });
+          break;
+      }
     }
-    dispatchWorkspaceLayout({ type: "close-layer" });
-    setSidebarOpen((open) => {
-      const next = !open;
-      pinnedSidebarOpenRef.current = next;
-      return next;
-    });
   }, [isCompactWorkspace, pinnedSidebarOpenRef, requestComposerFocus, setActiveTopPanel, setCompactDrawerOpen, setSidebarOpen, workspaceLayout.transientLayer]);
 
   const { handleAtMention, handleFileLineMention, attachToComposer, insertIntoComposer } = useComposerBridge({
@@ -504,7 +536,7 @@ export function AppShell({
   };
 
   useGlobalKeyboardShortcuts({
-    onNewSession: (cwd: string) => handleNewSession(`kb-${Date.now()}`, cwd),
+    onNewSession: (cwd: string) => handleNewSession("", cwd),
     onToggleCommandPalette: () => toggleWorkspaceLayer("command-palette"),
     onToggleNavigator: handleSidebarToggle,
     onToggleResources: () => selectWorkspaceView(
@@ -517,13 +549,14 @@ export function AppShell({
     dockActions: showDock && !workspaceLayout.transientLayer && !activeTopPanel && !moreMenuOpen
       && !unansweredOpen && !upkeepOpen && !securityOpen ? dockActions : undefined,
     onEscape: () => {
+      if (studio && !settingsConfigOpen) return false;
       if (closeTopWorkspaceLayer()) return true;
       if (!logBelow) return false;
       setBottomLogOpen(false);
       requestComposerFocus();
       return true;
     },
-    enabled: !settingsConfigOpen && reloginTarget === null,
+    enabled: !studio && !settingsConfigOpen && reloginTarget === null,
     activeCwd,
   });
 
@@ -571,10 +604,9 @@ export function AppShell({
   });
   // Pinned: the inspector shows while open, or while a panel view was asked for. Stacked: a panel view
   // or 이번 턴 on request takes the conversation's place; on the phone it is the bottom sheet instead.
-  const showAuxiliaryDeck = inspectorPinned
-    ? inspectorOpen || workspaceLayout.activeView !== "chat"
-    : workspaceLayout.activeView !== "chat" || turnStackOpen;
-  const deckAsSheet = isMobile && showAuxiliaryDeck;
+  const presentation = workbench().inspector_mode(inspectorPinned, inspectorOpen, workspaceLayout.activeView !== "chat", turnStackOpen, isMobile);
+  const showAuxiliaryDeck = studio ? studioDeck : presentation !== 0;
+  const deckAsSheet = presentation === 2;
   const inspectorView: AuxiliaryDeckView = workspaceLayout.activeView === "chat"
     ? "turn"
     : workspaceLayout.activeView as WorkspacePanelViewId;
@@ -656,7 +688,7 @@ export function AppShell({
       selectedSession={selectedSession}
     />
   );
-  const nativeAuxiliaryDeck = showAuxiliaryDeck ? (
+  const renderDeck = (snapshot?: Agent | null) => auxiliaryDeck ?? (
     <WorkspaceDeck
       workspaceLayout={workspaceLayout}
       selectedSession={selectedSession}
@@ -671,23 +703,28 @@ export function AppShell({
       showChat={showChat}
       insertIntoComposer={insertIntoComposer}
       processLogStore={processLogStore}
-      logBelow={logBelow}
+      logBelow={!studio && logBelow}
       handleOpenLinkedFile={handleOpenLinkedFile}
       processFocusRequest={processFocusRequest}
-      sessionStats={sessionStats}
+      sessionStats={snapshot === undefined ? sessionStats : snapshot?.sessionStats ?? null}
       sideChatStore={sideChatStore}
       sideChatFlights={sideChatFlights}
       sideChatSessionCensus={sideChatSessionCensus}
       setTurnSlot={setTurnSlot}
       translate={translate}
       inspectorView={inspectorView}
-      selectInspectorView={selectInspectorView}
+      selectInspectorView={studio ? view => {
+        if (view === "turn") {
+          setStudio(false);
+          showTurnInspector();
+        } else selectWorkspaceView(view);
+      } : selectInspectorView}
       inspectorViewLabels={inspectorViewLabels}
       effectiveNewSessionCwd={effectiveNewSessionCwd}
-      subagents={subagents}
+      subagents={snapshot === undefined ? subagents : snapshot?.subagents ?? []}
       fileViewerSlot={fileViewerSlot}
-      closeInspector={closeInspector}
-      inspectorPinned={inspectorPinned}
+      closeInspector={studio ? closeDetails : closeInspector}
+      inspectorPinned={!studio && inspectorPinned}
       requestComposerFocus={requestComposerFocus}
       deckExpand={deckExpand}
       inspectorReadoutVisible={inspectorReadoutVisible}
@@ -700,8 +737,8 @@ export function AppShell({
       returnToDispatch={returnToDispatch}
       activeFileTab={activeFileTab}
     />
-  ) : null;
-  const auxiliaryDeckContent = auxiliaryDeck ?? nativeAuxiliaryDeck;
+  );
+  const auxiliaryDeckContent = !studio && showAuxiliaryDeck ? renderDeck() : null;
 
   const {
     chatLayoutRef,
@@ -716,7 +753,7 @@ export function AppShell({
   } = useSplitView({
     isCompactWorkspace,
     isMobile,
-    showChat,
+    showChat: !studio && showChat,
     deckReplacesTranscript,
     besideSession,
     splitShownRef,
@@ -726,6 +763,114 @@ export function AppShell({
     openBeside,
     fullSessions,
   });
+
+  const { primary, beside } = usePaneChannels(sessionKey, !studio && splitShown ? besideKey : null);
+  const openTools = useCallback((id: string, entryId?: string) => {
+    if (id === "settings" || id === "models") { setSettingsConfigOpen(true); return; }
+    if (id === "unanswered") { setUnansweredOpen(true); return; }
+    if (id === "sessionInfo" || id === "branchTree") {
+      if (selectedSessionId && !pendingSession) setActiveTopPanel(id === "sessionInfo" ? "session" : "branches");
+      return;
+    }
+    if (id === "openFile" && entryId && !pendingSession) {
+      setStudioDeckKey(sessionKey);
+      handleOpenLinkedFile(entryId);
+      return;
+    }
+    const view = id === "log" ? "process" : id === "preview" ? "files" : id;
+    if (view === "files" || view === "process" || view === "subagents" || view === "resource"
+      || view === "sidechat" || view === "efficiency" || view === "plugins" || view === "memory") {
+      setStudioDeckKey(sessionKey);
+      selectWorkspaceView(view);
+      return;
+    }
+    primary.requestModelPicker(id === "pickModel");
+    setStudio(false);
+    setActiveTopPanel(null);
+    setTurnStackOpen(false);
+    if (isCompactWorkspace) setCompactDrawerOpen(false);
+    dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
+    switch (id) {
+      case "projects":
+        setNavigatorMode("projects");
+        if (isCompactWorkspace) setCompactDrawerOpen(true);
+        else { pinnedSidebarOpenRef.current = true; setSidebarOpen(true); }
+        break;
+      case "translator": setTranslatorActive(true); break;
+      case "security": setSecurityActive(true); break;
+      case "upkeep": setUpkeepActive(true); break;
+      case "messages":
+        if (entryId && selectedSessionId) setChatJump({ id: ++chatJumpIdRef.current, sessionId: selectedSessionId, entryId });
+        break;
+    }
+  }, [primary, sessionKey, pendingSession, handleOpenLinkedFile, isCompactWorkspace, pinnedSidebarOpenRef, selectWorkspaceView, selectedSessionId, setActiveTopPanel,
+    setCompactDrawerOpen, setNavigatorMode, setSecurityActive, setSidebarOpen, setTranslatorActive, setUpkeepActive]);
+  const owners = <>
+    {showChat && <SessionOwner key={sessionKey} source={primary} session={selectedSession}
+      newSessionCwd={effectiveNewSessionCwd} newSessionAutoWorktree={newSessionAutoWorktree}
+      initialData={preloadedSessionData} transitioning={pendingSession !== null} onAgentEnd={handleAgentEnd}
+      onAttentionNeeded={handleAttentionNeeded} onSessionCreated={handleSessionCreated} onSessionForked={handleSessionForked}
+      modelsRefreshKey={modelsRefreshKey} chatInputRef={chatInputRef} playAttention={playAttention}
+      onBranchDataChange={handleBranchDataChange} onSystemPromptChange={handleSystemPromptChange}
+      onSessionStatsPanelOpen={openSessionStatsPanel} />}
+    {beside && besideSession && <SessionOwner key={besideKey} source={beside} session={besideSession}
+      newSessionCwd={null} modelsRefreshKey={modelsRefreshKey} onAgentEnd={handleBesideAgentEnd} playAttention={playAttention} />}
+  </>;
+  const restoreId = initialSessionRestored ? null : initialSessionId;
+  const skipProjectRestore = !!(selectedSession || newSessionCwd || initialNavigation.requestedCwd || activeCwd);
+  const settingsProps = () => ({
+    workspaceLinks: (["resource", "efficiency", "memory", "plugins"] as const).map(view => ({
+      label: viewLabels[view],
+      open: () => {
+        setSettingsConfigOpen(false);
+        if (translatorOpen) setTranslatorActive(false);
+        if (upkeepOpen) setUpkeepActive(false);
+        if (securityOpen) setSecurityActive(false);
+        if (studio) openTools(view);
+        else selectWorkspaceView(view);
+      },
+    })),
+    cwd: projectCwd,
+    sessionId: selectedSession?.id ?? null,
+    onClose: () => {
+      setSettingsConfigOpen(false);
+      if (!studio) requestComposerFocus();
+    },
+    onModelsChanged: () => setModelsRefreshKey((key) => key + 1),
+    onReloaded: remountMainPane,
+  });
+  if (studio) {
+    const details = studioDeck || !!activeTopPanel;
+    const modalOpen = settingsConfigOpen || unansweredOpen || details;
+    return <div className="studio-application" ref={applicationRef}>
+      {owners}
+      <ServerRestartOverlay maintenance={maintenance} translate={translate} />
+      <ShellStatusBanners maintenance={maintenance} translate={translate} />
+      <div className="studio-top-anchor" ref={topBarRef} />
+      <div style={{ display: "contents" }} inert={modalOpen}>
+      <StudioWorkspace source={primary} sessionList={sessionList} session={selectedSession} pending={pendingSession}
+        draftCwd={effectiveNewSessionCwd} activeCwd={activeCwd} initialSessionId={restoreId} initialCwdStatus={initialCwdStatus}
+        skipInitialProjectSelection={skipProjectRestore} onInitialRestoreDone={handleInitialRestoreDone}
+        refreshKey={refreshKey} onCwdChange={handleCwdChange} onOpen={handleSelectSession} onNew={handleNewSession}
+        onBack={showInbox} onTool={openTools} onBranch={handleBranchLeafChange} onRecover={remountMainPane}
+        modalOpen={modalOpen}
+        onBackgroundTaskDone={playAttention} chatInputRef={chatInputRef} unlockAudio={unlockAudio} usage={usage} dark={isDark} />
+      </div>
+      {details && <ComposerAttachContext.Provider value={attachToComposer}>
+        <StudioDetails key={sessionKey} source={primary} sessionId={selectedSessionId} cwd={projectCwd ?? null}
+          top={!!activeTopPanel} expanded={workspaceLayout.deckExpanded} close={closeDetails}
+          log={!activeTopPanel && inspectorView === "process" ? processLogStore : undefined}
+          render={snapshot => activeTopPanel
+            ? <TopPanelLayer activeTopPanel={activeTopPanel} topPanelPos={topPanelPos} topPanelRef={topPanelRef}
+              closeTopPanel={closeDetails} translate={translate} locale={locale} branchState={branchState}
+              selectedSession={selectedSession} handleBranchLeafChange={handleBranchLeafChange} systemPrompt={systemPrompt}
+              sessionStats={snapshot?.sessionStats ?? null} contextUsage={snapshot?.contextUsage ?? null} />
+            : renderDeck(snapshot)} />
+      </ComposerAttachContext.Provider>}
+      {settingsConfigOpen && <SettingsConfig {...settingsProps()} />}
+      {unansweredOpen && <UnansweredQuestionsDialog onClose={() => setUnansweredOpen(false)} />}
+    </div>;
+  }
 
   // The 옆 창 title follows the header's rule for the selected session (name, else first message).
   const besideListed = besideSession ? fullSessions.find((session) => session.id === besideSession.id) ?? besideSession : null;
@@ -740,28 +885,26 @@ export function AppShell({
   // promoting the 옆 창 swaps keys, and React keeps its ChatWindow (and focus) only when the
   // element types match at every level.
   const besidePane = splitShown && besideSession ? (
-    <div
-      key={`pane-${besideKey}`}
-      className="chat-pane is-idle"
-      onPointerDownCapture={promoteFromEvent}
-      onFocusCapture={promoteFromEvent}
-    >
-      <ChatPaneHead title={besidePaneTitle} onClose={closeBesidePane} />
-        <ChatWindow
-          session={besideSession}
-          newSessionCwd={null}
-          modelsRefreshKey={modelsRefreshKey}
-          onAgentEnd={handleBesideAgentEnd}
-          onOpenFile={handleOpenLinkedFile}
-          usageSnapshot={usage}
-          soundEnabled={soundEnabled}
-          onSoundToggle={onSoundToggle}
-          playAttention={playAttention}
-          unlockAudio={unlockAudio}
-          turnInspectorFolded={isMobile}
-          shellConnected={false}
-        />
-    </div>
+    surface("beside_pane", [], {
+      chatPane: () => dom<"div">({
+        key: `pane-${besideKey}`,
+        onPointerDownCapture: promoteFromEvent,
+        onFocusCapture: promoteFromEvent,
+      }),
+      chatPaneHead: () => widget(ChatPaneHead, { title: besidePaneTitle, onClose: closeBesidePane }),
+      chatWindow: () => widget(ChatWindow, {
+        source: required(beside),
+        session: besideSession,
+        newSessionCwd: null,
+        onOpenFile: handleOpenLinkedFile,
+        usageSnapshot: usage,
+        soundEnabled,
+        onSoundToggle,
+        unlockAudio,
+        turnInspectorFolded: isMobile,
+        shellConnected: false,
+      }),
+    })
   ) : null;
 
   const sidebarContent = (
@@ -772,12 +915,12 @@ export function AppShell({
         optimisticSession: pendingSession ?? selectedSession,
         onSelectSession: handleSelectSession,
         onNewSession: handleNewSession,
-        initialSessionId,
-        skipInitialProjectSelection: initialNavigation.requestedCwd !== null,
+        initialSessionId: restoreId,
+        skipInitialProjectSelection: skipProjectRestore,
         onInitialRestoreDone: handleInitialRestoreDone,
         refreshKey,
         onSessionDeleted: handleSessionDeleted,
-        selectedCwd: selectedSession?.cwd ?? newSessionCwd ?? null,
+        selectedCwd: selectedSession?.cwd ?? effectiveNewSessionCwd ?? activeCwd,
         onCwdChange: handleCwdChange,
         onBackgroundTaskDone: playAttention,
         translatorActive: translatorOpen,
@@ -826,338 +969,271 @@ export function AppShell({
     />
   );
 
-  return (
-    <ComposerAttachContext.Provider value={attachToComposer}>
-    <ServerRestartOverlay maintenance={maintenance} translate={translate} />
-    <div
-      ref={setShellNode}
-      className="workspace-shell"
-      data-active-view={workspaceLayout.activeView}
-      data-deck-mode={pinDecision.deck}
-      data-deck-visible={showAuxiliaryDeck}
-      data-chat-wide={wideChat ? "true" : "false"}
-      style={{ "--w-inspector": `${inspectorResizer.width}px` } as React.CSSProperties}
-    >
-      {!isCompactWorkspace && railContent}
-      {/* Navigator drawer backdrop */}
-      <div
-        aria-hidden="true"
-        className={`sidebar-overlay-backdrop${navigatorPresentation.drawer ? " is-open" : ""}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarModeShift ? " sidebar-mode-shift" : ""}`}
-        onClick={() => {
+  return <div className="studio-application" ref={applicationRef}>
+    {owners}
+    <div className="studio-return">
+      <button type="button" onClick={() => {
+        dispatchWorkspaceLayout({ type: "close-layer" });
+        setActiveTopPanel(null);
+        setMoreMenuOpen(false);
+        if (translatorOpen) setTranslatorActive(false);
+        if (securityOpen) setSecurityActive(false);
+        if (upkeepOpen) setUpkeepOpen(false);
+        if (isCompactWorkspace) setCompactDrawerOpen(false);
+        setReturningDraft(effectiveNewSessionCwd ? sessionKey : null);
+        setStudio(true);
+      }}>{locale === "ko" ? "Rune 대화로 돌아가기" : "Return to Rune chat"}</button>
+    </div>
+    <Surface name="shell" facts={[
+        isCompactWorkspace,
+        navigatorPresentation.laidOut,
+        besideDropActive,
+        splitFits,
+        showChat,
+        deckReplacesTranscript,
+        translatorVisited,
+        showDock,
+        inspectorPinned,
+        inspectorShown,
+        sidePlaceOpen,
+        deckAsSheet,
+        workspaceLayout.transientLayer === "command-palette",
+        unansweredOpen,
+        securityVisited,
+        upkeepVisited,
+        settingsConfigOpen,
+        reloginTarget !== null,
+        splitShown,
+        mainPaneFirst,
+        besidePane,
+    ]} bindings={{
+      composerAttachContextProvider: () => widget(ComposerAttachContext.Provider, { value: attachToComposer }),
+      serverRestartOverlay: () => widget(ServerRestartOverlay, { maintenance, translate }),
+      workspaceShell: () => dom<"div">({
+        ref: setShellNode,
+        "data-active-view": workspaceLayout.activeView,
+        "data-deck-mode": pinDecision.deck,
+        "data-deck-visible": showAuxiliaryDeck,
+        "data-chat-wide": wideChat ? "true" : "false",
+        style: { "--w-inspector": `${inspectorResizer.width}px` } as React.CSSProperties,
+      }),
+      railContent: () => railContent,
+      drawerBackdrop: () => dom<"div">({
+        className: `sidebar-overlay-backdrop${navigatorPresentation.drawer ? " is-open" : ""}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarModeShift ? " sidebar-mode-shift" : ""}`,
+        onClick: () => {
           setCompactDrawerOpen(false);
           requestComposerFocus();
-        }}
-      />
-      {/* Left sidebar */}
-      <div
-        ref={sidebarResizer.panelRef}
-        id="session-sidebar"
-        className={`sidebar-container${navigatorPresentation.laidOut ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarModeShift ? " sidebar-mode-shift" : ""}${sidebarResizer.isResizing ? " sidebar-resizing" : ""}`}
-        aria-hidden={isCompactWorkspace && !navigatorPresentation.presented}
-        inert={isCompactWorkspace && !navigatorPresentation.presented}
-        style={{
+        },
+      }),
+      sidebarResizerPanelRef: () => dom<"div">({
+        ref: sidebarResizer.panelRef,
+        className: `sidebar-container${navigatorPresentation.laidOut ? " sidebar-open" : " sidebar-closed"}${mobileSidebarReady ? "" : " sidebar-mobile-pending"}${sidebarModeShift ? " sidebar-mode-shift" : ""}${sidebarResizer.isResizing ? " sidebar-resizing" : ""}`,
+        "aria-hidden": isCompactWorkspace && !navigatorPresentation.presented,
+        inert: isCompactWorkspace && !navigatorPresentation.presented,
+        style: {
           "--sidebar-width": `${sidebarResizer.width}px`,
-        } as React.CSSProperties}
-      >
-        {isCompactWorkspace && railContent}
-        <div className="sidebar-list">{sidebarContent}</div>
-      </div>
-      {navigatorPresentation.laidOut && (
-        <div
-          {...sidebarResizer.separatorProps}
-          aria-controls="session-sidebar"
-          className={`panel-resize-handle sidebar-resize-handle${sidebarResizer.isResizing ? " is-resizing" : ""}`}
-          data-resize-handle="sidebar"
-          title={`${translate("layout.resizeSidebar")}: ${translate("layout.resizeHint")}`}
-        />
-      )}
-
-      {/* Center: chat */}
-      <div
-        className="workspace-session-region"
-        data-active-view={workspaceLayout.activeView}
-        // While the drawer is presented it is the only reachable surface: the
-        // background keeps its paint but leaves the tab order and the
-        // accessibility tree, so focus stays in the drawer until it closes.
-        aria-hidden={navigatorPresentation.drawer}
-        inert={navigatorPresentation.drawer}
-      >
-        <div ref={topBarRef} className="workspace-header-stack" data-soft-keyboard={softKeyboardOpen && isMobile ? "open" : undefined}>
-          <ShellStatusBanners maintenance={maintenance} translate={translate} />
-          <NotificationPermission variant="banner" locale={locale} {...notificationPermission} />
-          <WorkspaceHeader
-            sidebarToggleRef={sidebarToggleRef}
-            handleSidebarToggle={handleSidebarToggle}
-            navigatorPresentation={navigatorPresentation}
-            translate={translate}
-            locale={locale}
-            setLocale={setLocale}
-            supportedLocales={supportedLocales}
-            toggleTheme={toggleTheme}
-            themeLabelKey={themeLabelKey}
-            notificationPermission={notificationPermission}
-            isCompactWorkspace={isCompactWorkspace}
-            sessionIdentityTooltip={sessionIdentityTooltip}
-            conversationProjectName={conversationProjectName}
-            boundedSessionTitle={boundedSessionTitle}
-            mainStatusSummary={mainStatusSummary}
-            sessionActivity={sessionActivity}
-            autoName={autoName}
-            showChat={showChat}
-            setActiveTopPanel={setActiveTopPanel}
-            dispatchWorkspaceLayout={dispatchWorkspaceLayout}
-            selectedSession={selectedSession}
-            selectedSessionId={selectedSessionId}
-            sessionBusy={sessionBusy}
-            wideShell={wideShell}
-            inspectorPinned={inspectorPinned}
-            activeLayoutPreset={activeLayoutPreset}
-            applyLayoutPreset={applyLayoutPreset}
-            toggleWideChat={toggleWideChat}
-            wideChat={wideChat}
-            toggleAuxiliaryPanel={toggleAuxiliaryPanel}
-            showAuxiliaryDeck={showAuxiliaryDeck}
-            moreMenuOpen={moreMenuOpen}
-            setMoreMenuOpen={setMoreMenuOpen}
-            setUnansweredOpen={setUnansweredOpen}
-            openSessionStatsPanel={openSessionStatsPanel}
-            handleViewFullHistory={handleViewFullHistory}
-            toggleTopPanel={toggleTopPanel}
-            setCompactDrawerOpen={setCompactDrawerOpen}
-            setSettingsConfigOpen={setSettingsConfigOpen}
-          />
-          {/* Top panel: one at a time, rendered on <body> so the header's stacking context cannot put the stream above it */}
-          <TopPanelLayer
-            activeTopPanel={activeTopPanel}
-            topPanelPos={topPanelPos}
-            topPanelRef={topPanelRef}
-            closeTopPanel={closeTopPanel}
-            translate={translate}
-            locale={locale}
-            branchState={branchState}
-            selectedSession={selectedSession}
-            handleBranchLeafChange={handleBranchLeafChange}
-            systemPrompt={systemPrompt}
-            sessionStats={sessionStats}
-            contextUsage={contextUsage}
-          />
-
-        </div>
-
-        {/* Chat content */}
-        <div className="chat-content-layout">
-          <div
-            id="workspace-transcript"
-            ref={chatLayoutRef}
-            className="chat-session-column"
-            data-translator-open={translatorOpen ? "true" : undefined}
-            onDragOver={handleChatDragOver}
-            onDragLeave={handleChatDragLeave}
-            onDrop={handleChatDrop}
-          >
-          {besideDropActive && (
-            <div
-              className="chat-beside-drop"
-              data-blocked={splitFits ? undefined : "true"}
-              data-side={splitShown && !mainPaneFirst ? "start" : undefined}
-              aria-hidden="true"
-            >
-              <span>{splitFits ? translate("workspace.dropBeside") : besideBlockedReason}</span>
-            </div>
-          )}
-          {showChat ? (
-            <div className={`chat-split${splitShown ? " is-split" : ""}`}>
-              {orderPanes(mainPaneFirst, besidePane, (
-                <div key={`pane-${sessionKey}`} className="chat-pane is-active">
-                  {splitShown && <ChatPaneHead title={sessionTitle} onClose={closeMainPane} />}
-            <ChatWindow
-              session={selectedSession}
-              usageSnapshot={usage}
-              newSessionCwd={effectiveNewSessionCwd}
-              newSessionAutoWorktree={newSessionAutoWorktree}
-              initialSessionData={preloadedSessionData}
-              transitioning={pendingSession !== null}
-              onAgentEnd={handleAgentEnd}
-              onAttentionNeeded={handleAttentionNeeded}
-              onSessionCreated={handleSessionCreated}
-              onSessionForked={handleSessionForked}
-              onNewTask={cwd => handleNewSession(`new-${Date.now()}`, cwd)}
-              modelsRefreshKey={modelsRefreshKey}
-              chatInputRef={chatInputRef}
-              onBranchDataChange={handleBranchDataChange}
-              onSystemPromptChange={handleSystemPromptChange}
-              onSessionStatsChange={handleSessionStatsChange}
-              onSessionStatsPanelOpen={openSessionStatsPanel}
-              onContextUsageChange={handleContextUsageChange}
-              onSubagentsChange={setSubagents}
-              onLabWidgetsChange={handleLabWidgetsChange}
-              onOpenWorkspaceView={openWorkspaceView}
-              onOpenSessionList={navigatorPresentation.presented ? undefined : handleSidebarToggle}
-              onRevealToolCall={revealToolCallInLog}
-              composerStartPlace={composerStartPlace}
-              onOpenMaker={openMaker}
-              selectedMaker={selectedMaker}
-              onProcessLogChange={processLogStore.set}
-              onOpenFile={handleOpenLinkedFile}
-              transcriptReplacement={
-                deckReplacesTranscript ? (
-                  <aside id="workspace-auxiliary-panel" className="workspace-auxiliary-deck-slot is-replacement" data-workspace-region="deck">
-                    {auxiliaryDeckContent}
-                  </aside>
-                ) : null
-              }
-              onComposerFocusChange={registerComposerFocus}
-              onSessionBusyChange={setSessionBusy}
-              onWaitingChange={setMainWaiting}
-              onAttentionChange={setMainNeedsInput}
-              soundEnabled={soundEnabled}
-              onSoundToggle={onSoundToggle}
-              playAttention={playAttention}
-              unlockAudio={unlockAudio}
-              jumpRequest={chatJump}
-              onJumpHandled={handleChatJumpHandled}
-              turnInspectorTarget={showAuxiliaryDeck && inspectorView === "turn" ? turnSlot : null}
-              onShowTurnInspector={showTurnInspector}
-              turnInspectorFolded={isMobile}
-            />
-                </div>
-              ))}
-            </div>
-          ) : deckReplacesTranscript ? (
-            <aside id="workspace-auxiliary-panel" className="workspace-auxiliary-deck-slot is-replacement" data-workspace-region="deck">
-              {auxiliaryDeckContent}
-            </aside>
-          ) : (
-            <TranscriptPlaceholder
-              initialCwdStatus={initialCwdStatus}
-              requestedCwd={initialNavigation.requestedCwd}
-              initialCwdError={initialCwdError}
-              showPlaceholder={showPlaceholder}
-              activeCwd={activeCwd}
-              translate={translate}
-            />
-          )}
-          {/* 통역 화면은 작업 화면 위에 덮인다. 작업 쪽은 visibility로만 가려 ChatWindow·초안·스크롤·
-              실행 상태가 그대로 살아 있고, 닫으면 떠나기 전 그대로 돌아온다. */}
-          {translatorVisited ? (
-            <TranslatorView visible={translatorOpen} onBack={() => setTranslatorActive(false)} />
-          ) : null}
-          </div>
-        </div>
-        {showDock && (
-          <WorkspaceDock
-            actions={dockActions}
-            previous={previousSession}
-            changesOpen={changesOpen}
-            logOpen={logBelow}
-            logStore={processLogStore}
-            sessionId={selectedSessionId}
-            logTitle={viewLabels.process}
-            onOpenFile={handleOpenLinkedFile}
-            translate={translate}
-          />
-        )}
-      </div>
-      {inspectorPinned && inspectorShown && !sidePlaceOpen && (
-        <>
-          <InspectorResizeHandle sizing={inspectorSizing} translate={translate} />
-          <aside id="workspace-auxiliary-panel" className="workspace-auxiliary-deck-slot is-pinned" data-workspace-region="deck">
-            {auxiliaryDeckContent}
-          </aside>
-        </>
-      )}
-      {deckAsSheet && (
-        <div className="inspector-sheet-layer">
-          <div className="inspector-sheet-scrim" aria-hidden="true" onClick={closeInspector} />
-          <aside
-            id="workspace-auxiliary-panel"
-            className="workspace-auxiliary-deck-slot is-sheet"
-            data-workspace-region="deck"
-            role="dialog"
-            aria-modal="true"
-            aria-label={translate("inspector.label")}
-            tabIndex={-1}
-            ref={focusInspectorSheet}
-            onKeyDown={(event) => {
-              if (event.key !== "Escape") return;
-              event.stopPropagation();
-              closeInspector();
-            }}
-          >
-            {auxiliaryDeckContent}
-          </aside>
-        </div>
-      )}
-      {workspaceLayout.transientLayer === "command-palette" && (
-        <CommandPalette
-          commandPaletteRef={commandPaletteRef}
-          dispatchWorkspaceLayout={dispatchWorkspaceLayout}
-          requestComposerFocus={requestComposerFocus}
-          locale={locale}
-          translate={translate}
-          selectWorkspaceView={selectWorkspaceView}
-          chatJumpIdRef={chatJumpIdRef}
-          setChatJump={setChatJump}
-          handleSelectSession={handleSelectSession}
-          sessionActivity={sessionActivity}
-          workspaceLayout={workspaceLayout}
-          setResourceTab={setResourceTab}
-          viewLabels={viewLabels}
-          handleSidebarToggle={handleSidebarToggle}
-          navigatorPresentation={navigatorPresentation}
-          toggleWideChat={toggleWideChat}
-          wideChat={wideChat}
-          wideShell={wideShell}
-          inspectorPinned={inspectorPinned}
-          applyLayoutPreset={applyLayoutPreset}
-          setSettingsConfigOpen={setSettingsConfigOpen}
-        />
-      )}
-    </div>
-    {unansweredOpen && <UnansweredQuestionsDialog onClose={() => setUnansweredOpen(false)} />}
-    {securityVisited ? (
-      <SecurityAuditView
-        open={securityOpen}
-        onClose={() => setSecurityActive(false)}
-        sessions={fullSessions}
-        currentCwd={selectedSession?.projectRoot ?? projectCwd}
-        onStartFix={startSecurityFix}
-      />
-    ) : null}
-    {upkeepVisited ? (
-      <UpkeepView open={upkeepOpen} onClose={() => setUpkeepActive(false)} onStartSession={startUpkeepSession} />
-    ) : null}
-    <UpkeepNotice message={upkeepNotice} onDismiss={dismissUpkeepNotice} />
-    {settingsConfigOpen && (
-      <SettingsConfig
-        workspaceLinks={(["resource", "efficiency", "memory", "plugins"] as const).map(view => ({
-          label: viewLabels[view],
-          open: () => {
-            setSettingsConfigOpen(false);
-            if (translatorOpen) setTranslatorActive(false);
-            if (upkeepOpen) setUpkeepActive(false);
-            if (securityOpen) setSecurityActive(false);
-            selectWorkspaceView(view);
-          },
-        }))}
-        cwd={projectCwd}
-        sessionId={selectedSession?.id ?? null}
-        onClose={() => {
-          setSettingsConfigOpen(false);
-          requestComposerFocus();
-        }}
-        onModelsChanged={() => setModelsRefreshKey((key) => key + 1)}
-        onReloaded={() => remountMainPane()}
-      />
-    )}
-    {reloginTarget !== null && (
-      <ModelsConfig
-        cwd={projectCwd}
-        onClose={closeRelogin}
-        onModelsChanged={() => setModelsRefreshKey((key) => key + 1)}
-        relogin={{ target: reloginTarget, outcome: reloginStatus, onLoginSucceeded: handleReloginSucceeded }}
-      />
-    )}
-    </ComposerAttachContext.Provider>
-  );
+        } as React.CSSProperties,
+      }),
+      sidebarContent: () => sidebarContent,
+      sidebarGrip: () => dom<"div">({
+        ...sidebarResizer.separatorProps,
+        className: `panel-resize-handle sidebar-resize-handle${sidebarResizer.isResizing ? " is-resizing" : ""}`,
+        title: `${translate("layout.resizeSidebar")}: ${translate("layout.resizeHint")}`,
+      }),
+      workspaceSessionRegion: () => dom<"div">({
+        "data-active-view": workspaceLayout.activeView,
+        "aria-hidden": navigatorPresentation.drawer,
+        inert: navigatorPresentation.drawer,
+      }),
+      workspaceHeaderStack: () => dom<"div">({
+        ref: topBarRef,
+        "data-soft-keyboard": softKeyboardOpen && isMobile ? "open" : undefined,
+      }),
+      shellStatusBanners: () => widget(ShellStatusBanners, { maintenance, translate }),
+      notificationPermission: () => widget(NotificationPermission, { variant: "banner", locale, ...notificationPermission }),
+      workspaceHeader: () => widget(WorkspaceHeader, {
+        sidebarToggleRef,
+        handleSidebarToggle,
+        navigatorPresentation,
+        translate,
+        locale,
+        setLocale,
+        supportedLocales,
+        toggleTheme,
+        themeLabelKey,
+        notificationPermission,
+        isCompactWorkspace,
+        sessionIdentityTooltip,
+        conversationProjectName,
+        boundedSessionTitle,
+        mainStatusSummary,
+        sessionActivity,
+        autoName,
+        showChat,
+        setActiveTopPanel,
+        dispatchWorkspaceLayout,
+        selectedSession,
+        selectedSessionId,
+        sessionBusy,
+        wideShell,
+        inspectorPinned,
+        activeLayoutPreset,
+        applyLayoutPreset,
+        toggleWideChat,
+        wideChat,
+        toggleAuxiliaryPanel,
+        showAuxiliaryDeck,
+        moreMenuOpen,
+        setMoreMenuOpen,
+        setUnansweredOpen,
+        openSessionStatsPanel,
+        handleViewFullHistory,
+        toggleTopPanel,
+        setCompactDrawerOpen,
+        setSettingsConfigOpen,
+      }),
+      topPanelLayer: () => widget(TopPanelLayer, {
+        activeTopPanel,
+        topPanelPos,
+        topPanelRef,
+        closeTopPanel,
+        translate,
+        locale,
+        branchState,
+        selectedSession,
+        handleBranchLeafChange,
+        systemPrompt,
+        sessionStats,
+        contextUsage,
+      }),
+      chatSessionColumn: () => dom<"div">({
+        ref: chatLayoutRef,
+        "data-translator-open": translatorOpen ? "true" : undefined,
+        onDragOver: handleChatDragOver,
+        onDragLeave: handleChatDragLeave,
+        onDrop: handleChatDrop,
+      }),
+      chatBesideDrop: () => dom<"div">({
+        "data-blocked": splitFits ? undefined : "true",
+        "data-side": splitShown && !mainPaneFirst ? "start" : undefined,
+      }),
+      besideBlockedReason: () => besideBlockedReason,
+      chatPane: () => dom<"div">({ key: `pane-${sessionKey}` }),
+      chatPaneHead: () => widget(ChatPaneHead, { title: sessionTitle, onClose: closeMainPane }),
+      chatWindow: () => widget(ChatWindow, {
+        source: primary,
+        session: selectedSession,
+        usageSnapshot: usage,
+        newSessionCwd: effectiveNewSessionCwd,
+        transitioning: pendingSession !== null,
+        onSessionForked: handleSessionForked,
+        onNewTask: cwd => handleNewSession("", cwd),
+        chatInputRef,
+        onSessionStatsChange: handleSessionStatsChange,
+        onContextUsageChange: handleContextUsageChange,
+        onSubagentsChange: setSubagents,
+        onLabWidgetsChange: handleLabWidgetsChange,
+        onOpenWorkspaceView: openWorkspaceView,
+        onOpenSessionList: navigatorPresentation.presented ? undefined : handleSidebarToggle,
+        onRevealToolCall: revealToolCallInLog,
+        composerStartPlace,
+        onOpenMaker: openMaker,
+        selectedMaker,
+        onProcessLogChange: processLogStore.set,
+        onOpenFile: handleOpenLinkedFile,
+        transcriptReplacement: surface("replacement", [deckReplacesTranscript], { content: () => auxiliaryDeckContent }),
+        onComposerFocusChange: registerComposerFocus,
+        onSessionBusyChange: setSessionBusy,
+        onWaitingChange: setMainWaiting,
+        onAttentionChange: setMainNeedsInput,
+        soundEnabled,
+        onSoundToggle,
+        playAttention,
+        unlockAudio,
+        jumpRequest: chatJump,
+        onJumpHandled: handleChatJumpHandled,
+        turnInspectorTarget: showAuxiliaryDeck && inspectorView === "turn" ? turnSlot : null,
+        onShowTurnInspector: showTurnInspector,
+        turnInspectorFolded: isMobile,
+      }),
+      besidePane: () => besidePane,
+      auxiliaryDeckContent: () => auxiliaryDeckContent,
+      transcriptPlaceholder: () => widget(TranscriptPlaceholder, {
+        initialCwdStatus,
+        requestedCwd: initialNavigation.requestedCwd,
+        initialCwdError,
+        showPlaceholder,
+        activeCwd,
+        translate,
+      }),
+      translatorView: () => widget(TranslatorView, { visible: translatorOpen, onBack: () => setTranslatorActive(false) }),
+      workspaceDock: () => widget(WorkspaceDock, {
+        actions: dockActions,
+        previous: previousSession,
+        changesOpen,
+        logOpen: logBelow,
+        logStore: processLogStore,
+        sessionId: selectedSessionId,
+        logTitle: viewLabels.process,
+        onOpenFile: handleOpenLinkedFile,
+        translate,
+      }),
+      inspectorResizeHandle: () => widget(InspectorResizeHandle, { sizing: inspectorSizing, translate }),
+      inspectorSheetScrim: () => dom<"div">({ onClick: closeInspector }),
+      workspaceAuxiliaryDeckSlot: () => dom<"aside">({
+        "aria-label": translate("inspector.label"),
+        tabIndex: -1,
+        ref: focusInspectorSheet,
+        onKeyDown: (event) => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          closeInspector();
+        },
+      }),
+      commandPalette: () => widget(CommandPalette, {
+        commandPaletteRef,
+        dispatchWorkspaceLayout,
+        requestComposerFocus,
+        locale,
+        translate,
+        selectWorkspaceView,
+        chatJumpIdRef,
+        setChatJump,
+        handleSelectSession,
+        sessionActivity,
+        workspaceLayout,
+        setResourceTab,
+        viewLabels,
+        handleSidebarToggle,
+        navigatorPresentation,
+        toggleWideChat,
+        wideChat,
+        wideShell,
+        inspectorPinned,
+        applyLayoutPreset,
+        setSettingsConfigOpen,
+      }),
+      unansweredQuestionsDialog: () => widget(UnansweredQuestionsDialog, { onClose: () => setUnansweredOpen(false) }),
+      securityAuditView: () => widget(SecurityAuditView, {
+        open: securityOpen,
+        onClose: () => setSecurityActive(false),
+        sessions: fullSessions,
+        currentCwd: selectedSession?.projectRoot ?? projectCwd,
+        onStartFix: startSecurityFix,
+      }),
+      upkeepView: () => widget(UpkeepView, {
+        open: upkeepOpen,
+        onClose: () => setUpkeepActive(false),
+        onStartSession: startUpkeepSession,
+      }),
+      upkeepNotice: () => widget(UpkeepNotice, { message: upkeepNotice, onDismiss: dismissUpkeepNotice }),
+      settingsConfig: () => widget(SettingsConfig, settingsProps()),
+      modelsConfig: () => widget(ModelsConfig, {
+        cwd: projectCwd,
+        onClose: closeRelogin,
+        onModelsChanged: () => setModelsRefreshKey((key) => key + 1),
+        relogin: { target: required(reloginTarget), outcome: reloginStatus, onLoginSucceeded: handleReloginSucceeded },
+      }),
+    }} translate={translate} />
+  </div>;
 }

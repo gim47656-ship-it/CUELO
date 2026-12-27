@@ -1,6 +1,11 @@
+import { agent, Signal, StreamRuntime, Wire } from "../native/agent";
 import { processGlobal } from "../process-globals";
 
+const encoder = new TextEncoder();
+let queue: ByteLengthQueuingStrategy | undefined;
+
 interface SseWriter {
+  readonly stream: StreamRuntime;
   readonly closed: boolean;
   /** The client has not yet taken every frame already sent. */
   readonly backlogged: boolean;
@@ -14,15 +19,8 @@ interface SseWriter {
 }
 
 /**
- * Unread bytes a client may leave queued before the stream ends. Large enough for the biggest
- * observed session snapshot frame (about 6 MiB) plus the events behind it while a normal reader drains.
- */
-const MAX_QUEUED_BYTES = 16 * 1024 * 1024;
-
-/**
- * `next start` finishes every open response before it exits, and an event stream never finishes by
- * itself, so one open tab would hold a restart until the service manager kills the process.
- * Routes answer with `Connection: close`; a kept-alive socket would hold the exit five more seconds.
+ * An event stream never finishes by itself. Signal handlers must finish the
+ * response so an open tab cannot hold the server in its draining phase.
  */
 function openStreams() {
   return processGlobal("__cueloSseStreams", () => {
@@ -38,30 +36,34 @@ function openStreams() {
 }
 
 /** A disconnect can surface as a write failure before either abort or cancel arrives. */
-export function createSseStream(signal: AbortSignal | undefined, source: { start(writer: SseWriter): void | Promise<void> }) {
-  const encoder = new TextEncoder();
+export function createSseStream(signal: AbortSignal | undefined, source: {
+  entries?: boolean;
+  chat?: boolean;
+  pending?: boolean;
+  start(writer: SseWriter): void | Promise<void>;
+}) {
   const releases: (() => void)[] = [];
   const stopNotices: (() => void)[] = [];
-  let closed = false;
+  const transport = new StreamRuntime(source.entries, source.chat, source.pending, true);
   const release = (fn: () => void) => {
     try { fn(); } catch (error) { console.error("[sse] cleanup failed", error); }
   };
   const cleanup = () => {
-    if (closed) return;
-    closed = true;
+    transport.release();
     for (const fn of releases) release(fn);
     releases.length = 0;
   };
   return new ReadableStream<Uint8Array>({
     start(controller) {
-      const end = () => {
-        if (closed) return;
+      const finish = () => {
         cleanup();
         try { controller.close(); } catch { /* reader already gone */ }
       };
+      const end = () => { if (transport.signal(Wire.End) === Signal.Close) finish(); };
       const open = openStreams();
       if (signal?.aborted || open.stopping) return end();
       const stop = () => {
+        if (transport.signal(Wire.Stop) !== Signal.Notice) return;
         for (const notify of stopNotices) release(notify);
         end();
       };
@@ -70,7 +72,7 @@ export function createSseStream(signal: AbortSignal | undefined, source: { start
       signal?.addEventListener("abort", end, { once: true });
       releases.push(() => signal?.removeEventListener("abort", end));
       const write = (data?: unknown, prefix = "") => {
-        if (closed) return false;
+        if (transport.released) return false;
         let frame: string;
         try {
           frame = data === undefined ? `:${prefix}\n\n` : `${prefix}data: ${JSON.stringify(data)}\n\n`;
@@ -80,9 +82,11 @@ export function createSseStream(signal: AbortSignal | undefined, source: { start
         }
         // A client that stopped reading would otherwise buffer every later event in memory. Ending
         // still delivers what is queued, and EventSource reconnects through the normal replay.
-        if (controller.desiredSize !== null && controller.desiredSize <= 0) {
+        const action = transport.signal(Wire.Write, controller.desiredSize);
+        if (action === Signal.Closed) return false;
+        if (action === Signal.Overflow) {
           console.warn("[sse] client stopped reading; closing stream");
-          end();
+          finish();
           return false;
         }
         try {
@@ -95,13 +99,14 @@ export function createSseStream(signal: AbortSignal | undefined, source: { start
       };
       try {
         const started = source.start({
-          get closed() { return closed; },
-          get backlogged() { return !closed && controller.desiredSize !== null && controller.desiredSize < MAX_QUEUED_BYTES; },
+          stream: transport,
+          get closed() { return transport.released; },
+          get backlogged() { return !!transport.signal(Wire.Backlog, controller.desiredSize); },
           send: write,
           heartbeat: (comment) => write(undefined, comment),
           end,
           // A subscription may synchronously replay into a disconnected stream before returning its disposer.
-          onClose(fn) { if (closed) release(fn); else releases.push(fn); },
+          onClose(fn) { if (transport.released) release(fn); else releases.push(fn); },
           onServerStop(fn) { stopNotices.push(fn); },
         });
         return started?.catch(error => {
@@ -114,5 +119,5 @@ export function createSseStream(signal: AbortSignal | undefined, source: { start
       }
     },
     cancel: cleanup,
-  }, new ByteLengthQueuingStrategy({ highWaterMark: MAX_QUEUED_BYTES }));
+  }, queue ??= new ByteLengthQueuingStrategy({ highWaterMark: agent().sse_limit() }));
 }

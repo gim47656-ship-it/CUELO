@@ -1,4 +1,5 @@
 "use client";
+import { surface, dom, widget } from "@/components/workbench";
 
 import type { ReactNode } from "react";
 import { ActionButton, Badge, Icon, Menu, Tabs } from "@seed-design/react";
@@ -106,140 +107,114 @@ export function AuxiliaryDeck({
   const listedViews = OVERFLOW_VIEWS.includes(activeView) ? [...PRIMARY_VIEWS, activeView] : PRIMARY_VIEWS;
 
   return (
-    <PanelExpandContext.Provider value={expand}>
-    <aside
-      className="auxiliary-deck"
-      aria-label={t("inspector.label")}
-      data-auxiliary-view={activeView}
-      data-expanded={expand?.expanded ? "true" : undefined}
-    >
-      <Tabs.Root
-        className="auxiliary-deck-tabs"
-        size="small"
-        contentLayout="fill"
-        triggerLayout="hug"
-        value={activeView}
-        onValueChange={(value) => onViewChange(value as AuxiliaryDeckView)}
-      >
-        <div className="auxiliary-deck-tabbar">
-          <Tabs.List aria-label={t("inspector.views")}>
-            {listedViews.map((view) => {
-              // 진행 중(pending|running)인 SubAgent만 센다. 완료/실패는 아카이브 패널의 몫이다.
-              const liveCount = view === "subagents"
-                ? liveSubagents.filter((snapshot) => snapshot.status === "pending" || snapshot.status === "running").length
-                : 0;
-              return (
-                <Tabs.Trigger
-                  key={view}
-                  value={view}
-                  aria-label={liveCount > 0 ? `${viewLabels[view]} (${t("workbench.runningCount", { count: liveCount })})` : undefined}
-                >
-                  <span className="auxiliary-deck-tab-label">{viewLabels[view]}</span>
-                  {liveCount > 0 && (
-                    <Badge size="medium" variant="weak" tone="neutral" aria-hidden="true">
-                      {liveCount}
-                    </Badge>
-                  )}
-                </Tabs.Trigger>
-              );
-            })}
-          </Tabs.List>
-          <Menu.Root placement="bottom-end" strategy="fixed">
-            <Menu.Trigger asChild>
-              <ActionButton
-                className="auxiliary-deck-more"
-                variant="ghost"
-                size="small"
-                layout="iconOnly"
-                aria-label={t("inspector.more")}
-                title={t("inspector.more")}
-              >
-                <Icon size="16px" svg={<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></svg>} />
-              </ActionButton>
-            </Menu.Trigger>
-            <Menu.Positioner>
-              <Menu.Content aria-label={t("inspector.more")}>
-                <Menu.Group>
-                  {OVERFLOW_VIEWS.map((view) => (
-                    <Menu.Item
-                      key={view}
-                      role="menuitemradio"
-                      aria-checked={activeView === view}
-                      onClick={() => onViewChange(view)}
-                    >
-                      <Menu.ItemBody><Menu.ItemLabel>{viewLabels[view]}</Menu.ItemLabel></Menu.ItemBody>
-                    </Menu.Item>
-                  ))}
-                </Menu.Group>
-              </Menu.Content>
-            </Menu.Positioner>
-          </Menu.Root>
-          {(HEADERLESS_VIEWS.has(activeView) || (activeView === "files" && !fileOpen)) && <PanelExpandToggle className="auxiliary-deck-expand" />}
-          {onClose && (
-            <ActionButton
-              className="auxiliary-deck-close"
-              variant="ghost"
-              size="small"
-              layout="iconOnly"
-              onClick={closeDeck}
-              aria-label={closeLabel ?? t("inspector.hide")}
-              title={closeLabel ?? t("inspector.hide")}
-            >
-              <Icon size="16px" svg={<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg>} />
-            </ActionButton>
-          )}
-          {widthReadout}
-        </div>
-
-        <Tabs.Content value="turn" className="auxiliary-deck-panel">
-          {turnSlot}
-        </Tabs.Content>
-
-        <Tabs.Content value="process" className="auxiliary-deck-panel">
-          {processSlot}
-        </Tabs.Content>
-
-        <Tabs.Content value="efficiency" className="auxiliary-deck-panel">
-          {efficiencySlot}
-        </Tabs.Content>
-
-        <Tabs.Content value="subagents" className="auxiliary-deck-panel">
-          <SubagentArchivePanel
-            title={viewLabels.subagents}
-            sessionId={sessionId}
-            sessionPath={sessionPath}
-            sessionCwd={sessionCwd}
-            liveSubagents={liveSubagents}
-            client={subagentClient}
-            visible={visible && activeView === "subagents"}
-            selection={selectedMaker}
-            onSelectionChange={onSelectMaker}
-            onReturnToOrigin={onReturnToDispatch}
-            onOpenFile={onOpenFile}
-          />
-        </Tabs.Content>
-
-        <Tabs.Content value="files" className="auxiliary-deck-panel">
-          {fileSlot}
-        </Tabs.Content>
-
-        <Tabs.Content value="sidechat" className="auxiliary-deck-panel">
-          {sideChatSlot}
-        </Tabs.Content>
-
-        <Tabs.Content value="resource" className="auxiliary-deck-panel">
-          {resourceSlot}
-        </Tabs.Content>
-
-        <Tabs.Content value="plugins" className="auxiliary-deck-panel">
-          {pluginsSlot}
-        </Tabs.Content>
-
-        <Tabs.Content value="memory" className="auxiliary-deck-panel">
-          {memorySlot}
-        </Tabs.Content>
-      </Tabs.Root>
-    </aside>
-    </PanelExpandContext.Provider>
+    surface("auxiliary", [HEADERLESS_VIEWS.has(activeView), activeView === "files", fileOpen, onClose], {
+      panelExpandContextProvider: () => widget(PanelExpandContext.Provider, { value: expand }),
+      auxiliaryDeck: () => dom<"aside">({
+        "aria-label": t("inspector.label"),
+        "data-auxiliary-view": activeView,
+        "data-expanded": expand?.expanded ? "true" : undefined,
+      }),
+      tabsRoot: () => widget(Tabs.Root, {
+        className: "auxiliary-deck-tabs",
+        size: "small",
+        contentLayout: "fill",
+        triggerLayout: "hug",
+        value: activeView,
+        onValueChange: (value) => onViewChange(value as AuxiliaryDeckView),
+      }),
+      tabsList: () => widget(Tabs.List, { "aria-label": t("inspector.views") }),
+      listedViewsRows: () => listedViews.map((view) => {
+        // 진행 중(pending|running)인 SubAgent만 센다. 완료/실패는 아카이브 패널의 몫이다.
+        const liveCount = view === "subagents"
+          ? liveSubagents.filter((snapshot) => snapshot.status === "pending" || snapshot.status === "running").length
+          : 0;
+        return (
+          <Tabs.Trigger
+            key={view}
+            value={view}
+            aria-label={liveCount > 0 ? `${viewLabels[view]} (${t("workbench.runningCount", { count: liveCount })})` : undefined}
+          >
+            <span className="auxiliary-deck-tab-label">{viewLabels[view]}</span>
+            {liveCount > 0 && (
+              <Badge size="medium" variant="weak" tone="neutral" aria-hidden="true">
+                {liveCount}
+              </Badge>
+            )}
+          </Tabs.Trigger>
+        );
+      }),
+      menuRoot: () => widget(Menu.Root, { placement: "bottom-end", strategy: "fixed" }),
+      menuTrigger: () => widget(Menu.Trigger, { asChild: true }),
+      more: () => widget(ActionButton, {
+        className: "auxiliary-deck-more",
+        variant: "ghost",
+        size: "small",
+        layout: "iconOnly",
+        "aria-label": t("inspector.more"),
+        title: t("inspector.more"),
+      }),
+      icon: () => widget(Icon, {
+        size: "16px",
+        svg: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /><circle cx="5" cy="12" r="1" /></svg>,
+      }),
+      menuPositioner: () => widget(Menu.Positioner, {}),
+      menuContent: () => widget(Menu.Content, { "aria-label": t("inspector.more") }),
+      menuGroup: () => widget(Menu.Group, {}),
+      oVERFLOWVIEWSRows: () => OVERFLOW_VIEWS.map((view) => (
+        <Menu.Item
+          key={view}
+          role="menuitemradio"
+          aria-checked={activeView === view}
+          onClick={() => onViewChange(view)}
+        >
+          <Menu.ItemBody><Menu.ItemLabel>{viewLabels[view]}</Menu.ItemLabel></Menu.ItemBody>
+        </Menu.Item>
+      )),
+      panelExpandToggle: () => widget(PanelExpandToggle, { className: "auxiliary-deck-expand" }),
+      close: () => widget(ActionButton, {
+        className: "auxiliary-deck-close",
+        variant: "ghost",
+        size: "small",
+        layout: "iconOnly",
+        onClick: closeDeck,
+        "aria-label": closeLabel ?? t("inspector.hide"),
+        title: closeLabel ?? t("inspector.hide"),
+      }),
+      icon2: () => widget(Icon, {
+        size: "16px",
+        svg: <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" /></svg>,
+      }),
+      widthReadout: () => widthReadout,
+      turn: () => widget(Tabs.Content, { value: "turn", className: "auxiliary-deck-panel" }),
+      turnSlot: () => turnSlot,
+      process: () => widget(Tabs.Content, { value: "process", className: "auxiliary-deck-panel" }),
+      processSlot: () => processSlot,
+      efficiency: () => widget(Tabs.Content, { value: "efficiency", className: "auxiliary-deck-panel" }),
+      efficiencySlot: () => efficiencySlot,
+      subagents: () => widget(Tabs.Content, { value: "subagents", className: "auxiliary-deck-panel" }),
+      subagentArchivePanel: () => widget(SubagentArchivePanel, {
+        title: viewLabels.subagents,
+        sessionId,
+        sessionPath,
+        sessionCwd,
+        liveSubagents,
+        client: subagentClient,
+        visible: visible && activeView === "subagents",
+        selection: selectedMaker,
+        onSelectionChange: onSelectMaker,
+        onReturnToOrigin: onReturnToDispatch,
+        onOpenFile,
+      }),
+      files: () => widget(Tabs.Content, { value: "files", className: "auxiliary-deck-panel" }),
+      fileSlot: () => fileSlot,
+      sideChat: () => widget(Tabs.Content, { value: "sidechat", className: "auxiliary-deck-panel" }),
+      sideChatSlot: () => sideChatSlot,
+      resource: () => widget(Tabs.Content, { value: "resource", className: "auxiliary-deck-panel" }),
+      resourceSlot: () => resourceSlot,
+      plugins: () => widget(Tabs.Content, { value: "plugins", className: "auxiliary-deck-panel" }),
+      pluginsSlot: () => pluginsSlot,
+      memory: () => widget(Tabs.Content, { value: "memory", className: "auxiliary-deck-panel" }),
+      memorySlot: () => memorySlot,
+    })
   );
 }

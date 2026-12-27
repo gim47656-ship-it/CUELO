@@ -3,7 +3,7 @@ import { isTodoToolName, readTrackerPhases, resolveTodoSnapshot, type TodoPhase 
 import { extractTurnWrittenFiles, type WrittenFile } from "@/lib/turn-written-files";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, OpenRequestEvidence, ToolCallContent, ToolResultMessage, TrackerTodoRecords } from "@/lib/types";
 import { continuesRequest } from "./delivery";
-import { deriveWorkFlow, readCheckRun, readCiSuccessHeads, type CheckRun, type CiSuccessHead, type JobNotice, type WorkFlow } from "./work-flow";
+import { requestEvidence, readCheckRun, readCiSuccessHeads, type CheckRun, type CiSuccessHead, type JobNotice, type WorkFlow } from "./work-flow";
 
 /**
  * 끝난 턴 하나의 관측 요약: 실제로 쓴 파일, 실제로 실행한 검사 명령과 그 판정, 그 턴이 띄운 발주.
@@ -260,10 +260,11 @@ export function summarizeRequest(
   const blocks = collectTurnBlocks(messages, from, to);
   const todo = lastRequestTodo(messages, toolResults, from, to);
   return {
-    ...summarizeTurn(blocks, toolResults, cwd),
+    ...requestEvidence(blocks, toolResults, priorCiHeads, cwd, collectJobNotices(messages, from, to)),
+    files: extractTurnWrittenFiles(blocks, toolResults, cwd),
+    dispatchCalls: blocks.filter((block): block is ToolCallContent => block.type === "toolCall" && block.toolName === "task"),
     remaining: todo ? remainingTasks(todo) : null,
     span: readTurnSpan(messages, from, to),
-    flow: deriveWorkFlow(blocks, toolResults, false, priorCiHeads, cwd, collectJobNotices(messages, from, to)),
   };
 }
 

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useMemo } from "react";
-import { ComposerStartPlace, type StartPlaceProject } from "../ChatInput";
+import { ComposerStartPlace, type StartPlaceProject } from "../chat-input/StartPlace";
 import { getFileName } from "@/lib/file-paths";
 import type { SessionInfo } from "@/lib/types";
 

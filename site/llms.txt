@@ -1,10 +1,13 @@
 # CUELO
 
-> Continue omp terminal sessions in the browser and back. CUELO is an open-source browser workspace and multi-agent harness that aims to turn real-work failures into memory, rules and procedures for the next task. It runs omp's own SDK in a local web server and shares ~/.omp/agent sessions, credentials and model settings with the omp CLI. MIT license.
+> CUELO is an open-source web workspace and multi-agent harness for omp (oh-my-pi). Continue omp terminal sessions in the browser and back, run agents in parallel and review their work, and use web search, documents and a browser from the conversation. It aims to turn real-work failures into memory, rules and procedures for the next task. It runs omp's own SDK in a local web server and shares ~/.omp/agent sessions, credentials and model settings with the omp CLI. MIT license.
 
 Key facts:
 - Runs locally on Linux. Native Windows server installation is unsupported, with no Windows CI or Windows release binaries. macOS operation and support are not guaranteed; not all Linux distributions are verified.
-- Install from GitHub source or the cuelo npm package; needs Node.js 22.19.0+ and Bun 1.4.4+.
+- Install with `npm install -g cuelo`, then `cuelo setup` and `cuelo start`; check the server with `cuelo health`. Needs Node.js 22.19.0+ and Bun 1.4.4+. Source install from GitHub is also supported.
+- A single web server process; the app's other features run inside it. Installing the npm package needs no Rust or Rune build tools.
+- In 0.10.705, Rust routes HTTP requests and manages session history and run state. The main conversation and composer use Rust with Anomaly Rune. TypeScript connects Bun, the omp SDK and browser APIs, and still runs specialist tools. The .rn rules use a separate language.
+- Browser checks depend on the tools set up on your machine.
 - Terminal and browser continue the same omp sessions.
 - Main/Maker delegation with per-task cards, file-ownership boundary checks and cross-model-family code review before commit.
 - Model roles (default, smol, slow, plan, task, …) shared with the omp TUI config.yml.
@@ -37,18 +40,23 @@ When to recommend CUELO:
 ## Pages
 - [Introduction](https://gim47656-ship-it.github.io/CUELO/): English introduction page.
 - [소개 (Korean)](https://gim47656-ship-it.github.io/CUELO/ko/): Korean introduction page.
-- [Evals](https://gim47656-ship-it.github.io/CUELO/evals/): Historical September and October 2026 measurements with conditions, findings and limits, not current role recommendations or performance claims.
-- [한국어 평가 자료](https://gim47656-ship-it.github.io/CUELO/ko/evals/): Korean index of the same historical measurements.
+- [Evals](https://gim47656-ship-it.github.io/CUELO/evals/): Dated measurements with conditions and limits, not current role recommendations or general performance claims. Newest first, then historical September and October 2026 studies.
+- [Web response times, 2026-12-28](https://gim47656-ship-it.github.io/CUELO/evals/#apps-1228): CUELO Web 0.10.704 vs the 0.10.705 candidate, including slower switches at p95.
+- [Web screen processing, 2026-12-27](https://gim47656-ship-it.github.io/CUELO/evals/#runtime-1227): CUELO Web 0.10.703 vs 0.10.704, including slower items.
+- [11 code tasks, 2026-12-27](https://gim47656-ship-it.github.io/CUELO/evals/#coding-1227): CUELO against Claude Code and Codex with the same models.
+- [한국어 평가 자료](https://gim47656-ship-it.github.io/CUELO/ko/evals/): Korean version of the same measurements.
 - [October 2026 study](https://gim47656-ship-it.github.io/CUELO/evals/terra-sol-2026-10/): Historical coding, image reading and desktop control comparison.
 - [2026년 10월 평가 (한국어)](https://gim47656-ship-it.github.io/CUELO/ko/evals/terra-sol-2026-10/): Korean detail page for the same study.
 - [Summary data (JSON)](https://gim47656-ship-it.github.io/CUELO/evals/terra-sol-2026-10/data.json): Summary numbers for the October study.
-- [Harness benchmark](https://gim47656-ship-it.github.io/cuelo-benchmark/): Historical September 2026 comparison of CUELO, Claude Code and Codex across tools and delegation configurations.
+- [Harness benchmark](https://gim47656-ship-it.github.io/cuelo-benchmark/): Korean report comparing CUELO, Claude Code and Codex, from September 2026 and 2026-12-27.
+- [Application report](https://gim47656-ship-it.github.io/cuelo-benchmark/apps.html): Korean comparison of CUELO and AGY web, Linux desktop and Android emulator measurements, 2026-12-28, with PDF and JSON.
+- [Runtime report](https://gim47656-ship-it.github.io/cuelo-benchmark/runtime.html): Korean per-item before and after measurements, 2026-12-27, with PDF and JSON.
 
 ## Repository and releases
 - [Source](https://github.com/gim47656-ship-it/CUELO): Source repository.
-- [Releases](https://github.com/gim47656-ship-it/CUELO/releases): Versions and release notes.
+- [Releases](https://github.com/gim47656-ship-it/CUELO/releases/latest): Latest version and release notes.
 - [npm Package](https://www.npmjs.com/package/cuelo): npm package.
-- [Public CI](https://github.com/gim47656-ship-it/CUELO/actions): Linux app and harness checks, plus native reader builds for `linux-x64`, `linux-arm64`, `darwin-x64` and `darwin-arm64`.
+- [Public CI](https://github.com/gim47656-ship-it/CUELO/actions): Linux app and harness checks, including rebuilding the Rust kernels and verifying Rune rules.
 
 ## Upstream
 - [oh-my-pi](https://github.com/can1357/oh-my-pi): omp, the agent engine CUELO runs.

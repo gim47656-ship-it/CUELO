@@ -26,7 +26,8 @@ const host = {
   live: (): LiveUse[] => [...getLiveSessionWorktreeUses(), ...Array.from(pending, ([id, cwd]) => ({ id, cwd }))],
   // Read at call time: inside the rpc-manager -> registry -> wrapper -> runtime cycle the bundled facade export is still undefined here.
   reserve: (path: string) => reserveWorktreeRemoval(path),
-  agentDir: getAgentDir(),
+  // Match the owner selectSessionWorktree records, also when the agent directory changed after import.
+  get agentDir() { return getAgentDir(); },
 };
 export async function startSessionWithWorktree(
   requestId: string | undefined,

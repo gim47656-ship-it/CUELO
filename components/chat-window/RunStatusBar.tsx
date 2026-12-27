@@ -1,4 +1,5 @@
 "use client";
+import { required, surface, dom, widget } from "@/components/workbench";
 
 import { useEffect, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
@@ -54,22 +55,14 @@ export function RunStatusBar({ activity, stage, startedAt, counts, onOpen }: {
   onOpen?: () => void;
 }) {
   const { t } = useI18n();
-  const body = (
-    <>
-      <span className="workbench-lamp" data-kind={activity.kind === "question" ? "input" : undefined} aria-hidden="true" />
-      <span className="run-status-activity">{activityLabel(activity, t)}</span>
-      {stage && <span className="run-status-stage">{stage}</span>}
-      <span className="run-status-numbers">
-        {startedAt !== null && <Elapsed since={startedAt} />}
-        {counts && `${startedAt === null ? "" : " · "}${t("chat.runStatus.toolCalls", { count: counts.toolCalls })} · ${t("chat.runStatus.files", { count: counts.files })}`}
-      </span>
-    </>
-  );
-  if (!onOpen) return <div className="run-status-bar">{body}</div>;
-  return (
-    <button type="button" className="run-status-bar" title={t("chat.runStatus.open")} onClick={onOpen}>
-      {body}
-      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>
-    </button>
-  );
+  return surface("run_status", [onOpen, stage, startedAt !== null, counts], {
+    open: () => dom<"button">({ title: t("chat.runStatus.open"), onClick: onOpen }),
+    lamp: () => dom<"span">({ "data-kind": activity.kind === "question" ? "input" : undefined }),
+    label: () => activityLabel(activity, t),
+    stage: () => stage,
+    elapsed: () => widget(Elapsed, { since: required(startedAt) }),
+    calls: () => t("chat.runStatus.toolCalls", { count: required(counts).toolCalls }),
+    files: () => t("chat.runStatus.files", { count: required(counts).files }),
+    icon: () => <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6" /></svg>,
+  });
 }

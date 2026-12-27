@@ -1,3 +1,4 @@
+import { required, surface, dom, widget } from "@/components/workbench";
 import { useState, useRef, useEffect, useMemo, useLayoutEffect } from "react";
 import type { OpenFileHandler } from "@/lib/file-links";
 import { copyText } from "@/lib/clipboard";
@@ -180,178 +181,158 @@ export function AssistantMessageView({
   if (blocks.length === 0 && !isStreaming && !providerError) return null;
 
   return (
-    <div
-      className={`message-assistant${isStreaming ? " is-streaming" : ""}`}
-      style={{ marginBottom: 16 }}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-    >
-      {/* 누가 이 답을 만들었는가: 계정(서비스 아이콘 + 계정 이름) 다음에 provider · 모델.
-          계정을 특정하지 못하면 앞의 둘이 빠지고 provider · 모델만 남는다. */}
-      <div
-        className="message-assistant-role"
-        style={{
+    surface("answer", [
+        message.provider,
+        account,
+        nativeVoice,
+        providerLabel === account?.alias,
+        replyTranslation,
+        translatedReply,
+        providerError,
+        recoveredError,
+        message.stopReason === "length",
+        hasTurnSummary,
+        writtenFiles,
+        Boolean(writtenFiles?.length),
+        message.usage,
+        isStreaming,
+        usageOpen,
+        Math.round(estimatedTokens) > 0,
+        textContent,
+        copied,
+        time
+    ], {
+      answer: () => dom<"div">({
+        className: `message-assistant${isStreaming ? " is-streaming" : ""}`,
+        style: { marginBottom: 16 },
+        onMouseEnter: () => setHovered(true),
+        onMouseLeave: () => setHovered(false),
+      }),
+      messageAssistantRole: () => dom<"div">({
+        style: {
           fontSize: 11,
           color: "var(--text-dim)",
           marginBottom: 2,
           display: "flex",
           alignItems: "center",
           gap: 9,
-        }}
-      >
-        {message.provider && (
-          <>
-            {account && <ProviderIcon id={account.provider} size={18} />}
-            {account && (
-              <span style={{ fontSize: 15, fontWeight: 600, color: "var(--text)" }}>{account.alias}</span>
-            )}
-            {nativeVoice && <span>{st("live.nativeVoice")}</span>}
-            {/* 모델 이름은 계속 보이되 계정 이름 옆의 보조 정보로 남는다. 계정 이름이 곧 서비스 이름이면 되풀이하지 않는다. */}
-            <span>{providerLabel === account?.alias ? modelLabel : `${providerLabel} · ${modelLabel}`}</span>
-          </>
-        )}
-        {/* Live token/throughput telemetry is not a per-message label; it
-            folds into the same usage disclosure as the settled numbers. */}
-      </div>
-
-      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {blockItems.map(({ block, originalIndex }, itemIndex) => {
-          if (translatedReply && block.type === "text") {
-            return itemIndex === firstTextIndex
-              ? <TranslatedReplyBody key={`${entryId ?? "stream"}-${originalIndex}`} translation={translatedReply.text} original={translatedReply.original} cwd={cwd} onOpenFile={onOpenFile} />
-              : null;
-          }
-          return <BlockView key={`${entryId ?? "stream"}-${originalIndex}`} block={block} toolResults={toolResults} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} runStartedAt={message.completedAt} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />;
-        })}
-        {replyTranslation && !translatedReply && (
-          <div className="reply-translation-note" style={{ fontSize: 12, color: "var(--text-dim)" }}>{replyTranslation.text}</div>
-        )}
-      </div>
-      {providerError && recoveredError ? (
-        <details
-          className="message-recovered-error"
-          style={{ marginTop: blocks.length > 0 ? 6 : 0, fontSize: 12, color: "var(--text-dim)" }}
-        >
-          <summary style={{ cursor: "pointer" }}>
-            {t("chat.recoveredError")} <span style={{ textDecoration: "underline" }}>{t("chat.recoveredErrorDetail")}</span>
-          </summary>
-          <div style={{ marginTop: 4, fontFamily: "var(--font-mono)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
-            {providerError}
-          </div>
-        </details>
-      ) : providerError && (
-        <div
-          role="alert"
-          style={{
-            marginTop: blocks.length > 0 ? 8 : 0,
-            padding: "7px 10px",
-            border: 0,
-            borderRadius: "var(--radius-control)",
-            background: "var(--danger-soft)",
-            color: "var(--danger)",
-            fontFamily: "var(--font-mono)",
-            fontSize: 12,
-            lineHeight: 1.5,
-            whiteSpace: "pre-wrap",
-            overflowWrap: "anywhere",
-          }}
-        >
-          {message.stopReason === "length" ? providerError : `Error: ${providerError}`}
-        </div>
-      )}
-
-      {!hasTurnSummary && writtenFiles && writtenFiles.length > 0 && (
-        <TurnWrittenFiles files={writtenFiles} onOpenFile={onOpenFile} />
-      )}
-
-      <div style={{
-        display: "flex", alignItems: "center", gap: 8, marginTop: 4,
-      }}>
-        {message.usage && !isStreaming && (
-          <button
-            type="button"
-            className="message-meta-action"
-            onClick={() => setUsageOpen((open) => !open)}
-            onFocus={() => setHovered(true)}
-            onBlur={() => setHovered(false)}
-            aria-expanded={usageOpen}
-            title={t("i18n.messageUsageTitle")}
-            style={{
-              padding: "3px 8px", height: 22,
-              background: "none", border: "none", borderRadius: "var(--radius-control)",
-              color: usageOpen ? "var(--text-muted)" : "var(--text-dim)",
-              cursor: "pointer",
-              fontSize: 11, fontWeight: 400,
-              whiteSpace: "nowrap",
-              opacity: hovered || usageOpen ? 1 : 0,
-              pointerEvents: hovered || usageOpen ? "auto" : "none",
-              transition: "opacity 0.12s, color 0.12s",
-            }}
-          >
-            {usageOpen ? formatUsage(message.usage) : t("i18n.messageUsage")}
-          </button>
-        )}
-        {isStreaming && Math.round(estimatedTokens) > 0 && (
-          <button
-            type="button"
-            className="message-meta-action"
-            onClick={() => setUsageOpen((open) => !open)}
-            aria-expanded={usageOpen}
-            title={t("i18n.estimatedTokens")}
-            style={{
-              padding: "3px 8px", height: 22,
-              background: "none", border: "none", borderRadius: "var(--radius-control)",
-              color: usageOpen ? "var(--text-muted)" : "var(--text-dim)",
-              cursor: "pointer",
-              fontSize: 11, fontWeight: 400,
-              whiteSpace: "nowrap",
-              fontVariantNumeric: "tabular-nums",
-            }}
-          >
-            {usageOpen
-              ? `~${Math.round(estimatedTokens)}${tps !== null ? ` · ${tps.toFixed(1)} t/s` : ""}`
-              : t("i18n.messageUsage")}
-          </button>
-        )}
-        {textContent && !isStreaming && (
-          <button
-            className="message-meta-action"
-            onClick={copyContent}
-             title={t("i18n.copyMessage")}
-            style={{
-              display: "flex", alignItems: "center", gap: 4,
-              padding: "3px 8px", height: 22,
-              background: "none", border: "none",
-              borderRadius: "var(--radius-control)",
-              color: copied ? "var(--accent)" : "var(--text-muted)",
-              cursor: "pointer",
-              fontSize: 11, fontWeight: 400,
-              whiteSpace: "nowrap",
-              opacity: hovered ? 1 : 0,
-              pointerEvents: hovered ? "auto" : "none",
-              transition: "opacity 0.12s, color 0.12s",
-            }}
-            onMouseEnter={(e) => { if (!copied) e.currentTarget.style.color = "var(--accent)"; }}
-            onMouseLeave={(e) => { if (!copied) e.currentTarget.style.color = "var(--text-muted)"; }}
-          >
-            {copied ? (
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="20 6 9 17 4 12" />
-              </svg>
-            ) : (
-              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-              </svg>
-            )}
-             {copied ? t("i18n.copied") : t("i18n.copy")}
-          </button>
-        )}
-        {time && !isStreaming && (
-          <span style={{ fontSize: 10, color: "var(--text-muted)", marginLeft: "auto" }}>{time}</span>
-        )}
-      </div>
-    </div>
+        },
+      }),
+      providerIcon: () => widget(ProviderIcon, { id: required(account).provider, size: 18 }),
+      accountName: () => dom<"span">({ style: { fontSize: 15, fontWeight: 600, color: "var(--text)" } }),
+      accountAlias: () => required(account).alias,
+      st: () => st("live.nativeVoice"),
+      modelLabel: () => modelLabel,
+      model: () => `${providerLabel} · ${modelLabel}`,
+      body: () => dom<"div">({ style: { display: "flex", flexDirection: "column", gap: 8 } }),
+      blockItemsRows: () => blockItems.map(({ block, originalIndex }, itemIndex) => {
+        if (translatedReply && block.type === "text") {
+          return itemIndex === firstTextIndex
+            ? <TranslatedReplyBody key={`${entryId ?? "stream"}-${originalIndex}`} translation={translatedReply.text} original={translatedReply.original} cwd={cwd} onOpenFile={onOpenFile} />
+            : null;
+        }
+        return <BlockView key={`${entryId ?? "stream"}-${originalIndex}`} block={block} toolResults={toolResults} isStreaming={isStreaming} streamingDuration={streamingDurations.get(originalIndex) ?? (block.type === "thinking" ? thinkingDurationFromFile : undefined)} toolCallDurations={toolCallDurations} runStartedAt={message.completedAt} cwd={cwd} onOpenFile={onOpenFile} sessionId={sessionId} entryId={entryId} blockIndex={originalIndex} />;
+      }),
+      replyTranslationNote: () => dom<"div">({ style: { fontSize: 12, color: "var(--text-dim)" } }),
+      replyTranslationText: () => required(replyTranslation).text,
+      messageRecoveredError: () => dom<"details">({
+        style: { marginTop: blocks.length > 0 ? 6 : 0, fontSize: 12, color: "var(--text-dim)" },
+      }),
+      summary: () => dom<"summary">({ style: { cursor: "pointer" } }),
+      detail: () => dom<"span">({ style: { textDecoration: "underline" } }),
+      recovery: () => dom<"div">({
+        style: { marginTop: 4, fontFamily: "var(--font-mono)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" },
+      }),
+      providerError: () => providerError,
+      error: () => dom<"div">({
+        style: {
+          marginTop: blocks.length > 0 ? 8 : 0,
+          padding: "7px 10px",
+          border: 0,
+          borderRadius: "var(--radius-control)",
+          background: "var(--danger-soft)",
+          color: "var(--danger)",
+          fontFamily: "var(--font-mono)",
+          fontSize: 12,
+          lineHeight: 1.5,
+          whiteSpace: "pre-wrap",
+          overflowWrap: "anywhere",
+        },
+      }),
+      errorText: () => `Error: ${providerError}`,
+      turnWrittenFiles: () => widget(TurnWrittenFiles, { files: required(writtenFiles), onOpenFile }),
+      meta: () => dom<"div">({
+        style: {
+          display: "flex", alignItems: "center", gap: 8, marginTop: 4,
+        },
+      }),
+      usageToggle: () => dom<"button">({
+        onClick: () => setUsageOpen((open) => !open),
+        onFocus: () => setHovered(true),
+        onBlur: () => setHovered(false),
+        "aria-expanded": usageOpen,
+        title: t("i18n.messageUsageTitle"),
+        style: {
+          padding: "3px 8px", height: 22,
+          background: "none", border: "none", borderRadius: "var(--radius-control)",
+          color: usageOpen ? "var(--text-muted)" : "var(--text-dim)",
+          cursor: "pointer",
+          fontSize: 11, fontWeight: 400,
+          whiteSpace: "nowrap",
+          opacity: hovered || usageOpen ? 1 : 0,
+          pointerEvents: hovered || usageOpen ? "auto" : "none",
+          transition: "opacity 0.12s, color 0.12s",
+        },
+      }),
+      formatUsage: () => formatUsage(required(message.usage)),
+      estimateToggle: () => dom<"button">({
+        onClick: () => setUsageOpen((open) => !open),
+        "aria-expanded": usageOpen,
+        title: t("i18n.estimatedTokens"),
+        style: {
+          padding: "3px 8px", height: 22,
+          background: "none", border: "none", borderRadius: "var(--radius-control)",
+          color: usageOpen ? "var(--text-muted)" : "var(--text-dim)",
+          cursor: "pointer",
+          fontSize: 11, fontWeight: 400,
+          whiteSpace: "nowrap",
+          fontVariantNumeric: "tabular-nums",
+        },
+      }),
+      estimate: () => `~${Math.round(estimatedTokens)}${tps !== null ? ` · ${tps.toFixed(1)} t/s` : ""}`,
+      copy: () => dom<"button">({
+        onClick: copyContent,
+        title: t("i18n.copyMessage"),
+        style: {
+          display: "flex", alignItems: "center", gap: 4,
+          padding: "3px 8px", height: 22,
+          background: "none", border: "none",
+          borderRadius: "var(--radius-control)",
+          color: copied ? "var(--accent)" : "var(--text-muted)",
+          cursor: "pointer",
+          fontSize: 11, fontWeight: 400,
+          whiteSpace: "nowrap",
+          opacity: hovered ? 1 : 0,
+          pointerEvents: hovered ? "auto" : "none",
+          transition: "opacity 0.12s, color 0.12s",
+        },
+        onMouseEnter: (e) => { if (!copied) e.currentTarget.style.color = "var(--accent)"; },
+        onMouseLeave: (e) => { if (!copied) e.currentTarget.style.color = "var(--text-muted)"; },
+      }),
+      copiedIcon: () => (
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="20 6 9 17 4 12" />
+        </svg>
+      ),
+      copyIcon: () => (
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </svg>
+      ),
+      timestamp: () => dom<"span">({ style: { fontSize: 10, color: "var(--text-muted)", marginLeft: "auto" } }),
+      time: () => time,
+    }, t)
   );
 }
 
@@ -360,29 +341,27 @@ function TranslatedReplyBody({ translation, original, cwd, onOpenFile }: { trans
   const { t } = useI18n();
   const [originalOpen, setOriginalOpen] = useState(false);
   return (
-    <div className="reply-translation" style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-      <SafeMarkdownBody cwd={cwd} onOpenFile={onOpenFile}>{translation}</SafeMarkdownBody>
-      <button
-        type="button"
-        onClick={() => setOriginalOpen((open) => !open)}
-        aria-expanded={originalOpen}
-        style={{
+    surface("translated_reply", [originalOpen], {
+      replyTranslation: () => dom<"div">({ style: { display: "flex", flexDirection: "column", gap: 4 } }),
+      safeMarkdownBody: () => widget(SafeMarkdownBody, { cwd, onOpenFile }),
+      translation: () => translation,
+      button: () => dom<"button">({
+        onClick: () => setOriginalOpen((open) => !open),
+        "aria-expanded": originalOpen,
+        style: {
           alignSelf: "flex-start",
           padding: "2px 0",
           background: "none", border: "none",
           color: "var(--text-dim)",
           cursor: "pointer",
           fontSize: 11,
-        }}
-      >
-        {originalOpen ? t("i18n.hideOriginalReply") : t("i18n.showOriginalReply")}
-      </button>
-      {originalOpen && (
-        <div className="reply-translation-original" style={{ padding: "8px 10px", borderRadius: "var(--radius-control)", background: "var(--bg-subtle)", color: "var(--text-muted)" }}>
-          <SafeMarkdownBody cwd={cwd} onOpenFile={onOpenFile}>{original}</SafeMarkdownBody>
-        </div>
-      )}
-    </div>
+        },
+      }),
+      replyTranslationOriginal: () => dom<"div">({
+        style: { padding: "8px 10px", borderRadius: "var(--radius-control)", background: "var(--bg-subtle)", color: "var(--text-muted)" },
+      }),
+      original: () => original,
+    }, t)
   );
 }
 

@@ -3,25 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CUELO: omp 터미널 세션을 브라우저에서 이어 가기</title>
-<meta name="description" content="터미널의 omp 세션을 브라우저에서 이어 가고 다시 돌아옵니다. CUELO는 작업 중 겪은 실패를 기억, 규칙, 절차로 남겨 다음 작업에 반영하려는 오픈소스 작업 공간이자 하네스입니다.">
+<title>CUELO: omp 코딩 에이전트용 브라우저 작업 공간</title>
+<meta name="description" content="omp(oh-my-pi)용 로컬 웹 작업 공간입니다. 터미널 세션을 브라우저에서 이어 가고, 여러 에이전트에게 일을 나눠 맡긴 뒤 바뀐 파일과 검사 결과를 확인하세요. 오픈소스이며 Linux에서 개발합니다.">
 <meta name="robots" content="index, follow">
 <link rel="canonical" href="https://gim47656-ship-it.github.io/CUELO/ko/">
 <link rel="alternate" hreflang="en" href="https://gim47656-ship-it.github.io/CUELO/">
 <link rel="alternate" hreflang="ko" href="https://gim47656-ship-it.github.io/CUELO/ko/">
 <link rel="alternate" hreflang="x-default" href="https://gim47656-ship-it.github.io/CUELO/">
 <link rel="describedby" type="text/plain" href="https://gim47656-ship-it.github.io/CUELO/llms.txt">
-<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#111317" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fbfcfc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c2224" media="(prefers-color-scheme: dark)">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="CUELO">
-<meta property="og:title" content="CUELO: omp 터미널 세션을 브라우저에서 이어 가기">
-<meta property="og:description" content="터미널의 omp 세션을 브라우저에서 이어 가고 다시 돌아옵니다. CUELO는 작업 중 겪은 실패를 기억, 규칙, 절차로 남겨 다음 작업에 반영하려는 오픈소스 작업 공간이자 하네스입니다.">
+<meta property="og:title" content="CUELO: omp 코딩 에이전트용 브라우저 작업 공간">
+<meta property="og:description" content="omp(oh-my-pi)용 로컬 웹 작업 공간입니다. 터미널 세션을 브라우저에서 이어 가고, 여러 에이전트에게 일을 나눠 맡긴 뒤 바뀐 파일과 검사 결과를 확인하세요. 오픈소스이며 Linux에서 개발합니다.">
 <meta property="og:url" content="https://gim47656-ship-it.github.io/CUELO/ko/">
-<meta property="og:image" content="https://gim47656-ship-it.github.io/CUELO/assets/apple-touch-icon.png">
+<meta property="og:image" content="https://gim47656-ship-it.github.io/CUELO/assets/og-ko.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="CUELO 0.10.705 화면. 왼쪽에 대화 목록, 가운데에 요청과 검수 결과, 오른쪽에 대화 정보가 있습니다.">
 <meta property="og:locale" content="ko_KR">
 <meta property="og:locale:alternate" content="en_US">
-<meta name="twitter:card" content="summary">
+<meta name="twitter:card" content="summary_large_image">
 <link rel="icon" type="image/png" href="../assets/icon-64.png">
 <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
 <link rel="stylesheet" href="../assets/site.css">
@@ -31,13 +34,13 @@
   "@context": "https://schema.org",
   "@type": "SoftwareSourceCode",
   "name": "CUELO",
-  "description": "터미널의 omp 세션을 브라우저에서 이어 가고 다시 돌아옵니다. CUELO는 작업 중 겪은 실패를 기억, 규칙, 절차로 남겨 다음 작업에 반영하는 것을 목표로 합니다. omp(oh-my-pi)를 위한 오픈소스 AI 코딩 에이전트 작업 공간이자 하네스로, 웹 앱이 omp SDK를 서버 안에서 실행하고 omp CLI와 같은 ~/.omp/agent 세션, 계정, 모델 설정을 공유합니다.",
+  "description": "omp(oh-my-pi)용 로컬 웹 작업 공간입니다. 터미널 세션을 브라우저에서 이어 가고, 여러 에이전트에게 일을 나눠 맡긴 뒤 바뀐 파일과 검사 결과를 확인하세요. 오픈소스이며 Linux에서 개발합니다.",
   "url": "https://gim47656-ship-it.github.io/CUELO/ko/",
   "codeRepository": "https://github.com/gim47656-ship-it/CUELO",
-  "programmingLanguage": "TypeScript",
+  "programmingLanguage": ["TypeScript", "Rust", "Rune"],
   "runtimePlatform": "Bun",
   "license": "https://github.com/gim47656-ship-it/CUELO/blob/main/LICENSE",
-  "image": "https://gim47656-ship-it.github.io/CUELO/assets/apple-touch-icon.png",
+  "image": "https://gim47656-ship-it.github.io/CUELO/assets/og-ko.jpg",
   "inLanguage": ["ko", "en"],
   "isBasedOn": "https://github.com/ddallabenetta/omp-web",
   "keywords": ["AI 코딩 에이전트", "에이전트 하네스", "멀티 에이전트", "omp", "oh-my-pi", "모델 라우팅", "개발 도구"]
@@ -49,12 +52,12 @@
 
 <header class="site-head">
   <div class="wrap">
-    <a class="brand" href="./">CUELO</a>
+    <a class="brand" href="./"><img src="../assets/icon-64.png" width="24" height="24" alt="">CUELO</a>
     <nav class="site-nav" aria-label="주요 메뉴">
       <ul>
-        <li class="nav-run"><a href="#run">설치와 실행</a></li>
+        <li class="nav-run"><a href="#run">설치</a></li>
         <li><a href="evals/">평가 자료</a></li>
-        <li><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">하네스 문서</a></li>
+        <li><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">문서</a></li>
         <li><a href="https://github.com/gim47656-ship-it/CUELO">GitHub</a></li>
         <li><a href="../" hreflang="en" lang="en">English</a></li>
       </ul>
@@ -65,150 +68,232 @@
 <main id="main">
   <div class="hero">
     <div class="wrap">
-      <h1>
-        <span class="word">CUELO</span>
-        <span class="what">omp 터미널 세션을 브라우저에서 이어 가고 다시 돌아오기</span>
-      </h1>
-      <p class="lede">터미널의 <a href="https://github.com/can1357/oh-my-pi">omp (oh-my-pi)</a>에서 시작한 코드 수정 대화를 브라우저에서 이어 가세요. 같은 계정과 모델 설정으로 어떤 파일이 바뀌었고 어떤 검사를 통과했는지 확인할 수 있습니다.</p>
-      <div class="actions">
-        <a class="btn primary" href="#run">설치와 실행</a>
-        <a class="btn" href="https://github.com/gim47656-ship-it/CUELO">GitHub</a>
-        <a class="bench-link" href="evals/">벤치마크</a>
+      <div class="hero-text">
+        <h1>omp 작업을 맡기고 브라우저에서 결과를 확인하세요</h1>
+        <div>
+          <p class="lede">CUELO는 <a href="https://github.com/can1357/oh-my-pi">omp(oh-my-pi)</a>용 로컬 웹 작업 공간입니다. 터미널에서 쓰던 세션과 계정, 모델 설정을 그대로 열고 어떤 파일이 바뀌었는지, 어떤 검사를 통과했는지 보여 줍니다.</p>
+          <div class="actions">
+            <a class="btn primary" href="#run">CUELO 설치하기</a>
+            <a class="btn" href="https://github.com/gim47656-ship-it/CUELO">GitHub에서 보기</a>
+          </div>
+        </div>
       </div>
-      <p class="status">Linux에서 로컬로 실행합니다. GitHub 소스 또는 npm의 <a href="https://www.npmjs.com/package/cuelo">cuelo 패키지</a>로 설치하며 Node.js와 Bun이 필요합니다.</p>
+
+      <div class="tour">
+        <div class="stage">
+          <picture>
+            <source media="(max-width: 720px)" srcset="../assets/workflow-ko.webp" width="864" height="1600">
+            <img src="../assets/workspace-ko.webp" width="2960" height="1602" fetchpriority="high" alt="CUELO 0.10.705 대화 화면. README 수정 요청과 두 Maker가 나눠 맡은 설치 가이드와 측정 표의 검수 결과가 보입니다.">
+          </picture>
+        </div>
+        <fieldset class="views">
+          <legend class="vh">화면에서 볼 부분</legend>
+          <div class="whole">
+            <input type="radio" name="view" id="view-all" checked aria-labelledby="n-all" aria-describedby="d-all">
+            <label for="view-all"><strong id="n-all">전체</strong><span id="d-all">대화 목록, 대화 내용, 대화 정보를 한 화면에서 봅니다.</span></label>
+          </div>
+          <div>
+            <input type="radio" name="view" id="view-ask" aria-labelledby="n-ask" aria-describedby="d-ask">
+            <label for="view-ask"><strong id="n-ask">요청</strong><span id="d-ask">README와 두 언어의 성능 표를 함께 고쳐 달라는 요청입니다.</span></label>
+          </div>
+          <div>
+            <input type="radio" name="view" id="view-split" aria-labelledby="n-split" aria-describedby="d-split">
+            <label for="view-split"><strong id="n-split">두 에이전트의 분담</strong><span id="d-split">두 Maker가 설치 가이드와 측정 표를 나누어 맡았습니다.</span></label>
+          </div>
+          <div>
+            <input type="radio" name="view" id="view-result" aria-labelledby="n-result" aria-describedby="d-result">
+            <label for="view-result"><strong id="n-result">검수 결과</strong><span id="d-result">Main이 표 수치와 링크를 대조한 결과를 보여 줍니다.</span></label>
+          </div>
+        </fieldset>
+        <p class="caption">예시 기록을 실제 0.10.705에 불러온 화면입니다. 실시간 실행 장면이나 사용자의 대화가 아닙니다.</p>
+      </div>
     </div>
   </div>
 
-  <section aria-labelledby="purpose">
-    <div class="wrap">
-      <h2 id="purpose">CUELO의 목적</h2>
-      <ol class="loop">
-        <li><strong>실제로 일어난 일을 기록</strong><p>관측한 실패와 막힘을 있는 그대로 남깁니다.</p></li>
-        <li><strong>원인인 부분만 수정</strong><p>기억·규칙·절차 가운데 원인이 된 곳만 바꿉니다.</p></li>
-        <li><strong>다음 작업에 반영</strong><p>다음 작업이 그 변경을 알고 시작합니다.</p></li>
-        <li><strong>재발했는지 확인</strong><p>문제가 다시 나오지 않아야 개선으로 봅니다. 다시 나오면 1단계로 돌아갑니다.</p></li>
-      </ol>
-      <p class="note">기록을 저장했다는 이유만으로 개선이 끝났다고 보지 않습니다. 이 흐름은 프로젝트가 지향하는 목표이며, 측정된 성과를 뜻하지 않습니다.</p>
+  <section aria-labelledby="review">
+    <div class="wrap split">
+      <div>
+        <h2 id="review">실행이 끝나도 검수를 따로 거칩니다</h2>
+        <p>작업 카드에는 에이전트가 실행을 마쳤는지와 Main이 결과를 수용했는지가 따로 나옵니다. 그 작업에서 바뀐 파일도 카드에서 봅니다.</p>
+      </div>
+      <dl class="roles">
+        <div><dt>Main</dt><dd>요청을 읽고 따로 할 수 있는 일은 나눠 맡깁니다. 결과마다 수용할지 돌려보낼지 정합니다.</dd></div>
+        <div><dt>Maker</dt><dd>맡은 부분을 구현하고 검사합니다. 서로 기다릴 필요가 없으면 동시에 일합니다. 배정받은 파일을 벗어나는지는 가드가 확인합니다.</dd></div>
+        <div><dt>검토자</dt><dd>위험이 큰 코드 변경을 커밋 전에 읽습니다. 코드를 쓴 모델과 다른 계열의 모델이 맡습니다.</dd></div>
+        <div><dt>사용자</dt><dd>바뀐 파일과 검사 결과를 읽고 브라우저에서 이어 가거나 터미널로 돌아갑니다.</dd></div>
+      </dl>
     </div>
   </section>
 
-  <section aria-labelledby="differs">
-    <div class="wrap">
-      <h2 id="differs">CUELO의 작업 방식</h2>
-      <p>CUELO는 omp(oh-my-pi)용 웹 UI이자, 일을 나누어 맡기고 그 과정을 들여다볼 수 있는 멀티 에이전트 하네스입니다. 따로 떨어진 대화 앱으로 바꾸지 않고 쓰던 터미널 작업 흐름을 그대로 이어 갑니다.</p>
-      <ul>
-        <li><strong>CLI와 같은 세션</strong> — CUELO는 로컬 웹 서버 안에서 omp SDK를 직접 실행하고, 터미널 CLI와 같은 <code>~/.omp/agent</code> 세션·계정·모델 설정을 씁니다. CLI 화면 출력을 긁어 오는 방식이 아니어서 터미널에서 시작한 세션을 브라우저에서 이어 가고 다시 터미널로 돌아갈 수 있습니다.</li>
-        <li><strong>들여다볼 수 있는 위임</strong> — Main 에이전트가 요구사항과 최종 판단을 맡고 세부 작업을 Maker 에이전트에게 나누어 맡기며, 가드가 배정된 파일 경계를 확인합니다. 맡긴 작업마다 실시간 상태, 바뀐 파일, Main의 검수 판정이 카드로 보이고, 한 모델 계열이 쓴 코드를 커밋 전에 다른 계열 모델이 검토하게 할 수 있습니다.</li>
-        <li><strong>예약 보수:</strong> 일반 세션은 백그라운드에서 프로젝트를 스스로 고치지 않습니다. 선택적으로 예약하는 야간 세션은 별도 git worktree에서 열린 이슈와 근거 있는 개선을 검토하고, 두 세션 이상에서 확인한 복구 절차를 스킬 작성 재료로 씁니다. 아침 요약을 남기고 변경을 릴리스로 게시하되 어떤 PC에도 설치하거나 서버를 재시작하지 않습니다. 예약 동기화가 설정된 PC에서는 아침 세션이 공개 CI를 통과한 새 릴리스를 설치합니다.</li>
-        <li><strong>켜고 끄는 플러그인</strong> — 플러그인은 매니페스트와 선택 항목인 도구, 확장, 샌드박스 사이드 패널을 묶은 폴더로 프로필과 함께 설치됩니다. 에이전트는 새 플러그인을 저장소에 바로 쓰고 검사와 검토를 거쳐 릴리스합니다. 오른쪽 덱에서 바꾼 상태는 새 세션이나 유휴 상태의 <code>/reload</code>부터 적용됩니다. 이때 서버가 아니라 세션을 다시 시작합니다. 설정에서 관리하는 별도의 omp 플러그인은 다릅니다. 이미 불러온 플러그인을 끄려면 CUELO 런타임을 재시작해야 하며 <code>/reload</code>로는 해제되지 않습니다.</li>
+  <section class="band" aria-labelledby="ask">
+    <div class="wrap split">
+      <div>
+        <h2 id="ask">문서 대조와 브라우저 확인도 맡기세요</h2>
+        <p>에이전트는 직접 준비한 도구와 허용한 권한 안에서 일합니다. 브라우저 확인에는 내 PC에 브라우저 도구가 있어야 합니다.</p>
+      </div>
+      <ul class="asks">
+        <li><blockquote>이 보고서의 수치를 근거 표와 대조해 줘.</blockquote><p>서로 다른 수치와 각각의 출처를 확인하세요.</p></li>
+        <li><blockquote>가입 양식을 좁은 화면으로 열어서 입력하고 끝까지 진행해 줘.</blockquote><p>입력한 값과 마지막 화면을 확인하세요.</p></li>
+        <li><blockquote>웹에서 지금 설치 방법을 찾아 우리 안내서를 고쳐 줘.</blockquote><p>참고한 링크와 바뀐 파일을 확인하세요.</p></li>
       </ul>
     </div>
   </section>
 
-  <section aria-labelledby="parts">
-    <div class="wrap">
-      <h2 id="parts">한 저장소의 두 부분</h2>
-      <div class="parts">
-        <div>
-          <h3>작업 공간</h3>
-          <p class="where">웹 앱 · 저장소 루트</p>
-          <h4>세션과 모델</h4>
-          <ul>
-            <li>프로젝트별로 지난 omp 세션을 찾아 이어 가고, 실시간 대화에서 도구 호출과 비용, 컨텍스트 사용량을 봅니다.</li>
-            <li>이전 메시지에서 갈래를 나누거나 별도 세션으로 fork합니다. 저장소가 이미 사용 중이면 새 세션은 별도 Git worktree에서 시작합니다.</li>
-            <li>역할(<code>default</code>, <code>smol</code>, <code>slow</code>, <code>plan</code>, <code>task</code> 등)별 모델을 TUI와 같은 <code>config.yml</code>로 지정하고 전환합니다.</li>
-          </ul>
-          <h4>도구</h4>
-          <ul>
-            <li>provider와 <code>models.yml</code>, 플러그인, 스킬을 관리하고, 파일을 미리 보거나 Git worktree를 전환합니다.</li>
-            <li>공개 GitHub 저장소의 외부 스킬을 설치하거나 업데이트할 때 SkillSpector로 정적 검사를 합니다. 경고가 있거나 검사기가 없으면 설치 전에 확인을 받습니다.</li>
-            <li>내 서비스의 보안 문제를 점검합니다. 먼저 고칠 문제와 확인하지 못한 항목을 보여 주고, 운영자가 직접 확인해야 하는 설정은 여섯 가지 질문으로 안내합니다.</li>
-            <li>로컬 보수 점검판이 최근 7일과 직전 7일을 비교해 병목, 비용, 반복된 사용자 지적을 보여 주며, 스킬을 연 뒤의 도구 오류도 함께 표시하되 스킬이 원인이라고 단정하지 않습니다.</li>
-          </ul>
-          <h4>음성과 접근</h4>
-          <ul>
-            <li>에이전트와 음성으로 통화하거나 ChatGPT 계정으로 한국어와 영어, 중국어, 베트남어, 일본어, 태국어 사이를 대면 통역합니다.</li>
-            <li>비밀번호 잠금, 브라우저 알림, PWA 설치를 지원합니다. 한국어가 기본이고 영어도 고를 수 있습니다.</li>
-          </ul>
-        </div>
-        <div>
-          <h3>하네스</h3>
-          <p class="where">공개 규칙 · <a href="https://github.com/gim47656-ship-it/CUELO/tree/main/Tools/OMP_Global_Config/agent">Tools/OMP_Global_Config/agent</a></p>
-          <ul>
-            <li>CUELO가 쓰는 작업 방식입니다. Main은 요구·검수·최종 판정을, Maker는 위임받은 조각의 구현과 검증을 맡습니다.</li>
-            <li>발주와 검수 계약, task guard, 라우팅 판정기(Jev), 명령 가드를 규칙, SOP, 확장으로 제공합니다. 기본으로 도구 12개만 올리고, 드물게 쓰는 도구는 <code>bash</code> 도구 안에서 명령으로 실행합니다(<code>&lt;도구&gt; --help</code>로 사용법 확인). 선택 안내는 꺼진 채 시작하며 플러그인 화면에서 켭니다.</li>
-            <li>omp core용 <a href="https://github.com/gim47656-ship-it/CUELO/tree/main/Tools/OMP_Global_Config/patches">패치</a>.</li>
-            <li><code>node install.mjs setup</code>이 자기 <code>~/.omp/agent</code>에 없는 파일만 복사합니다. 역할별 모델(<code>modelRoles</code>)은 자기 <code>config.yml</code>에 지정합니다. 웹 앱은 하네스 없이도 동작합니다.</li>
-          </ul>
-          <p><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">하네스 문서 읽기</a></p>
-        </div>
+  <section id="run" class="install" aria-labelledby="run-h">
+    <div class="wrap split">
+      <div>
+        <h2 id="run-h">설치와 실행</h2>
+        <p>Linux, Node.js 22.19.0 이상, Bun 1.4.4 이상이 필요합니다. npm 패키지는 빌드를 마친 상태라 Rust나 Git은 없어도 됩니다.</p>
       </div>
-    </div>
-  </section>
-
-  <section aria-labelledby="scope">
-    <div class="wrap">
-      <h2 id="scope">이 저장소로 되는 것과 따로 필요한 것</h2>
-      <div class="scroll" role="region" aria-labelledby="scope" tabindex="0">
-        <table>
-          <thead><tr><th scope="col">구분</th><th scope="col">내용</th></tr></thead>
-          <tbody>
-            <tr><th scope="row">이 저장소만으로 동작</th><td>웹 앱 전체: 세션 탐색, 실시간 대화, 분기/fork, 모델 역할, provider와 플러그인과 스킬 관리, 파일 미리보기, worktree, 비밀번호 잠금, 완료 알림, 효율 패널(<code>~/.omp/stats.db</code> 읽기).</td></tr>
-            <tr><th scope="row">provider 로그인이 필요함</th><td>세션과 인증, 모델 설정은 <code>omp</code> CLI와 같이 쓰는 프로필 <code>~/.omp/agent</code>에 있습니다. provider 로그인은 사용자가 CUELO 설정의 「모델·계정」 화면에서 직접 합니다.</td></tr>
-            <tr><th scope="row">별도 로컬 서비스</th><td>계정 사용량 카드, 사이드 챗(<code>/btw</code>), SubAgent 아카이브는 로컬 서비스 세 개(<code>usage</code>, <code>btw</code>, <code>subagent</code>)에서 데이터를 받습니다. <code>node install.mjs start</code>가 앱과 함께 <code>127.0.0.1</code>에 띄웁니다. 사이드카 기록은 자기 PC에 남습니다. 서비스가 떠 있지 않으면 해당 패널만 「연결 안 됨」으로 표시됩니다.</td></tr>
-            <tr><th scope="row">OMP 하네스 (공개)</th><td><code>Tools/OMP_Global_Config</code>의 규칙, SOP, 확장. 위 설명 참고.</td></tr>
-            <tr><th scope="row">포함하지 않는 것</th><td>로그인 정보·API 키, 어떤 provider·계정·모델을 쓰는지 정한 개인 설정(<code>config.yml</code>·<code>models.yml</code>), 개인 skill, 작업 기록, 관리자 개인 PC의 배포 도구.</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </div>
-  </section>
-
-  <section id="run" aria-labelledby="run-h">
-    <div class="wrap">
-      <h2 id="run-h">설치와 실행</h2>
-      <p>Linux에서 Node.js 22.19 이상과 Bun 1.4.4 이상을 준비한 뒤 아래 명령을 실행하세요.</p>
+      <div>
 <pre tabindex="0" aria-label="npm 설치와 실행"><code>npm install -g cuelo
 cuelo setup
 cuelo start</code></pre>
-      <p>브라우저에서 <a href="http://127.0.0.1:30141">CUELO를 열고</a> 본인의 모델 제공자 계정으로 로그인하세요.</p>
-      <h3>소스에서 직접 설치하려면</h3>
-      <p>CUELO의 개발과 검증 환경은 Linux입니다. 네이티브 Windows 서버 설치는 지원하지 않으며 Windows CI와 Windows 릴리스 바이너리를 제공하지 않습니다. 공개 CI는 Linux에서 앱과 하네스를 검사하고 네이티브 리더를 플랫폼별로 빌드합니다. 모든 Linux 배포판의 지원이나 macOS 동작과 지원을 보장하지는 않습니다. <strong>Node.js 22.19.0 이상</strong>, <strong>Bun 1.4.4 이상</strong>이 필요하며, 소스 설치에는 Git도 필요합니다.</p>
-<pre tabindex="0" aria-label="설치와 실행 명령"><code>git clone https://github.com/gim47656-ship-it/CUELO.git
+        <ol class="steps">
+          <li><a href="http://127.0.0.1:30141">http://127.0.0.1:30141</a>을 여세요. 브라우저가 저절로 열리지는 않습니다.</li>
+          <li>설정의 모델과 계정 화면에서 본인의 모델 제공자 계정으로 로그인하세요.</li>
+          <li>서버가 응답하는지는 다른 터미널에서 <code>cuelo health</code>로 확인하세요.</li>
+        </ol>
+        <p><code>cuelo start</code>는 웹 서버 하나를 실행합니다. 계정 사용량, 사이드 챗, 서브에이전트 기록도 이 서버 안에서 동작하므로 따로 켤 것이 없습니다. Ctrl+C를 누르면 종료됩니다.</p>
+        <p>CUELO는 권한이 큰 에이전트를 실행하며 기본으로 <code>127.0.0.1</code>에서만 접속을 받습니다. 평문 HTTP를 인터넷에 열지 마세요. 밖에서 쓰려면 신뢰할 수 있는 HTTPS 리버스 프록시나 VPN 뒤에 두세요.</p>
+        <details>
+          <summary>기존 omp 프로필은 어떻게 되나요?</summary>
+          <p><code>setup</code>은 공개 하네스를 <code>~/.omp/agent</code>에 복사하되 없는 파일만 추가합니다. <code>config.yml</code>을 포함해 이미 있는 파일은 바꾸거나 지우지 않습니다. <code>config.yml</code>이 없으면 기본 설정으로 새로 만들며, 자동 이어 가기와 기억 자동 저장은 꺼 둡니다.</p>
+          <p>새 프로필에서는 <code>setup</code>에 <code>--model</code>이나 <code>--role</code>을 붙여 모델을 고릅니다. 기존 프로필에는 이 옵션이 적용되지 않으니 설정에서 역할별로 바꾸세요. omp CLI가 이미 있다면 <code>omp login</code>을 써도 됩니다.</p>
+        </details>
+        <details>
+          <summary>소스에서 빌드하기</summary>
+<pre tabindex="0" aria-label="소스 빌드와 실행"><code>git clone https://github.com/gim47656-ship-it/CUELO.git
 cd CUELO
-node install.mjs setup     <span class="c"># 설치·빌드·SDK 패치·공개 하네스 복사</span>
-node install.mjs start     <span class="c"># 앱 + usage·btw·subagent를 포그라운드로 실행</span>
+node install.mjs setup     <span class="c"># 설치, 빌드, 공개 하네스 복사</span>
+node install.mjs start     <span class="c"># 웹 서버를 포그라운드로 실행</span>
 
 <span class="c"># 다른 터미널에서</span>
-node install.mjs health    <span class="c"># 네 서비스가 응답하는지 확인</span></code></pre>
-      <p>그다음 <code>http://127.0.0.1:30141</code>을 직접 엽니다. 브라우저는 자동으로 열리지 않습니다. <strong>설정의 「모델·계정」 화면</strong>에서 쓸 provider의 로그인 버튼을 눌러 브라우저 OAuth나 API 키로 직접 로그인합니다. 공식 omp CLI(<code>@oh-my-pi/pi-coding-agent</code>)를 이미 설치해 두었다면 <code>omp login</code>을 써도 됩니다. 이 절차에서는 CLI를 따로 설치하지 않습니다. 기본 설정에서는 <code>127.0.0.1</code>에서 열리며, 웹 접속 범위는 <code>--hostname</code> 옵션을 직접 지정해 넓힐 수 있습니다. Ctrl+C를 누르면 네 개가 함께 종료됩니다. <code>health</code>는 각 서비스가 응답하는지만 확인하며, 로그인하거나 모델 provider를 호출하지 않습니다.</p>
-      <p><code>setup</code>은 공개 하네스를 <code>~/.omp/agent</code>에 복사하되 없는 파일만 추가하고, <code>config.yml</code>을 포함해 이미 있는 파일은 바꾸거나 지우지 않습니다. <code>config.yml</code>이 없을 때만 기본 운영 설정으로 새로 만듭니다(예: 자동 이어 가기와 기억 자동 저장은 꺼 둠). 이 기본값은 설치 스크립트에 들어 있으며 누군가의 개인 설정을 복사한 것이 아닙니다. 새 프로필에서는 <code>setup</code>의 <code>--model</code>/<code>--role</code>로 사용할 모델을 직접 지정합니다. 기존 프로필에는 이 옵션을 줘도 설정이 바뀌지 않으며, 설정의 「모델·계정」 화면에서 역할별로 고릅니다.</p>
-      <p>CUELO는 권한이 큰 에이전트를 실행하므로, 평문 HTTP를 인터넷에 열지 말고 신뢰할 수 있는 HTTPS 리버스 프록시나 VPN 뒤에 두세요. 다른 포트 세트와 문제 해결을 포함한 전체 안내는 <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/installation.md">docs/installation.md</a>에 있습니다.</p>
-      <p>빌드된 npm 패키지는 <code>npm install -g cuelo</code> 뒤 <code>cuelo setup</code>, <code>cuelo start</code>로 실행하고 <code>cuelo health</code>로 확인합니다. npm의 <code>omp-web</code>은 upstream 프로젝트이며 CUELO와 별개입니다. 릴리스는 <a href="https://github.com/gim47656-ship-it/CUELO/releases">GitHub Releases</a>에, 컨테이너 실행은 <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/docker.md">docs/docker.md</a>에 있습니다.</p>
-      <p>에이전트용 설치·운영 안내는 <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/agent-guide.md">docs/agent-guide.md</a>에 있습니다.</p>
+node install.mjs health    <span class="c"># 서버가 응답하는지 확인</span></code></pre>
+          <p>이 방법에는 Git도 필요합니다. 빌드한 WebAssembly가 저장소에 들어 있어 Rust는 없어도 됩니다.</p>
+        </details>
+        <details>
+          <summary>지원하는 운영체제</summary>
+          <p>CUELO는 Linux에서 개발하고 검증하며 공개 CI도 Linux에서 실행합니다. 모든 배포판을 확인하지는 않았습니다. 네이티브 Windows 서버 설치는 지원하지 않고 macOS 동작은 보장하지 않습니다. 다른 운영체제에서도 브라우저로 Linux 서버에 접속할 수 있습니다.</p>
+        </details>
+        <p>더 보기: <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/installation.md">설치 안내</a>, <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/docker.md">Docker</a>, <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/agent-guide.md">에이전트에게 설치 맡기기</a>, <a href="https://github.com/gim47656-ship-it/CUELO/releases">릴리스</a>, <a href="https://www.npmjs.com/package/cuelo">npm</a>. npm의 <code>omp-web</code>은 upstream 프로젝트이며 CUELO와 별개입니다.</p>
+      </div>
     </div>
   </section>
 
-  <section aria-labelledby="bench">
+  <section class="band" aria-labelledby="bench">
     <div class="wrap">
-      <h2 id="bench">코딩 과제에 얼마나 걸렸나요?</h2>
-      <h3>12월 14일: 스프레드시트 한 과제</h3>
-      <p>검토한 계획을 다시 쓰도록 고친 뒤 수식 엔진을 만드는 시간이 5분 9초에서 4분 20초로 줄었습니다. 전후 한 번씩 실행했고 두 구현 모두 추가 순환 참조 검사에 실패했습니다. <a href="evals/#coding-1214">시간과 검사 결과 보기</a></p>
-      <h3>12월 13일과 12일: 세 과제 합계</h3>
-      <p>2026년 12월 13일 세 과제를 마치는 데 CUELO 0.10.529에서는 530.9초, 진행표 갱신과 다음 작업을 묶은 실험에서는 647.6초가 걸렸습니다. 이 변경은 배포하지 않았습니다. <a href="evals/#coding-1213">12월 13일 실측 결과 보기</a></p>
-      <p>2026년 12월 12일 코딩 과제 3개를 비교했습니다. 네 환경 모두 매회 검사 293개를 통과했습니다. CUELO 0.10.497의 중앙값을 0.10.496의 1회 기록과 비교하면 출력 토큰은 44.9%, 소요 시간은 33.7% 줄었습니다.</p>
+      <h2 id="bench">긴 대화를 스크롤하고 다른 대화로 전환할 때</h2>
+      <p>2026년 12월 28일에 CUELO 웹 설치판 0.10.704와 출시 후보 0.10.705를 비교했습니다. 스크롤이 부드러워졌습니다. 320턴 대화로 전환할 때는 중앙값이 줄었지만, 느린 쪽의 값인 95백분위수(p95)는 늘었습니다.</p>
       <figure class="chart">
-        <figcaption>세 과제 총시간입니다. 막대가 짧을수록 빠릅니다. 위 두 행은 1회, 아래 두 행은 3회 중앙값입니다.</figcaption>
-        <dl class="bars">
-          <div class="bar-row"><dt>CUELO 0.10.496</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100.00%"></span></span><span class="val">791초</span></dd></div>
-          <div class="bar-row"><dt>omp 19.5.1</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:78.76%"></span></span><span class="val">623초</span></dd></div>
-          <div class="bar-row"><dt>Codex CLI 0.177.3</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:71.92%"></span></span><span class="val">569초</span></dd></div>
-          <div class="bar-row"><dt>CUELO 0.10.497</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:66.28%"></span></span><span class="val">524초</span></dd></div>
-        </dl>
+        <figcaption>Chromium 1440 × 900 화면에서 같은 합성 대화로 쟀습니다. 막대의 눈금은 항목마다 다릅니다. 값이 작을수록 빠르며, 모델이 답변을 만드는 시간은 포함하지 않습니다.</figcaption>
+        <div class="chart-grid">
+          <div class="chart-block">
+            <h3>320턴 대화를 스크롤할 때 프레임 간격</h3>
+            <p class="metric-name">1차 p95. 2차에서도 66.6ms에서 16.8ms로 단축</p>
+            <dl class="bars">
+            <div class="bar-row"><dt>0.10.704</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">66.7 ms</span></dd></div>
+            <div class="bar-row"><dt>0.10.705</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:25.2%"></span></span><span class="val">16.8 ms</span></dd></div>
+            </dl>
+          </div>
+          <div class="chart-block">
+            <h3>320턴 대화로 전환</h3>
+            <p class="metric-name">버전마다 24회 측정한 중앙값</p>
+            <dl class="bars">
+            <div class="bar-row"><dt>0.10.704</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">68 ms</span></dd></div>
+            <div class="bar-row"><dt>0.10.705</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:88.2%"></span></span><span class="val">60 ms</span></dd></div>
+            </dl>
+          </div>
+          <div class="chart-block">
+            <h3>같은 전환에서 오래 걸린 경우</h3>
+            <p class="metric-name">같은 24회의 p95</p>
+            <dl class="bars">
+            <div class="bar-row"><dt>0.10.704</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:84.7%"></span></span><span class="val">127 ms</span></dd></div>
+            <div class="bar-row"><dt>0.10.705</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">150 ms</span></dd></div>
+            </dl>
+          </div>
+          <div class="chart-block">
+            <h3>1,500턴 대화로 전환</h3>
+            <p class="metric-name">버전마다 24회 측정한 중앙값</p>
+            <dl class="bars">
+            <div class="bar-row"><dt>0.10.704</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:100%"></span></span><span class="val">76 ms</span></dd></div>
+            <div class="bar-row"><dt>0.10.705</dt><dd><span class="track" aria-hidden="true"><span class="fill" style="--w:78.9%"></span></span><span class="val">60 ms</span></dd></div>
+            </dl>
+          </div>
+        </div>
       </figure>
-      <p>장바구니 버그는 Codex CLI가 더 빨리 고쳤고 전체 환산 비용도 더 낮았습니다. 두 환경의 총시간 범위는 겹칩니다. <a href="evals/#coding-497">회차별 수치와 측정 방법 보기</a></p>
-      <p>CUELO 관리자가 따로 게시한 페이지에서 2026년 9월 시점의 도구와 위임 구성(CUELO, Claude Code, Codex)을 같은 모델과 같은 코딩 과제로 비교한 기록을 볼 수 있습니다. 측정 조건과 주의 사항, 약한 부분도 그 페이지에 적혀 있습니다. 당시 측정 기록이며 현재 성능을 보장하지 않습니다.</p>
-      <p><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/">CUELO 하네스 벤치마크 열기</a></p>
+      <p>Rust가 HTTP 요청을 분배하고 대화 기록과 실행 상태를 관리합니다. 주 대화 화면과 입력창에는 Rust와 Anomaly Rune을 씁니다. TypeScript는 브라우저와 Bun, omp SDK를 연결하고 고급 도구 화면을 계속 담당합니다.</p>
+      <p><a href="evals/#apps-1228">글자 입력과 새로고침, 메모리 사용량과 측정 조건</a></p>
+
+      <h3>같은 모델로 도구만 바꿔 본 실제 코드 작업 11개</h3>
+      <p>작업마다 세 번씩, 한 행에 33회 실행했습니다. 채점에는 도구가 볼 수 없는 테스트를 썼습니다. 같은 장비에서 다른 작업도 돌고 있었으니 시간은 참고로만 보세요.</p>
+      <table class="data-table">
+        <caption>2026년 12월 27일, CUELO 0.10.699와 0.10.700. 차이가 5% 미만이면 비슷한 것으로 셌습니다.</caption>
+        <thead><tr><th scope="col">모델</th><th scope="col">다른 도구의 정답</th><th scope="col">CUELO의 정답</th><th scope="col">CUELO가 빠름 / 느림 / 비슷한 작업 수</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Opus 5.6</th><td data-label="Claude Code의 정답">Claude Code 31/33</td><td data-label="CUELO의 정답">31/33</td><td data-label="빠름 / 느림 / 비슷함">11 / 0 / 0</td></tr>
+          <tr><th scope="row">GPT-6.3 Astra</th><td data-label="Codex의 정답">Codex 29/33</td><td data-label="CUELO의 정답">29/33</td><td data-label="빠름 / 느림 / 비슷함">6 / 4 / 1</td></tr>
+        </tbody>
+      </table>
+      <p>가장 크게 느려진 작업은 상태 표시 수정으로, Codex보다 74% 더 걸렸습니다. <a href="evals/#coding-1227">토큰 사용량과 부족했던 점, 측정 조건</a></p>
+      <p>CUELO가 추가 검사에 실패한 기록을 포함해 이전 실험은 <a href="evals/">평가 자료</a>에 있습니다.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="purpose">
+    <div class="wrap">
+      <h2 id="purpose">CUELO를 만드는 이유</h2>
+      <p>같은 실수를 사람이 두 번 지적하지 않아도 되게 하려고 만듭니다. 에이전트가 실패하거나 막히면 다음 순서로 고치는 것이 목표입니다.</p>
+      <ol class="loop">
+        <li><strong>일어난 일을 기록</strong><p>실패를 관찰한 그대로 남깁니다.</p></li>
+        <li><strong>원인만 수정</strong><p>원인이 된 기억이나 규칙, 절차를 고칩니다.</p></li>
+        <li><strong>다음 작업에 반영</strong><p>다음 작업이 그 변경을 알고 시작합니다.</p></li>
+        <li><strong>재발했는지 확인</strong><p>문제가 다시 나오면 1단계로 돌아갑니다.</p></li>
+      </ol>
+      <p class="note">같은 실수가 실제로 줄었는지는 아직 측정하지 않았습니다.</p>
+    </div>
+  </section>
+
+  <section class="band" aria-labelledby="more">
+    <div class="wrap">
+      <h2 id="more">저장소에 더 들어 있는 것</h2>
+      <div class="more">
+        <div>
+          <h3>세션과 모델</h3>
+          <ul>
+            <li>프로젝트별로 지난 omp 세션을 찾아 이어 갑니다. 서버 안에서 omp SDK를 직접 실행하고 CLI와 같은 <code>~/.omp/agent</code>를 씁니다.</li>
+            <li>이전 메시지에서 갈래를 나누거나 새 세션으로 fork합니다. 다른 세션이 저장소를 쓰고 있으면 새 세션은 별도 Git worktree에서 시작합니다.</li>
+            <li><code>default</code>, <code>plan</code>, <code>task</code> 같은 역할별 모델을 터미널과 같은 <code>config.yml</code>에서 정합니다.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>음성과 휴대폰</h3>
+          <ul>
+            <li>에이전트와 음성으로 통화하거나 한국어와 영어, 중국어, 베트남어, 일본어, 태국어 사이를 대면 통역합니다. 둘 다 ChatGPT 계정을 씁니다.</li>
+            <li>PWA로 설치하고 비밀번호로 잠근 뒤 작업이 끝나면 알림을 받습니다. 화면은 한국어가 기본이고 영어도 고를 수 있습니다.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>스킬과 플러그인, 점검</h3>
+          <ul>
+            <li>공개 GitHub 저장소의 스킬을 설치합니다. 먼저 정적 검사를 하고, 경고가 있거나 검사기가 없으면 확인을 받습니다.</li>
+            <li>CUELO 플러그인은 오른쪽 패널에서 켜고 끕니다. 새 세션이나 유휴 상태의 <code>/reload</code>부터 적용됩니다. 설정에 있는 omp 플러그인은 이미 불러왔다면 CUELO를 재시작해야 꺼집니다.</li>
+            <li>내 서비스의 보안 문제를 점검합니다. 먼저 고칠 것과 끝내지 못한 검사를 함께 보여 줍니다.</li>
+            <li>최근 7일과 그 전 7일의 병목, 비용, 반복된 지적을 비교합니다.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>공개 하네스</h3>
+          <ul>
+            <li>Main과 Maker가 일하는 방식을 정한 규칙과 절차, 확장입니다. <a href="https://github.com/gim47656-ship-it/CUELO/tree/main/Tools/OMP_Global_Config/agent">Tools/OMP_Global_Config/agent</a>에 있으며 웹 앱은 이것 없이도 동작합니다.</li>
+            <li>야간 세션을 예약하면 열린 이슈를 별도 worktree에서 검토하고 릴리스로 게시합니다. 릴리스를 설치하거나 서버를 재시작하지는 않습니다. 일반 세션은 백그라운드에서 프로젝트를 고치지 않습니다.</li>
+          </ul>
+        </div>
+        <div>
+          <h3>직접 준비할 것</h3>
+          <p>모델 제공자 계정은 직접 준비하고 사용할 모델도 직접 고르세요. 저장소에는 로그인 정보와 API 키, 개인 설정, 개인 스킬, 작업 기록이 없습니다. 내 세션과 로그인 정보는 내 PC의 <code>~/.omp/agent</code>에 남습니다.</p>
+        </div>
+      </div>
     </div>
   </section>
 </main>
@@ -216,7 +301,7 @@ node install.mjs health    <span class="c"># 네 서비스가 응답하는지 �
 <footer class="site-foot">
   <div class="wrap">
     <p>CUELO는 @ddallabenetta의 <a href="https://github.com/ddallabenetta/omp-web">omp-web</a>을 기반으로 하고, omp-web은 @agegr의 <a href="https://github.com/agegr/pi-web">pi-web</a>에서 갈라져 나왔습니다. 에이전트 엔진은 <a href="https://github.com/can1357/oh-my-pi">omp (oh-my-pi)</a>이며 <code>@oh-my-pi/*</code> npm 패키지로 씁니다.</p>
-    <p>코드: <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/LICENSE">MIT License</a>.</p>
+    <p>코드: <a href="https://github.com/gim47656-ship-it/CUELO/blob/main/LICENSE">MIT License</a>. 제목 글꼴은 G마켓 산스를 CUELO Display로 이름을 바꾼 것이며 <a href="../assets/fonts/OFL.txt">SIL Open Font License 1.1</a>을 따릅니다.</p>
   </div>
 </footer>
 </body>

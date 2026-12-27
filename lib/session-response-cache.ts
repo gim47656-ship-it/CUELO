@@ -2,14 +2,15 @@ import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
 import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
+import { Snapshots } from "../native/server/engine";
 import { acceptsGzip, encodedJson } from "./compressed-json";
 import { sessionPathKey } from "./session-path";
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
 
-/** Only session files at least this large have their detail response kept; smaller ones rebuild fast. */
-export const LARGE_SESSION_FILE_BYTES = 1024 * 1024;
+/** Cache stopped conversations from 256 KiB; even medium histories cost a full SDK reopen. */
+export const LARGE_SESSION_FILE_BYTES = 256 * 1024;
 
 /**
  * Identity of a file's current bytes. Appends change size, in-place rewrites
@@ -17,14 +18,6 @@ export const LARGE_SESSION_FILE_BYTES = 1024 * 1024;
  */
 export function fileVersion(stats: Stats): string {
   return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
-}
-
-interface CachedResponse {
-  sessionId: string;
-  pathKey: string;
-  version: string;
-  etag: string;
-  gzip: Uint8Array<ArrayBuffer>;
 }
 
 /**
@@ -35,10 +28,11 @@ interface CachedResponse {
  * quarter of the JSON); a client that refuses gzip gets them decompressed.
  */
 export class SessionResponseCache {
-  private readonly entries = new Map<string, CachedResponse>();
-  private bytes = 0;
+  private readonly snapshots: Snapshots;
 
-  constructor(readonly maxEntries = 24, readonly maxBytes = 64 * 1024 * 1024) {}
+  constructor(maxEntries = 24, maxBytes = 64 * 1024 * 1024) {
+    this.snapshots = new Snapshots(maxEntries, maxBytes);
+  }
 
   /** Every response flag is part of the key, so differently projected bodies never mix. */
   key(sessionId: string, filePath: string, flags: Record<string, boolean>): string {
@@ -46,21 +40,17 @@ export class SessionResponseCache {
   }
 
   get size(): number {
-    return this.entries.size;
+    return this.snapshots.size;
   }
 
   get totalBytes(): number {
-    return this.bytes;
+    return this.snapshots.bytes;
   }
 
   /** The cached response for this file version, or null. A stale entry is dropped. */
   lookup(req: Request, key: string, version: string): Promise<Response> | null {
-    const entry = this.entries.get(key);
-    if (!entry) return null;
-    this.delete(key, entry);
-    if (entry.version !== version) return null;
-    this.insert(key, entry);
-    return respond(req, entry.etag, entry.gzip);
+    const body = this.snapshots.lookup(key, version);
+    return body ? respond(req, body.etag, body.gzip) : null;
   }
 
   /** Compress `json`, keep it under `key` for `version`, and answer `req` with it. */
@@ -70,41 +60,22 @@ export class SessionResponseCache {
     target: { sessionId: string; filePath: string; version: string },
     json: string,
   ): Promise<Response> {
+    const generation = this.snapshots.generation;
     const etag = bodyTag(json);
-    const compressed = Uint8Array.from(await gzipAsync(json));
-    const previous = this.entries.get(key);
-    if (previous) this.delete(key, previous);
-    if (compressed.byteLength <= this.maxBytes) {
-      this.insert(key, { sessionId: target.sessionId, pathKey: sessionPathKey(target.filePath), version: target.version, etag, gzip: compressed });
-    }
+    // Copy the exact byte range, not the zlib slab or a JS iterator of bytes.
+    const compressed = new Uint8Array(await gzipAsync(json));
+    this.snapshots.publish(generation, key, target.sessionId, sessionPathKey(target.filePath), target.version, { etag, gzip: compressed });
     return respond(req, etag, compressed, json);
   }
 
   /** Drop every body cached for this session id or file. */
   invalidate(target: { sessionId?: string; filePath?: string | null }): void {
     const pathKey = target.filePath ? sessionPathKey(target.filePath) : undefined;
-    for (const [key, entry] of this.entries) {
-      if (entry.sessionId === target.sessionId || entry.pathKey === pathKey) this.delete(key, entry);
-    }
+    this.snapshots.invalidate(target.sessionId, pathKey);
   }
 
   clear(): void {
-    this.entries.clear();
-    this.bytes = 0;
-  }
-
-  private insert(key: string, entry: CachedResponse): void {
-    this.entries.set(key, entry);
-    this.bytes += entry.gzip.byteLength;
-    for (const [oldestKey, oldest] of this.entries) {
-      if (this.entries.size <= this.maxEntries && this.bytes <= this.maxBytes) break;
-      this.delete(oldestKey, oldest);
-    }
-  }
-
-  private delete(key: string, entry: CachedResponse): void {
-    this.entries.delete(key);
-    this.bytes -= entry.gzip.byteLength;
+    this.snapshots.clear();
   }
 }
 
@@ -138,7 +109,7 @@ async function respond(req: Request, etag: string, compressed: Uint8Array<ArrayB
     headers.set("Content-Encoding", "gzip");
     return new Response(compressed, { headers });
   }
-  return new Response(json ?? Uint8Array.from(await gunzipAsync(compressed)), { headers });
+  return new Response(json ?? new Uint8Array(await gunzipAsync(compressed)), { headers });
 }
 
 export const sessionResponseCache = new SessionResponseCache();

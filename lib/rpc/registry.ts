@@ -1,3 +1,4 @@
+import { SessionRegistry } from "../native/agent";
 import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
 import type { SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
@@ -25,12 +26,12 @@ export function getRegistry(): Map<string, AgentSessionWrapper> {
     process.once("exit", cleanup);
     process.once("SIGINT", cleanup);
     process.once("SIGTERM", cleanup);
-    return new Map<string, AgentSessionWrapper>();
+    return new SessionRegistry<AgentSessionWrapper>();
   });
 }
 
 export function getLocks(): Map<string, Promise<{ session: AgentSessionWrapper; realSessionId: string }>> {
-  return processGlobal("__ompStartLocks", () => new Map());
+  return processGlobal("__ompStartLocks", () => new SessionRegistry());
 }
 
 export function getClosingSessionIds(): Set<string> {
@@ -377,5 +378,5 @@ export type NewSessionRequestEntry = {
 export const NEW_SESSION_REQUEST_TTL_MS = 10 * 60 * 1000;
 
 export function getNewSessionRequests(): Map<string, NewSessionRequestEntry> {
-  return processGlobal("__ompNewSessionRequests", () => new Map());
+  return processGlobal("__ompNewSessionRequests", () => new SessionRegistry());
 }

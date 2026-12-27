@@ -1,3 +1,4 @@
+import { workbench } from "@/lib/native/workbench";
 import type { AgentMessage, CompactedWork } from "@/lib/types";
 import type { AgentEvent, SessionData, SessionSnapshotPayload } from "./types";
 
@@ -88,40 +89,45 @@ export function mergeSessionSnapshotEvent(
 ): { entryId: string; messages: AgentMessage[]; entryIds: string[]; compactedWork: CompactedWork | null } | null {
   if (event.type !== "session_snapshot") return null;
   const payload = event as AgentEvent & Partial<SessionSnapshotPayload>;
-  if (
-    typeof payload.sessionId !== "string"
-    || payload.sessionId !== sessionId
-    || typeof payload.entryId !== "string"
-    || payload.entryId === ""
-    || payload.entryId === knownEntryId
-    || !payload.context
-    || !Array.isArray(payload.context.messages)
-    || !Array.isArray(payload.context.entryIds)
-    || payload.context.messages.length !== payload.context.entryIds.length
-  ) return null;
-
-  const canonicalMessages = payload.context.messages;
-  const remainingCanonical = new Map<string, number>();
-  for (const message of canonicalMessages) {
-    const key = snapshotMessageKey(message);
-    remainingCanonical.set(key, (remainingCanonical.get(key) ?? 0) + 1);
+  if (typeof payload.entryId !== "string" || !payload.context
+    || !Array.isArray(payload.context.messages) || !Array.isArray(payload.context.entryIds)) return null;
+  const canonical = payload.context.messages;
+  const vm = workbench();
+  const tracked = vm.snapshot(typeof payload.sessionId === "string" && payload.sessionId === sessionId,
+    !!payload.entryId, payload.entryId === knownEntryId, canonical.length, payload.context.entryIds.length,
+    currentMessages.length, currentEntryIds.length);
+  if (tracked < 0) return null;
+  const messages = canonical.slice();
+  if (tracked < currentMessages.length) {
+    // Only keys that actually occur in the optimistic tail can affect its
+    // reconciliation. In particular a prompt never hashes prior tool output.
+    const counts = new Map<string, { recorded: number; prior: number; ordinal: number }>();
+    const roles = new Set<AgentMessage["role"]>();
+    const keys: string[] = [];
+    for (let i = tracked; i < currentMessages.length; i++) {
+      const message = currentMessages[i];
+      const key = snapshotMessageKey(message);
+      roles.add(message.role);
+      keys.push(key);
+      counts.set(key, { recorded: 0, prior: 0, ordinal: 0 });
+    }
+    const count = (source: readonly AgentMessage[], length: number, field: "recorded" | "prior") => {
+      for (let i = 0; i < length; i++) {
+        if (!roles.has(source[i].role)) continue;
+        const match = counts.get(snapshotMessageKey(source[i]));
+        if (match) match[field]++;
+      }
+    };
+    count(canonical, canonical.length, "recorded");
+    count(currentMessages, tracked, "prior");
+    for (let i = 0; i < keys.length; i++) {
+      const match = counts.get(keys[i])!;
+      if (vm.unmatched(match.recorded, match.prior, match.ordinal++)) messages.push(currentMessages[tracked + i]);
+    }
   }
-  const trackedCount = Math.min(currentMessages.length, currentEntryIds.length);
-  for (const message of currentMessages.slice(0, trackedCount)) {
-    const key = snapshotMessageKey(message);
-    const remaining = remainingCanonical.get(key) ?? 0;
-    if (remaining > 0) remainingCanonical.set(key, remaining - 1);
-  }
-  const optimisticTail = currentMessages.slice(trackedCount).filter((message) => {
-    const key = snapshotMessageKey(message);
-    const remaining = remainingCanonical.get(key) ?? 0;
-    if (remaining === 0) return true;
-    remainingCanonical.set(key, remaining - 1);
-    return false;
-  });
   return {
     entryId: payload.entryId,
-    messages: [...canonicalMessages, ...optimisticTail],
+    messages,
     entryIds: [...payload.context.entryIds],
     compactedWork: payload.context.compactedWork ?? null,
   };

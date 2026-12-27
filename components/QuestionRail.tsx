@@ -1,4 +1,5 @@
 "use client";
+import { surface, Surface, dom } from "@/components/workbench";
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
@@ -148,29 +149,27 @@ export function QuestionRail({ questions, containerRef, layoutKey, onJump, label
     if (position >= 0 && position < count && !positions.includes(position)) positions.push(position);
   }
   return (
-    <nav className="question-rail" aria-label={label}>
-      <div
-        ref={listRef}
-        className="question-rail-list"
-        onFocus={(event) => setFocusedPosition(Number(event.target.dataset.tick))}
-        onBlur={() => setFocusedPosition(-1)}
-      >
-        <div style={{ position: "relative", flex: "none", height: count * TICK_HEIGHT }}>
-          {positions.map((position) => (
-            <RailTick
-              key={questions[position].item}
-              question={questions[position]}
-              position={position}
-              count={count}
-              active={position === activePosition}
-              focusable={position === focusPosition}
-              onJump={onJump}
-              onMoveFocus={moveFocus}
-            />
-          ))}
-        </div>
-      </div>
-    </nav>
+    <Surface name="question_rail" bindings={{
+      questionRail: () => dom<"nav">({ "aria-label": label }),
+      questionRailList: () => dom<"div">({
+        ref: listRef,
+        onFocus: (event) => setFocusedPosition(Number(event.target.dataset.tick)),
+        onBlur: () => setFocusedPosition(-1),
+      }),
+      track: () => dom<"div">({ style: { position: "relative", flex: "none", height: count * TICK_HEIGHT } }),
+      positionsRows: () => positions.map((position) => (
+        <RailTick
+          key={questions[position].item}
+          question={questions[position]}
+          position={position}
+          count={count}
+          active={position === activePosition}
+          focusable={position === focusPosition}
+          onJump={onJump}
+          onMoveFocus={moveFocus}
+        />
+      )),
+    }} />
   );
 }
 
@@ -188,19 +187,17 @@ interface RailTickProps {
 const RailTick = memo(function RailTick({ question, position, count, active, focusable, onJump, onMoveFocus }: RailTickProps) {
   const preview = question.text.length > 140 ? `${question.text.slice(0, 140)}…` : question.text;
   return (
-    <button
-      type="button"
-      className="question-rail-tick"
-      data-tick={position}
-      style={{ top: position * TICK_HEIGHT, height: TICK_HEIGHT }}
-      tabIndex={focusable ? 0 : -1}
-      aria-current={active ? "true" : undefined}
-      aria-label={`${position + 1}/${count} ${preview}`}
-      title={preview}
-      onClick={() => onJump(question.item)}
-      onKeyDown={(event) => onMoveFocus(event, position)}
-    >
-      <span aria-hidden="true" />
-    </button>
+    surface("question_tick", [], {
+      questionRailTick: () => dom<"button">({
+        "data-tick": position,
+        style: { top: position * TICK_HEIGHT, height: TICK_HEIGHT },
+        tabIndex: focusable ? 0 : -1,
+        "aria-current": active ? "true" : undefined,
+        "aria-label": `${position + 1}/${count} ${preview}`,
+        title: preview,
+        onClick: () => onJump(question.item),
+        onKeyDown: (event) => onMoveFocus(event, position),
+      }),
+    })
   );
 });

@@ -1,13 +1,15 @@
 import * as paging from "../chat-lazy-load";
 import { isHiddenAssistantBlock, isRecoveredAssistantError, mayCarryToolImages, toolImageBlock, type DisplayOptions } from "../message-display";
 import { isFailedAnswer } from "../run-outcome";
-import type { ConversationRenderItem, PartitionedTranscript, ProcessEntry, TranscriptPlanOptions, TranscriptRenderItem } from "../transcript-plan";
+import type { ConversationRenderItem, LocalCommandOutput, PartitionedTranscript, ProcessEntry, TranscriptPlanOptions, TranscriptRenderItem } from "../transcript-plan";
 import type { AgentMessage, AssistantContentBlock, CustomMessage, ToolCallContent, ToolResultMessage } from "../types";
 import { disable, load } from "./render.wasm";
 
 interface RenderKernel {
   prepare(words: number): number;
-  plan(count: number, partition: number, live: number): number;
+  plan(count: number, mode: Mode, live: number): number;
+  replies(hashes: number, stamps: number): number;
+  commands(count: number, tracked: number): number;
   output(): number;
   window(op: number, total: number, count: number, end: number, item: number, page: number): number;
   follow(distance: number, threshold: number, user: number, ignored: number): number;
@@ -17,9 +19,10 @@ interface RenderKernel {
 // Keep in sync with native/kernels/render.rs. An offset in a row addresses a
 // block reference, not a string, so UTF-16, deferred content and identity survive.
 const MAX_WORDS = 400_000;
+enum Mode { Plan, Partition, Timeline }
 enum Role { User = 1, Compaction, Command, Unlisted, Work, Assistant, Error, Retry, Process, Answer, Translation }
 enum Block { Work, Prose, Tool, ImageTool }
-enum Op { Message = 1, Group, Entry, CopyEntries, Run, Image, Precede }
+enum Op { Message = 1, Group, Entry, CopyEntries, Run, Image, Precede, ResetWork }
 type CustomRole = (message: CustomMessage) => "compaction" | "command" | "hidden" | "work" | "translation";
 const customRoles = { compaction: Role.Compaction, command: Role.Command, hidden: Role.Unlisted, work: Role.Work, translation: Role.Translation };
 
@@ -27,7 +30,7 @@ const customRoles = { compaction: Role.Compaction, command: Role.Command, hidden
 // decoding completes, so an accessor that renders a nested turn uses its own.
 let spare: Int32Array | undefined;
 
-function encode(messages: AgentMessage[], plan: TranscriptRenderItem[] | null, options: TranscriptPlanOptions, customRole: CustomRole) {
+function encode(messages: AgentMessage[], plan: TranscriptRenderItem[] | null, options: TranscriptPlanOptions, customRole: CustomRole, mode: Mode) {
   const count = plan ? plan.length : messages.length;
   const base = count * 4;
   if (base > MAX_WORDS || messages.length >= MAX_WORDS) return null;
@@ -87,8 +90,8 @@ function encode(messages: AgentMessage[], plan: TranscriptRenderItem[] | null, o
       continue;
     }
     input[at] = Role.Assistant;
-    // The builder leaves these messages flat; their blocks belong to partition.
-    if (!plan && (anchor < 0 || idx >= tail)) continue;
+    const flat = anchor < 0 || idx >= tail;
+    if (mode === Mode.Plan && flat) continue;
     if (!display.isStreaming && isFailedAnswer(message)) {
       // A caller can partition just a subset of messages. The builder has all
       // rows, so only a flat error in a partition needs the host's lookahead.
@@ -105,9 +108,9 @@ function encode(messages: AgentMessage[], plan: TranscriptRenderItem[] | null, o
         // second result appears. null records a completed scan with no match.
         if (single === undefined) {
           single = null;
-          for (let i = anchor + 1; i < messages.length; i++) {
+          for (let i = flat ? 0 : anchor + 1; i < messages.length; i++) {
             const candidate = messages[i];
-            if (!plan && (candidate.role === "user" || (candidate.role === "custom" && customRole(candidate) === "compaction"))) break;
+            if (!flat && (candidate.role === "user" || (candidate.role === "custom" && customRole(candidate) === "compaction"))) break;
             if (candidate.role !== "toolResult") continue;
             if (!single) single = candidate;
             else {
@@ -135,11 +138,11 @@ function encode(messages: AgentMessage[], plan: TranscriptRenderItem[] | null, o
   return { input, size: base + blocks.length, count, live, blocks };
 }
 
-function decode(words: Int32Array, blocks: AssistantContentBlock[], source: TranscriptRenderItem[] | null) {
+function decode(words: Int32Array, blocks: AssistantContentBlock[], source: TranscriptRenderItem[] | null, partition: boolean) {
   const plan: TranscriptRenderItem[] = [];
   const main: ConversationRenderItem[] = [];
   const process: PartitionedTranscript["process"] = [];
-  const conversation = source ? main : plan;
+  const conversation = partition ? main : plan;
   let entries: ProcessEntry[] = [];
   let preceding: AssistantContentBlock[] = [];
   let images: AssistantContentBlock[] = [];
@@ -160,15 +163,15 @@ function decode(words: Int32Array, blocks: AssistantContentBlock[], source: Tran
         const anchorIdx = words[i++], idx = words[i++], groupIndex = words[i++], turnHasAnswer = !!words[i++];
         const messageCount = words[i++], toolCallCount = words[i++];
         entries = [];
-        if (source) process.push({ anchorIdx, entries, messageCount, toolCallCount });
+        if (partition) process.push({ anchorIdx, entries, messageCount, toolCallCount });
         else plan.push({ kind: "process", anchorIdx, idx, groupIndex, entries, messageCount, toolCallCount, turnHasAnswer });
         break;
       }
       case Op.Entry: {
-        const idx = words[i++], start = words[i++], end = words[i++], explicit = words[i++], afterMainIndex = words[i++];
-        const entry: ProcessEntry = explicit ? { idx, blocks: blocks.slice(start, end) } : { idx };
-        if (source) entry.afterMainIndex = afterMainIndex;
-        else for (let j = start; j < end; j++) preceding.push(blocks[j]);
+        const idx = words[i++], start = words[i++], end = words[i++], flags = words[i++], afterMainIndex = words[i++];
+        const entry: ProcessEntry = flags & 1 ? { idx, blocks: blocks.slice(start, end) } : { idx };
+        if (partition) entry.afterMainIndex = afterMainIndex;
+        if (flags & 2) for (let j = start; j < end; j++) preceding.push(blocks[j]);
         entries.push(entry);
         break;
       }
@@ -197,13 +200,16 @@ function decode(words: Int32Array, blocks: AssistantContentBlock[], source: Tran
         for (let j = start; j < end; j++) preceding.push(blocks[j]);
         break;
       }
+      case Op.ResetWork:
+        if (preceding.length) preceding = [];
+        break;
       default: throw new Error(`Unknown render operation ${op}`);
     }
   }
   return { plan, main, process };
 }
 
-export function nativeTranscript(messages: AgentMessage[], source: TranscriptRenderItem[] | null, options: TranscriptPlanOptions, customRole: CustomRole) {
+export function nativeTranscript(messages: AgentMessage[], source: TranscriptRenderItem[] | null, options: TranscriptPlanOptions, customRole: CustomRole, timeline = false) {
   // Below five short tool turns, staging the rows costs more than planning
   // them. Partition has less work per row and crosses over later. A single
   // block-heavy reply or a split plan can still warrant the native pass.
@@ -214,29 +220,137 @@ export function nativeTranscript(messages: AgentMessage[], source: TranscriptRen
   if (!kernel) return null;
   // Materialize all host data before borrowing memory. Accessors on messages,
   // blocks and plan entries can reenter the renderer or grow another instance.
-  const data = encode(messages, source, options, customRole);
+  const mode = source ? Mode.Partition : timeline ? Mode.Timeline : Mode.Plan;
+  const data = encode(messages, source, options, customRole, mode);
   if (!data) return null;
-  let buffer = data.input;
-  let words: Int32Array;
+  const words = project(kernel, data.input, data.size, () => kernel.plan(data.count, mode, Number(data.live)));
+  if (!words) return null;
+  const result = decode(words, data.blocks, source, mode !== Mode.Plan);
+  if (words.buffer.byteLength <= MAX_WORDS * 4) spare = words.buffer === data.input.buffer ? data.input : words;
+  return result;
+}
+
+function project(kernel: RenderKernel & { memory: WebAssembly.Memory }, buffer: Int32Array, size: number, run: () => number) {
   try {
-    const input = kernel.prepare(data.size);
+    const input = kernel.prepare(size);
     if (!input) return null;
-    new Int32Array(kernel.memory.buffer, input, data.size).set(buffer.subarray(0, data.size));
-    const length = kernel.plan(data.count, Number(source !== null), Number(data.live));
+    new Int32Array(kernel.memory.buffer, input, size).set(buffer.subarray(0, size));
+    const length = run();
     if (length < 0) return null;
     const ptr = kernel.output();
     // Input is consumed. Reuse its host storage for the output snapshot, never
     // a Wasm view: message accessors in decode can cause memory growth.
     if (buffer.length < length) buffer = new Int32Array(length);
-    words = buffer.subarray(0, length);
+    const words = buffer.subarray(0, length);
     words.set(new Int32Array(kernel.memory.buffer, ptr, length));
+    return words;
   } catch {
     disable();
     return null;
   }
-  const result = decode(words, data.blocks, source);
-  if (buffer.length <= MAX_WORDS) spare = buffer;
-  return result;
+}
+
+interface ReplyLink {
+  idx: number;
+  sourceTimestamp?: number;
+  sourceHash?: string;
+}
+
+/** Only intern keys requested by notices. Preserve exact JS string and number
+ * equality (including -0, excluding NaN), without copying any reply text. */
+export function nativeReplySources(messages: AgentMessage[], links: ReplyLink[], sourceHash: (blocks: AssistantContentBlock[]) => string) {
+  if (links.length < 2 || messages.length < 20 || links.length * 3 > MAX_WORDS) return null;
+  const kernel = load<RenderKernel>();
+  if (!kernel) return null;
+  const hashes = new Map<string, number>();
+  const stamps = new Map<number, number>();
+  let lastHash = -1;
+  for (const { idx, sourceHash: hash, sourceTimestamp: stamp } of links) {
+    if (hash !== undefined) {
+      if (!hashes.has(hash)) hashes.set(hash, hashes.size + 1);
+      lastHash = idx;
+    }
+    if (stamp !== undefined && !Number.isNaN(stamp) && !stamps.has(stamp)) stamps.set(stamp, stamps.size + 1);
+  }
+  const rows = new Int32Array(Math.min(MAX_WORDS, (links[links.length - 1].idx + 1) * 3));
+  let size = 0;
+  for (let i = 0, idx = 0; i < links.length; idx++) {
+    const link = links[i];
+    let id: number, hash: string | undefined, stamp: number | undefined;
+    if (link.idx === idx) {
+      id = ~i++;
+      hash = link.sourceHash;
+      stamp = link.sourceTimestamp;
+    } else {
+      const message = messages[idx];
+      if (message.role !== "assistant") continue;
+      id = idx;
+      if (idx < lastHash) hash = sourceHash(message.content ?? []);
+      stamp = message.timestamp;
+    }
+    const key = hash === undefined ? 0 : hashes.get(hash) ?? 0;
+    const time = stamp === undefined ? 0 : stamps.get(stamp) ?? 0;
+    if (id >= 0 && !key && !time) continue;
+    if (size + 3 > rows.length || id > 0x7fffffff) return null;
+    rows[size++] = id;
+    rows[size++] = key;
+    rows[size++] = time;
+  }
+  return project(kernel, rows, size, () => kernel.replies(hashes.size, stamps.size));
+}
+
+/** Return references to messages or local results, never message bodies or entry IDs. */
+export function nativeCommandTimeline(
+  messages: readonly AgentMessage[], entryIds: readonly string[], outputs: readonly LocalCommandOutput[],
+  local: ReadonlySet<AgentMessage>, isLocal: (id: string) => boolean,
+) {
+  const count = messages.length;
+  const size = count + outputs.length;
+  // For just a few commands, copying and indexing timestamps costs more
+  // than sequential insertion. At 32 results the index wins on long reloads.
+  if (outputs.length < 32 || size < 128 || 3 * size > MAX_WORDS) return null;
+  const kernel = load<RenderKernel>();
+  if (!kernel) return null;
+  const bases = new Map<string, number>();
+  for (const { baseEntryId } of outputs) {
+    if (baseEntryId !== null && !bases.has(baseEntryId)) bases.set(baseEntryId, bases.size + 1);
+  }
+  // The tab anchors results to persisted entries. Preserve nonstandard chains
+  // anchored to other synthetic results via the sequential public merge.
+  if (outputs.some(output => bases.has(output.entryId))) return null;
+  const input = new Int32Array(size * 3);
+  const times = new Float64Array(input.buffer, 0, size);
+  const keys = input.subarray(size * 2);
+  const tracked = Math.min(count, entryIds.length);
+  for (let i = 0; i < count; i++) {
+    const message = messages[i];
+    if (local.has(message) || (i < tracked && isLocal(entryIds[i]))) {
+      keys[i] = -1;
+      continue;
+    }
+    if (i < tracked) keys[i] = bases.get(entryIds[i]) ?? 0;
+    const time = message.timestamp;
+    times[i] = typeof time === "number" ? time : NaN;
+  }
+  for (let i = 0; i < outputs.length; i++) {
+    const { message, baseEntryId } = outputs[i];
+    times[count + i] = message.timestamp ?? 0;
+    if (baseEntryId !== null) {
+      const key = bases.get(baseEntryId);
+      if (key === undefined) return null;
+      keys[count + i] = key;
+    }
+  }
+  const order = project(kernel, input, input.length, () => kernel.commands(count, tracked));
+  if (!order) return null;
+  const merged = new Array<AgentMessage>(order.length - 1);
+  const ids = new Array<string>(order[0]);
+  for (let i = 0; i < merged.length; i++) {
+    const source = order[i + 1];
+    merged[i] = source < 0 ? outputs[~source].message : messages[source];
+    if (i < ids.length) ids[i] = source < 0 ? outputs[~source].entryId : entryIds[source];
+  }
+  return { messages: merged, entryIds: ids };
 }
 
 const STRIDE = 2 ** 26;

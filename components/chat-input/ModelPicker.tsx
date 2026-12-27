@@ -1,28 +1,15 @@
 import React, { useState, type RefObject } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import type { ModelRoleAssignment } from "@/lib/api-types";
-import { FREQUENT_MODEL_MIN_PICKS, modelPickKey, rankFrequentModels, readModelPicks, recordModelPick, writeModelPicks, type ModelPickCounts } from "@/lib/model-picks";
+import { FREQUENT_MODEL_MIN_PICKS, rankFrequentModels, readModelPicks, type ModelPickCounts } from "@/lib/model-picks";
+import { rememberPick, selectableRoles, type ModelOption } from "./session-options";
 import { computePopupPlacement, preferredPopupHeight } from "@/lib/popup-placement";
 
 /** Whether the picker's role list is unfolded; kept per browser like the pick counts. */
 const ROLES_EXPANDED_STORAGE_KEY = "omp-web:model-roles-expanded";
 
-export interface ModelOption {
-  provider: string;
-  modelId: string;
-  name: string;
-}
-
 const MODEL_FILTER_THRESHOLD = 8;
 export const MODEL_DROPDOWN_MAX_HEIGHT_PX = 460;
-const MODEL_OPTION_COLLATOR = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-export function compareModelOptions(a: ModelOption, b: ModelOption): number {
-  return MODEL_OPTION_COLLATOR.compare(a.name || a.modelId, b.name || b.modelId)
-    || MODEL_OPTION_COLLATOR.compare(a.provider, b.provider)
-    || MODEL_OPTION_COLLATOR.compare(a.modelId, b.modelId);
-}
-
 export function filterModelOptions(options: ModelOption[], query: string): ModelOption[] {
   const normalizedQuery = query.trim().toLocaleLowerCase();
   if (!normalizedQuery) return options;
@@ -65,6 +52,9 @@ export function useModelPickerState() {
   };
 }
 
+/** A one-shot request from the active chat, never shared with the beside pane. */
+export const ModelPickerRequest = React.createContext<(() => boolean) | null>(null);
+
 /** The model chip and its dropdown: frequent picks, omp roles and every model grouped by provider. */
 export function ModelPicker({
   picker, dropdownRef, modelDropdownPanelRef, isMobile, isStreaming, modelSwitching, model, isAutoModelSelection,
@@ -93,6 +83,18 @@ export function ModelPicker({
   const pickerOptions = presetProvider ? modelOptions.filter((opt) => opt.provider === presetProvider) : modelOptions;
   const filteredModelOptions = filterModelOptions(pickerOptions, modelFilter);
   const showModelFilter = pickerOptions.length > MODEL_FILTER_THRESHOLD;
+  const takeRequest = React.useContext(ModelPickerRequest);
+  const trigger = React.useRef<HTMLButtonElement>(null);
+  const placeDropdown = React.useCallback((button: HTMLButtonElement) => {
+    const { top, bottom, left, width } = button.getBoundingClientRect();
+    setModelDropdownRect({ top, bottom, left, width });
+  }, [setModelDropdownRect]);
+  React.useLayoutEffect(() => {
+    if (!trigger.current || !takeRequest?.()) return;
+    if (trigger.current.disabled) return;
+    placeDropdown(trigger.current);
+    setModelDropdownOpen(true);
+  }, [placeDropdown, takeRequest, setModelDropdownOpen]);
 
   // Group options by provider, preserving insertion order
   const modelsByProvider: { provider: string; options: ModelOption[] }[] = [];
@@ -105,7 +107,7 @@ export function ModelPicker({
   // omp's roles, in omp's own order, minus the ones it hides from its selector
   // and the ones with nothing configured to switch to. A preset scopes the chip to
   // one provider, so the roles (which may point anywhere) are left out then.
-  const roleRows = presetProvider ? [] : (modelRoles ?? []).filter((role) => !role.hidden && role.resolved);
+  const roleRows = selectableRoles(modelRoles, presetProvider);
   const activeRole = model
     ? roleRows.find((role) => role.resolved?.provider === model.provider && role.resolved?.modelId === model.modelId)
     : undefined;
@@ -120,9 +122,7 @@ export function ModelPicker({
           setModelDropdownOpen(false);
           setModelFilter("");
           if (!isActive || isAutoModelSelection) {
-            const next = recordModelPick(readModelPicks(), modelPickKey(opt.provider, opt.modelId));
-            writeModelPicks(next);
-            setModelPicks(next);
+            setModelPicks(rememberPick(opt));
             onModelChange?.(opt.provider, opt.modelId);
           }
         }}
@@ -154,10 +154,10 @@ export function ModelPicker({
   return (
                 <div ref={dropdownRef} style={{ position: "relative", flex: isMobile ? "1 1 0%" : undefined, width: isMobile ? 0 : undefined, minWidth: isMobile ? 44 : 0 }}>
                   <button
+                    ref={trigger}
                     className={`composer-chip${modelDropdownOpen ? " is-active" : ""}`}
                     onClick={(e) => {
-                      const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                      setModelDropdownRect({ top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width });
+                      placeDropdown(e.currentTarget);
                       setModelDropdownOpen((open) => {
                         if (open) setModelFilter("");
                         return !open;

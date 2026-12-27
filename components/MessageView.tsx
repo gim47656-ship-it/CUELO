@@ -1,9 +1,10 @@
 "use client";
+import { required, surface, widget } from "@/components/workbench";
 
 import { memo } from "react";
 import type { OpenFileHandler } from "@/lib/file-links";
 import type { WrittenFile } from "@/lib/turn-written-files";
-import type { AgentMessage, UserMessage, AssistantMessage, CustomMessage, ToolResultMessage, BashExecutionMessage } from "@/lib/types";
+import type { AgentMessage, UserMessage, AssistantMessage, ToolResultMessage } from "@/lib/types";
 import { UserMessageView } from "./message-view/UserMessage";
 import { AssistantMessageView } from "./message-view/AssistantMessage";
 import { BashExecutionView, CompactionMessageView, CustomMessageView } from "./message-view/CustomMessages";
@@ -54,26 +55,19 @@ function haveSameRelevantToolResults(
 }
 
 export const MessageView = memo(function MessageView({ message, isStreaming, toolResults, modelNames, cwd, onOpenFile, entryId, onFork, forking, onNavigate, prevAssistantEntryId, onEditContent, showTimestamp, prevTimestamp, sessionId, writtenFiles, hasTurnSummary, inputTranslation, recoveredError }: Props) {
-  if (message.role === "user") {
-    return <UserMessageView message={message as UserMessage} cwd={cwd} onOpenFile={onOpenFile} entryId={entryId} onFork={onFork} forking={forking} onNavigate={onNavigate} prevAssistantEntryId={prevAssistantEntryId} onEditContent={onEditContent} inputTranslation={inputTranslation} />;
-  }
-  if (message.role === "assistant") {
-    return <AssistantMessageView message={message as AssistantMessage} isStreaming={isStreaming} toolResults={toolResults} modelNames={modelNames} cwd={cwd} onOpenFile={onOpenFile} showTimestamp={showTimestamp} prevTimestamp={prevTimestamp} sessionId={sessionId} entryId={entryId} writtenFiles={writtenFiles} hasTurnSummary={hasTurnSummary} recoveredError={recoveredError} />;
-  }
-  if (message.role === "toolResult") {
-    // Rendered inline under its toolCall — skip standalone rendering if paired
-    return null;
-  }
-  if (message.role === "custom") {
-    if ((message as CustomMessage).customType === "compaction") {
-      return <CompactionMessageView message={message as CustomMessage} />;
-    }
-    return <CustomMessageView message={message as CustomMessage} cwd={cwd} onOpenFile={onOpenFile} />;
-  }
-  if (message.role === "bashExecution") {
-    return <BashExecutionView message={message as BashExecutionMessage} sessionId={sessionId} />;
-  }
-  return null;
+  const user = message.role === "user" ? message : null;
+  const assistant = message.role === "assistant" ? message : null;
+  const custom = message.role === "custom" ? message : null;
+  const bash = message.role === "bashExecution" ? message : null;
+  return surface("message", [user, assistant, custom, custom?.customType === "compaction", bash], {
+    user: () => widget(UserMessageView, { message: required(user), cwd, onOpenFile, entryId, onFork, forking,
+      onNavigate, prevAssistantEntryId, onEditContent, inputTranslation }),
+    assistant: () => widget(AssistantMessageView, { message: required(assistant), isStreaming, toolResults, modelNames,
+      cwd, onOpenFile, showTimestamp, prevTimestamp, sessionId, entryId, writtenFiles, hasTurnSummary, recoveredError }),
+    compaction: () => widget(CompactionMessageView, { message: required(custom) }),
+    custom: () => widget(CustomMessageView, { message: required(custom), cwd, onOpenFile }),
+    bash: () => widget(BashExecutionView, { message: required(bash), sessionId }),
+  });
 }, (prev, next) => {
   return prev.message === next.message
     && prev.isStreaming === next.isStreaming

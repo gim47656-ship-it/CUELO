@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
+import { composeDocumentPrompt } from "./document-attachments";
+import type { ChatDraft, ChatDraftDocument } from "./draft-store";
+
+type Store = typeof import("./draft-store");
+
+// This suite records every attachment reference sent by its tab, including
+// releases. Do not adopt outstanding SDK submissions from another suite.
+const {
   beginDraftUpload,
   clearDraft,
   flushDraftReferences,
@@ -8,15 +15,14 @@ import {
   getDraftAttachmentId,
   holdSubmittedAttachments,
   persistDraftsForReload,
+  nextDraftRecovery,
+  recoverDraft,
   rekeyDraft,
   releaseUploadedAttachment,
   restoreDraftSubmission,
   setDraft,
   setDraftReferenceSender,
-  type ChatDraft,
-  type ChatDraftDocument,
-} from "./draft-store";
-
+} = await import(`./draft-store.ts?tab=references-${crypto.randomUUID()}`) as Store;
 
 let nextKey = 0;
 const freshKey = () => `test:draft-refs:${++nextKey}`;
@@ -254,6 +260,54 @@ test("a returned submission is back in the draft before its hold ends", async ()
   await settle();
 });
 
+test("over-cap promotion keeps both confirmed attachment sets through a rejection and retry", async () => {
+  const source = freshKey(), target = freshKey();
+  const original = draftWith(...[1, 2, 3].map(attachmentId));
+  const saved = draftWith(attachmentId(4));
+  const confirmed = new Map<string, string[]>();
+  const rejected: string[][] = [];
+  let rejecting = false;
+  setDraftReferenceSender(async (id, ids) => {
+    if (rejecting && (!confirmed.has(id) || ids.includes(attachmentId(5)))) {
+      rejected.push(ids);
+      throw Error("reference update rejected");
+    }
+    if (ids.length) confirmed.set(id, ids);
+    else confirmed.delete(id);
+  });
+  setDraft(source, original);
+  setDraft(target, saved);
+  await settle();
+  const sourceId = getDraftAttachmentId(source);
+  const targetId = getDraftAttachmentId(target);
+  assert.deepEqual(confirmed.get(sourceId), [1, 2, 3].map(attachmentId));
+  assert.deepEqual(confirmed.get(targetId), [attachmentId(4)]);
+  rejecting = true;
+  rekeyDraft(source, target);
+  await settle();
+  assert.deepEqual(confirmed.get(targetId), [attachmentId(4)], `must not release the original listing before adoption; failed PUTs: ${JSON.stringify(rejected)}`);
+  assert.equal(getDraftAttachmentId(target), sourceId);
+  assert.deepEqual(getDraft(target), original);
+  assert.equal(recoverDraft(target, nextDraftRecovery(target)!), true);
+  assert.deepEqual(getDraft(target), saved);
+  assert.equal(getDraftAttachmentId(target), targetId);
+  setDraft(target, draftWith(attachmentId(4), attachmentId(5)));
+  await settle();
+  assert.ok(rejected.length > 0);
+  assert.deepEqual(confirmed.get(targetId), [attachmentId(4)]);
+  assert.deepEqual(confirmed.get(sourceId), [1, 2, 3].map(attachmentId));
+  rejecting = false;
+  setDraft(target, draftWith(attachmentId(4), attachmentId(5), attachmentId(6)));
+  await settle();
+  assert.deepEqual(confirmed.get(targetId), [4, 5, 6].map(attachmentId));
+  clearDraft(target);
+  assert.equal(recoverDraft(target, nextDraftRecovery(target)!), true);
+  assert.deepEqual(getDraft(target), original);
+  clearDraft(target);
+  await settle();
+  assert.equal(confirmed.size, 0, "no orphan listing after both drafts are released");
+});
+
 test("rekeying into a draft with its own id releases the old id only after the union is confirmed", async () => {
   const { calls, fail } = recorder();
   const source = freshKey();
@@ -326,8 +380,6 @@ test("an upload whose chip was removed is not kept", async () => {
 
 test.after(() => setDraftReferenceSender(null));
 
-type Store = typeof import("./draft-store");
-
 /** One browser tab: each `load` is a new document with a fresh module, sharing the tab's sessionStorage. */
 function fakeTab(t: { after: (fn: () => void) => void }) {
   const names = ["sessionStorage", "navigation", "location", "performance"] as const;
@@ -362,6 +414,164 @@ function fakeTab(t: { after: (fn: () => void) => void }) {
 }
 
 const typed = { value: "not sent yet", images: [], documents: [] };
+
+test("same-entry reload isolates a pending delivery from the newer draft and its attachments", async t => {
+  const tab = fakeTab(t);
+  const page = await tab.load("navigate");
+  const submitted = { ...draftWith(attachmentId(41)), value: "already posted" };
+  const later = { ...draftWith(attachmentId(42)), value: "still writing", images: [{ data: "AQID", mimeType: "image/png" }] };
+  page.setDraft("a", submitted);
+  const priorId = page.getDraftAttachmentId("a");
+  const finish = page.beginDraftDelivery("a", submitted);
+  assert.equal(page.nextDraftRecovery("a"), undefined);
+  page.setDraft("a", later);
+  const laterId = page.getDraftAttachmentId("a");
+  assert.notEqual(laterId, priorId);
+  page.persistDraftsOnPageHide();
+  finish("accepted"); // late receipt belongs to the discarded document
+  assert.equal(page.nextDraftRecovery("a"), undefined);
+  const restored = await tab.load("reload");
+  assert.deepEqual(restored.getDraft("a"), later);
+  const ticket = restored.nextDraftRecovery("a");
+  assert.ok(ticket && restored.uncertainRecovery(ticket));
+  assert.equal(restored.nextDraftRecovery("b"), undefined);
+  assert.ok(restored.recoverDraft("a", ticket));
+  assert.deepEqual(restored.getDraft("a"), submitted);
+  assert.equal(restored.getDraftAttachmentId("a"), priorId);
+  assert.ok(restored.recoverDraft("a", restored.nextDraftRecovery("a")!));
+  assert.deepEqual(restored.getDraft("a"), later);
+  assert.equal(restored.getDraftAttachmentId("a"), laterId);
+});
+
+test("a TypeScript declaration remains recoverable after an unknown delivery and reload", async t => {
+  const tab = fakeTab(t);
+  const page = await tab.load("navigate");
+  const draft = { ...draftWith(attachmentId(43)), value: "Explain this TypeScript declaration: let token: string;" };
+  page.setDraft("a", draft);
+  page.beginDraftDelivery("a", draft)("unknown");
+  assert.deepEqual(page.persistDraftsForReload(), { ok: true });
+  const next = await tab.load("reload");
+  const ticket = next.nextDraftRecovery("a");
+  assert.ok(ticket && next.uncertainRecovery(ticket));
+  assert.equal(next.recoverDraft("a", ticket), true);
+  assert.deepEqual(next.getDraft("a"), draft);
+});
+
+for (const prefix of ["!", "!!"]) test(`a pending ${prefix}login password stays in memory only`, async t => {
+  const tab = fakeTab(t);
+  const page = await tab.load("navigate");
+  for (const command of [
+    "docker login registry.example.org --username alice --password synthetic123",
+    "docker login registry.example.org -u alice -p synthetic123",
+    "curl --user alice:synthetic123 https://example.invalid",
+    "client --access-token synthetic123",
+  ]) {
+    const draft = { ...typed, value: prefix + command };
+    page.setDraft("a", draft);
+    const done = page.beginDraftDelivery("a", draft);
+    page.persistDraftsOnPageHide();
+    assert.doesNotMatch([...tab.items.values()].join(""), /synthetic123/);
+    done("unknown");
+    assert.deepEqual(page.persistDraftsForReload(), { ok: true });
+    assert.doesNotMatch([...tab.items.values()].join(""), /synthetic123/);
+    assert.ok(page.recoverDraft("a", page.nextDraftRecovery("a")!));
+    assert.deepEqual(page.getDraft("a"), draft);
+    page.clearDraft("a");
+  }
+});
+
+test("accepted and refused requests leave no uncertain recovery; pending credentials aren't serialized", async t => {
+  const tab = fakeTab(t);
+  const page = await tab.load("navigate");
+  for (const outcome of ["accepted", "returned"] as const) {
+    page.setDraft("a", typed);
+    const finish = page.beginDraftDelivery("a", typed);
+    page.rekeyDraft("a", "b");
+    finish(outcome);
+    assert.equal(page.nextDraftRecovery("a"), undefined);
+    assert.equal(page.nextDraftRecovery("b"), undefined);
+  }
+  const secure = { ...typed, value: "/login token=synthetic" };
+  page.setDraft("a", secure);
+  page.beginDraftDelivery("a", secure);
+  page.setDraft("a", typed);
+  page.persistDraftsOnPageHide();
+  assert.doesNotMatch([...tab.items.values()].join(""), /synthetic/);
+  const restored = await tab.load("reload");
+  assert.equal(restored.nextDraftRecovery("a"), undefined);
+  assert.deepEqual(restored.getDraft("a"), typed);
+});
+
+test("returned document batches survive edits, promotion and reload; only their owner can switch to them", async t => {
+  const tab = fakeTab(t);
+  const page = await tab.load("navigate");
+  const full = draftWith(attachmentId(31), attachmentId(32), attachmentId(33));
+  const prior = draftWith(attachmentId(30));
+  const newer = { ...full, value: "newer" };
+  page.setDraft("new:a", full);
+  page.restoreDraftSubmission("new:a", prior.value, [], prior.documents);
+  page.setDraft("new:a", newer);
+  page.rekeyDraft("new:a", "a");
+  const ticket = page.nextDraftRecovery("a");
+  assert.ok(ticket);
+  assert.equal(page.nextDraftRecovery("new:a"), undefined);
+  page.persistDraftsOnPageHide();
+  const restored = await tab.load("reload");
+  const listed = new Map<string, string[]>();
+  restored.setDraftReferenceSender(async (id, ids) => { listed.set(id, ids); });
+  assert.deepEqual(restored.getDraft("a"), newer);
+  assert.equal(restored.recoverDraft("b", ticket), false);
+  await restored.flushDraftReferences();
+  assert.deepEqual([...listed.values()].flat().sort(), [30, 31, 32, 33].map(attachmentId));
+  assert.equal(restored.recoverDraft("a", ticket), true);
+  assert.deepEqual(restored.getDraft("a"), prior);
+  assert.equal(restored.recoverDraft("a", ticket), false);
+  restored.clearDraft("a");
+  assert.equal(restored.recoverDraft("a", restored.nextDraftRecovery("a")!), true);
+  assert.deepEqual(restored.getDraft("a"), newer);
+  await restored.flushDraftReferences();
+  assert.deepEqual([...listed.values()].flat().sort(), [31, 32, 33].map(attachmentId));
+});
+
+test("a recall beyond the text cap keeps every document and the current draft intact", async t => {
+  const page = await fakeTab(t).load("navigate");
+  const docs = [0, 1, 2, 3].map(n => ({
+    ...storedDocument(attachmentId(n)), text: String(n).repeat(105_000),
+  }));
+  page.setDraft("a", typed);
+  page.restoreDraftSubmission("a", "first", [], docs);
+  assert.deepEqual(page.getDraft("a"), typed);
+  const saved: ChatDraftDocument[] = [];
+  for (const value of ["first", ""]) {
+    page.clearDraft("a");
+    assert.equal(page.recoverDraft("a", page.nextDraftRecovery("a")!), true);
+    const draft = page.getDraft("a")!;
+    assert.equal(draft.value, value);
+    assert.equal(draft.documents.length, 2);
+    saved.push(...draft.documents);
+  }
+  assert.deepEqual(saved, docs);
+  assert.equal(page.nextDraftRecovery("a"), undefined);
+});
+
+test("queued uploads survive a same-entry reload and a clear_queue race without adopting foreign IDs", async t => {
+  const tab = fakeTab(t);
+  const page = await tab.load("navigate");
+  const docs = draftWith(attachmentId(34)).documents;
+  const text = composeDocumentPrompt("ready", docs);
+  page.rememberQueuedUploads("a", docs);
+  page.persistDraftsOnPageHide();
+  const target = await tab.load("reload");
+  const snapshot = target.queuedUploadSnapshot("a");
+  assert.equal(target.getDraft("a"), null);
+  assert.equal(target.mergeRestoredQueuedMessages([{ text }], target.queuedUploadSnapshot("b")).documents?.[0].attachmentId, undefined);
+  target.reconcileQueuedUploads("a", { steering: [], followUp: [] }, { steering: [text], followUp: [] });
+  assert.equal(target.queuedUploadSnapshot("a"), undefined);
+  const restored = target.mergeRestoredQueuedMessages([{ text }, { text: "also" }], snapshot);
+  assert.deepEqual(restored, { text: "ready\n\nalso", images: [], documents: docs });
+  const altered = text.replace("File saved at:", "File saved to:");
+  assert.equal(target.mergeRestoredQueuedMessages([{ text: altered }], snapshot).documents?.[0].attachmentId, undefined);
+});
 
 test("a browser reload brings back every chat's draft once, and nothing else does", async (t) => {
   const tab = fakeTab(t);

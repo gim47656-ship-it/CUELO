@@ -1,4 +1,5 @@
-import type { AgentMessage, AssistantMessage, CustomMessage, TextContent } from "./types";
+import { nativeReplySources } from "./native/render";
+import type { AgentMessage, AssistantMessage, CustomMessage } from "./types";
 
 /**
  * korean-reply-guard 확장이 영어로 나간 Main 답에 붙이는 번역 통지.
@@ -13,10 +14,12 @@ const TRANSLATED_PREFIX = "[한국어 번역]\n";
 
 /** 번역 대상이 된 원문: 텍스트 블록을 "\n"으로 이은 것(확장의 textOf와 같다). */
 function replyText(content: AssistantMessage["content"]): string {
-  return content
-    .filter((block): block is TextContent => block.type === "text" && typeof block.text === "string")
-    .map((block) => block.text)
-    .join("\n");
+  let text: string | undefined;
+  for (const block of content) {
+    if (block.type !== "text" || typeof block.text !== "string") continue;
+    text = text === undefined ? block.text : `${text}\n${block.text}`;
+  }
+  return text ?? "";
 }
 
 /** 확장의 hash()와 같은 식. 확장이 details.sourceHash에 남긴 값과 비교한다. */
@@ -55,43 +58,63 @@ function parseTranslation(message: CustomMessage, original: string): ReplyTransl
   return { kind: "failed", text: content, original };
 }
 
+interface Notice {
+  idx: number;
+  message: CustomMessage;
+  sourceHash?: string;
+  sourceTimestamp?: number;
+}
+
+// Short histories, oversized batches and hosts that disallow WebAssembly.
+function findSources(messages: AgentMessage[], links: Notice[]) {
+  const hashes = new Map<number, string>();
+  return links.map((link) => {
+    let match = -1, exact = -1;
+    for (let j = 0; j < link.idx; j++) {
+      const candidate = messages[j];
+      if (candidate.role !== "assistant") continue;
+      if (link.sourceHash === undefined) {
+        if (candidate.timestamp !== link.sourceTimestamp) continue;
+      } else {
+        let hash = hashes.get(j);
+        if (hash === undefined) {
+          hash = replySourceHash(candidate.content ?? []);
+          hashes.set(j, hash);
+        }
+        if (hash !== link.sourceHash) continue;
+      }
+      match = match === -1 ? j : -2;
+      if (link.sourceTimestamp !== undefined && candidate.timestamp === link.sourceTimestamp) {
+        exact = exact === -1 ? j : -2;
+      }
+    }
+    return match === -2 ? exact : match;
+  });
+}
+
 /**
  * 연결된 번역을 원문 assistant 메시지의 `replyTranslation`으로 옮긴다. 인덱스는 그대로 둔다(entryIds 정렬).
  * 짝은 앞선 assistant 가운데 hash가 같은 하나(여럿이면 timestamp도 같은 하나)이고, hash가 없으면 timestamp가 같은 하나다.
  * 원문을 하나로 정하지 못한 번역은 연결을 떼어 옛 기록처럼 상자로 남긴다.
  */
 export function attachReplyTranslations(messages: AgentMessage[]): AgentMessage[] {
-  let next: AgentMessage[] | null = null;
-  const hashes = new Map<number, string>();
+  let links: Notice[] | undefined;
   for (let idx = 0; idx < messages.length; idx++) {
     const message = messages[idx];
     const link = linkOf(message);
-    if (!link || message.role !== "custom") continue;
-    next ??= [...messages];
-    let candidates: number[] = [];
-    for (let j = 0; j < idx; j++) {
-      const candidate = messages[j];
-      if (candidate.role !== "assistant") continue;
-      if (link.sourceHash === undefined) {
-        if (candidate.timestamp === link.sourceTimestamp) candidates.push(j);
-        continue;
-      }
-      let hash = hashes.get(j);
-      if (hash === undefined) {
-        hash = replySourceHash(candidate.content ?? []);
-        hashes.set(j, hash);
-      }
-      if (hash === link.sourceHash) candidates.push(j);
-    }
-    if (candidates.length > 1 && link.sourceHash !== undefined && link.sourceTimestamp !== undefined) {
-      candidates = candidates.filter((j) => messages[j].timestamp === link.sourceTimestamp);
-    }
-    const source = candidates.length === 1 ? next[candidates[0]] : null;
+    if (link && message.role === "custom") (links ??= []).push({ idx, message, ...link });
+  }
+  if (!links) return messages;
+  const sources = nativeReplySources(messages, links, replySourceHash) ?? findSources(messages, links);
+  const next = [...messages];
+  for (let i = 0; i < links.length; i++) {
+    const { idx, message } = links[i];
+    const source = sources[i] >= 0 ? next[sources[i]] : null;
     if (source?.role !== "assistant") {
       next[idx] = { ...message, details: undefined };
       continue;
     }
-    next[candidates[0]] = { ...source, replyTranslation: parseTranslation(message, replyText(source.content ?? [])) };
+    next[sources[i]] = { ...source, replyTranslation: parseTranslation(message, replyText(source.content ?? [])) };
   }
-  return next ?? messages;
+  return next;
 }

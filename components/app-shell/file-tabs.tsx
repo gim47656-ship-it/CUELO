@@ -1,15 +1,18 @@
 "use client";
 
 import { useCallback, useRef, useState } from "react";
-import { FileViewer, type FileLineRequest, type FileViewStateStore } from "../FileViewer";
+import type { FileLineRequest, FileViewStateStore } from "../FileViewer";
 import { TabBar, type Tab } from "../TabBar";
-import { FileDocShortcuts } from "../workspace/FileDocShortcuts";
-import { ProjectOverview } from "../workspace/ProjectOverview";
+import { lazyView } from "./lazy-view";
 import { getFileName } from "@/lib/file-paths";
 import type { FileLineRange, OpenFileHandler } from "@/lib/file-links";
 import type { SessionInfo } from "@/lib/types";
 import type { WorkspaceLayoutState, WorkspaceViewId } from "@/lib/workspace-layout";
 import type { SetState, WorkspaceLayoutDispatch } from "./types";
+
+const FileViewer = lazyView(async () => (await import("../FileViewer")).FileViewer);
+const FileDocShortcuts = lazyView(async () => (await import("../workspace/FileDocShortcuts")).FileDocShortcuts);
+const ProjectOverview = lazyView(async () => (await import("../workspace/ProjectOverview")).ProjectOverview);
 
 /** The inspector's open file tabs: which files are open, the active one, and each tab's kept view. */
 export function useFileTabs({

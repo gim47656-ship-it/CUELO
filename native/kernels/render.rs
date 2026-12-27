@@ -3,6 +3,11 @@
 //! [PROCESS, anchor, entry count, call count]. Block offsets index visible blocks.
 use std::cell::RefCell;
 
+#[path = "render/commands.rs"]
+mod commands;
+#[path = "render/replies.rs"]
+mod replies;
+
 const USER: i32 = 1;
 const COMPACTION: i32 = 2;
 const COMMAND: i32 = 3;
@@ -27,11 +32,21 @@ const COPY_ENTRIES: i32 = 4;
 const RUN: i32 = 5;
 const IMAGE: i32 = 6;
 const PRECEDE: i32 = 7;
+const RESET_WORK: i32 = 8;
+
+// A caller can request the public plan, project an arbitrary (even reordered)
+// plan, or render a history directly. In the latter case folded turns and flat
+// spans feed the same conversation cursor and work groups without an interim plan.
+const PLAN: i32 = 0;
+const PARTITION: i32 = 1;
+const TIMELINE: i32 = 2;
 
 #[derive(Default)]
 struct Planner {
     out: Vec<i32>,
     partition: bool,
+    folded: bool,
+    remaining_blocks: usize,
     main_count: i32,
     anchor: i32,
     group: Option<usize>,
@@ -39,6 +54,8 @@ struct Planner {
     run: i32,
     flat_runs: Vec<i32>,
     pending_image: Option<i32>,
+    pending_flat: Option<i32>,
+    flat_images: Vec<i32>,
 }
 
 impl Planner {
@@ -65,26 +82,32 @@ impl Planner {
 
     fn entry(&mut self, idx: i32, from: usize, to: usize, explicit: bool, calls: i32) {
         self.work(self.anchor, idx, 1, calls);
-        self.out.extend_from_slice(&[ENTRY, idx, from as i32, to as i32, explicit as i32, self.main_count - 1]);
+        let flags = explicit as i32 | ((self.folded as i32) << 1);
+        self.out.extend_from_slice(&[ENTRY, idx, from as i32, to as i32, flags, self.main_count - 1]);
     }
 
     fn answer(&mut self, idx: i32, from: usize, to: usize, trailing: bool) {
-        let run = if self.partition {
+        let run = if !self.folded {
+            for image in self.flat_images.drain(..) {
+                self.out.extend_from_slice(&[IMAGE, image]);
+            }
+            self.pending_flat = None;
             let pos = idx as usize;
             if self.flat_runs.len() <= pos { self.flat_runs.resize(pos + 1, 0); }
             &mut self.flat_runs[pos]
         } else {
-            self.group = None;
+            self.pending_image = None;
+            if !self.partition { self.group = None; }
             &mut self.run
         };
         self.out.extend_from_slice(&[RUN, self.anchor, idx, *run, from as i32, to as i32, trailing as i32]);
         *run += 1;
         self.main_count += 1;
-        self.pending_image = None;
     }
 
     fn flush_images(&mut self) {
-        if let Some(idx) = self.pending_image { self.answer(idx, 0, 0, true); }
+        let pending = if self.folded { self.pending_image } else { self.pending_flat };
+        if let Some(idx) = pending { self.answer(idx, 0, 0, true); }
     }
 
     fn assistant(&mut self, idx: i32, role: i32, blocks: &[i32], from: usize, to: usize) {
@@ -101,8 +124,15 @@ impl Planner {
             while end < to && (blocks[end] == PROSE) == prose {
                 match blocks[end] {
                     IMAGE_TOOL => {
-                        self.out.extend_from_slice(&[IMAGE, end as i32]);
-                        self.pending_image = Some(idx);
+                        if self.folded {
+                            self.out.extend_from_slice(&[IMAGE, end as i32]);
+                            self.pending_image = Some(idx);
+                        } else {
+                            // A flat prefix can precede a folded compaction. Its
+                            // images wait for a flat answer, the next user or EOF.
+                            self.flat_images.push(end as i32);
+                            self.pending_flat = Some(idx);
+                        }
                         calls += 1;
                     }
                     TOOL => calls += 1,
@@ -112,13 +142,13 @@ impl Planner {
             }
             if retry {
                 retry_calls += calls;
-                if !prose && !self.partition {
+                if !prose && self.folded {
                     self.out.extend_from_slice(&[PRECEDE, start as i32, end as i32]);
                 }
             } else if prose {
                 self.answer(idx, start, end, false);
             } else {
-                self.entry(idx, start, end, self.partition || answered, calls);
+                self.entry(idx, start, end, !self.folded || answered, calls);
             }
             start = end;
         }
@@ -142,6 +172,10 @@ impl Planner {
                 if idx < 0 || idx as usize >= MAX_WORDS || a < 0 || a > b || b as usize > blocks.len() {
                     return false;
                 }
+                // No block can belong to two input rows. Bound the aggregate
+                // work even for an invalid host passing overlapping ranges.
+                if (b - a) as usize > self.remaining_blocks { return false; }
+                self.remaining_blocks -= (b - a) as usize;
                 self.assistant(idx, role, blocks, a as usize, b as usize);
             }
             ANSWER if self.partition => self.message(pos, -1),
@@ -170,35 +204,51 @@ impl Planner {
                 _ => {}
             }
         }
-        let mut pos = 0;
         let n = rows.len() / 4;
+        let mut pos = 0;
         while pos < n {
             let anchor = pos;
-            let grouped = matches!(rows[4 * pos], USER | COMPACTION);
-            self.message(pos, -1);
+            let role = rows[4 * pos];
+            // Flat messages belong to the latest user. A compaction anchors
+            // folded work but is itself work on that earlier user's turn.
+            if self.partition {
+                if role == COMPACTION { self.out.push(RESET_WORK); }
+                if !self.route(pos, &rows[4 * pos..4 * pos + 4], blocks) { return false; }
+            } else {
+                self.message(pos, -1);
+            }
             pos += 1;
-            if !grouped { continue; }
+            if !matches!(role, USER | COMPACTION) { continue; }
             let mut end = pos;
             let mut assistant = false;
             while end < n && !matches!(rows[4 * end], USER | COMPACTION) {
                 assistant |= matches!(rows[4 * end], ASSISTANT | ERROR | RETRY);
                 end += 1;
             }
-            if !assistant || (live && end == n) {
-                for i in pos..end { self.message(i, -1); }
-            } else {
+            self.folded = assistant && !(live && end == n);
+            let user = self.anchor;
+            if self.folded {
                 self.anchor = anchor as i32;
                 self.run = 0;
-                for i in pos..end {
-                    if !self.route(i, &rows[4 * i..4 * i + 4], blocks) { return false; }
+            }
+            for i in pos..end {
+                if !self.partition && !self.folded {
+                    self.message(i, -1);
+                } else if !self.route(i, &rows[4 * i..4 * i + 4], blocks) {
+                    return false;
                 }
+            }
+            if self.folded {
                 self.flush_images();
+                self.anchor = user;
+                self.folded = false;
                 for header in self.turn_groups.drain(..) {
                     self.out[header + 4] = (self.run > 0) as i32;
                 }
             }
             pos = end;
         }
+        if self.partition { self.flush_images(); }
         true
     }
 }
@@ -221,15 +271,16 @@ pub extern "C" fn prepare(words: usize) -> *mut i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn plan(count: usize, partition: bool, live: bool) -> i32 {
+pub extern "C" fn plan(count: usize, mode: i32, live: bool) -> i32 {
     INPUT.with_borrow_mut(|input| {
-        if count > input.len() / 4 { return -1; }
+        if count > input.len() / 4 || !(PLAN..=TIMELINE).contains(&mode) { return -1; }
         let (rows, blocks) = input.split_at_mut(4 * count);
         let mut planner = Planner {
-            out: OUTPUT.take(), partition, anchor: -1, ..Planner::default()
+            out: OUTPUT.take(), partition: mode != PLAN, anchor: -1,
+            remaining_blocks: blocks.len(), ..Planner::default()
         };
         planner.out.clear();
-        let ok = if partition {
+        let ok = if mode == PARTITION {
             let valid = rows.chunks_exact(4).enumerate().all(|(i, row)| planner.route(i, row, blocks));
             planner.flush_images();
             valid

@@ -218,7 +218,7 @@ test("a live session's detail always comes from its in-memory manager", async ()
         return [];
       },
       getLeafId: () => null,
-      getTree: () => [],
+      getLabel: () => undefined,
       getHeader: () => ({ type: "session", id, cwd: path.dirname(filePath), timestamp: "2026-09-12T00:00:00.000Z" }),
       getSessionName: () => name,
       getSessionFile: () => filePath,
@@ -331,6 +331,38 @@ test("archiving a live session without a persisted file is 404 without applying 
   } finally {
     wrapper.destroy("test");
   }
+});
+
+test("an on-disk cyclic branch with a duplicate ID leaves valid branches readable", async () => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "cuelo-cycle-"));
+  dirs.push(dir);
+  const id = `cycle-${process.pid}`;
+  const filePath = path.join(dir, `${id}.jsonl`);
+  const text = [JSON.stringify({ type: "session", version: 3, id, cwd: dir, timestamp: "2026-09-12T00:00:00.000Z" }),
+    userLine("a", null, "superseded"), userLine("b", "a", "parent"),
+    userLine("a", "b", "latest"), userLine("other", null, "visible")].join("\n") + "\n";
+  await fs.promises.writeFile(filePath, text);
+  cacheSessionPath(id, filePath);
+  const response = await get(id);
+  expect(response.status).toBe(200);
+  const { tree } = await response.json() as { tree: {entry:{id:string}}[] };
+  expect(tree.map(node => node.entry.id)).toEqual(["b","other"]);
+  expect(await fs.promises.readFile(filePath,"utf8")).toBe(text);
+});
+
+test("a replacement file is neither returned nor renamed or archived under the previous id", async () => {
+  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "cuelo-replaced-"));
+  dirs.push(dir);
+  const id = `replaced-${process.pid}`;
+  const filePath = path.join(dir, `${id}.jsonl`);
+  const text = JSON.stringify({type:"session", id:`new-${id}`, cwd:dir, timestamp:"2026-09-12T00:00:00.000Z"}) + "\n";
+  await fs.promises.writeFile(filePath, text);
+  cacheSessionPath(id, filePath);
+  for (const response of [await get(id), await patch(id,{name:"old title"}), await patch(id,{archived:true})]) {
+    expect(response.ok).toBe(false);
+    expect(await response.text()).toContain("ownership changed");
+  }
+  expect(await fs.promises.readFile(filePath,"utf8")).toBe(text);
 });
 
 test("renames a persisted session with SessionManager.open when it is not live", async () => {

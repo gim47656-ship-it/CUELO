@@ -31,6 +31,10 @@ if (!isSource && !fs.existsSync(buildId)) {
   console.error("CUELO npm package has no production build (.next/BUILD_ID). Install a prepared tarball.");
   process.exit(1);
 }
+if (!isSource && !fs.existsSync(path.join(pkgDir, ".next", "cuelo", "serve.js"))) {
+  console.error("CUELO package has no application server (.next/cuelo/serve.js). Install a prepared tarball.");
+  process.exit(1);
+}
 
 const coreRoot = path.join(pkgDir, "node_modules", "@oh-my-pi");
 const corePackages = ["pi-coding-agent", "pi-agent-core", "pi-ai", "pi-tui"];

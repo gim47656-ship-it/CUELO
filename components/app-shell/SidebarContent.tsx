@@ -1,4 +1,5 @@
 "use client";
+import { surface, widget } from "@/components/workbench";
 
 import type { ComponentProps, Dispatch, SetStateAction } from "react";
 import { SessionSidebar, type SessionActivity } from "../SessionSidebar";
@@ -37,31 +38,27 @@ export function SidebarContent({
   openRelogin: (target: OAuthReloginTarget) => void;
 }) {
   return (
-    <>
-      <SessionBesideContext.Provider value={besideControls}>
-        <SessionSidebar
-          {...sessionListProps}
-          translatorPanel={(
-            // 넓은 화면에서는 보기를 고르는 순간 가운데가 이미 통역 화면이다. 드로어에서만 드로어를
-            // 닫고 뒤의 통역 화면을 보여 주는 버튼이 필요하다.
-            <TranslatorPanel onOpen={isCompactWorkspace ? () => setCompactDrawerOpen(false) : undefined} />
-          )}
-          onActivityChange={setSessionActivity}
-        />
-      </SessionBesideContext.Provider>
-      {/* 공개 릴리스 알림은 정보만 보여 주며 적용·복구는 CUELO_Setup이 맡는다. 보수·설정은 레일에 있다. */}
-      <div className="navigator-footer">
-        <SidebarUsage
-          usage={usage}
-          onOpen={() => {
-            setResourceTab("usage");
-            selectWorkspaceView("resource", false);
-          }}
-          onRelogin={openRelogin}
-        />
-        <OmpUpdateIndicator />
-        <RepoSyncIndicator />
-      </div>
-    </>
+    surface("sidebar", [], {
+      sessionBesideContextProvider: () => widget(SessionBesideContext.Provider, { value: besideControls }),
+      sessionSidebar: () => widget(SessionSidebar, {
+        ...sessionListProps,
+        translatorPanel: (
+          // 넓은 화면에서는 보기를 고르는 순간 가운데가 이미 통역 화면이다. 드로어에서만 드로어를
+          // 닫고 뒤의 통역 화면을 보여 주는 버튼이 필요하다.
+          <TranslatorPanel onOpen={isCompactWorkspace ? () => setCompactDrawerOpen(false) : undefined} />
+        ),
+        onActivityChange: setSessionActivity,
+      }),
+      sidebarUsage: () => widget(SidebarUsage, {
+        usage,
+        onOpen: () => {
+          setResourceTab("usage");
+          selectWorkspaceView("resource", false);
+        },
+        onRelogin: openRelogin,
+      }),
+      ompUpdateIndicator: () => widget(OmpUpdateIndicator, {}),
+      repoSyncIndicator: () => widget(RepoSyncIndicator, {}),
+    })
   );
 }

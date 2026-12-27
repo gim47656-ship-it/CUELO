@@ -1,3 +1,4 @@
+import { workbench } from "@/lib/native/workbench";
 import { useCallback } from "react";
 import type { CustomMessage, ExtensionUiRequest } from "@/lib/types";
 import { isBlockingExtensionUiRequest } from "@/lib/browser-notifications";
@@ -25,18 +26,16 @@ export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
 
   const clearExtensionDialog = useCallback((id: string) => {
     setInboxQuestions(current => current.some(q => q.id === id) ? current.filter(q => q.id !== id) : current);
-    if (deferredExtensionDialogRef.current?.id === id) deferredExtensionDialogRef.current = null;
-    if (extensionDialogIdRef.current === id) {
-      const deferred = deferredExtensionDialogRef.current;
-      deferredExtensionDialogRef.current = null;
-      if (deferred) {
-        showExtensionDialog(deferred);
-      } else {
-        extensionDialogIdRef.current = null;
-        setExtensionDialog(null);
-      }
+    const deferred = deferredExtensionDialogRef.current;
+    const actions = workbench().close_dialog(extensionDialogIdRef.current === id, !!deferred,
+      deferred?.id === id, extensionResponseRef.current?.id === id);
+    if (actions & 3) deferredExtensionDialogRef.current = null;
+    if ((actions & 2) && deferred) showExtensionDialog(deferred);
+    if (actions & 4) {
+      extensionDialogIdRef.current = null;
+      setExtensionDialog(null);
     }
-    if (extensionResponseRef.current?.id === id) {
+    if (actions & 8) {
       extensionResponseRef.current = null;
       setExtensionResponse(null);
     }
@@ -46,18 +45,16 @@ export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
     request: ExtensionUiDialogRequest,
     response: { value: string } | { confirmed: boolean } | { cancelled: true },
   ) => {
-    if (extensionDialogIdRef.current !== request.id) return;
-    // The agent is waiting on this request, so the surface stays until the
-    // server accepts the response. Clearing it first loses the only way to
-    // answer when the POST fails.
     const inFlight = extensionResponseRef.current;
-    if (inFlight?.id === request.id && inFlight.status === "sending") return;
     const sid = sessionIdRef.current;
+    const action = workbench().respond(extensionDialogIdRef.current === request.id,
+      inFlight?.id === request.id, inFlight?.status === "sending", !!sid);
+    if (!action) return;
     const publish = (state: ExtensionResponseState | null) => {
       extensionResponseRef.current = state;
       setExtensionResponse(state);
     };
-    if (!sid) {
+    if (action === 1 || !sid) {
       publish({ id: request.id, status: "failed", error: "no session" });
       return;
     }
@@ -162,13 +159,14 @@ export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
       case "form":
       case "plan_review": {
         const previousId = extensionDialogIdRef.current;
-        if (previousId === request.id) break;
-        if (previousId !== null && replayed) {
+        const action = workbench().dialog(previousId !== null, previousId === request.id, replayed);
+        if (!action) break;
+        if (action === 1) {
           deferredExtensionDialogRef.current = request;
           break;
         }
         deferredExtensionDialogRef.current = null;
-        if (previousId !== null) clearExtensionDialog(previousId);
+        if (action === 2 && previousId !== null) clearExtensionDialog(previousId);
         showExtensionDialog(request);
         break;
       }

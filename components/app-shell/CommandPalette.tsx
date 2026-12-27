@@ -1,4 +1,5 @@
 "use client";
+import { Surface, dom, widget } from "@/components/workbench";
 
 import { useCallback, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
 import type { ChatJumpRequest } from "../ChatWindow";
@@ -109,119 +110,99 @@ export function CommandPalette({
   }, [commandPaletteRef]);
 
   return (
-    <div
-      className="workspace-command-layer"
-      onMouseDown={(event) => {
-        if (event.target !== event.currentTarget) return;
-        dispatchWorkspaceLayout({ type: "close-layer" });
-        requestComposerFocus();
-      }}
-    >
-      <div
-        ref={commandPaletteRef}
-        className="workspace-command-palette"
-        role="dialog"
-        aria-modal="true"
-        onKeyDown={handleCommandPaletteKeyDown}
-        aria-label={locale === "ko" ? "명령 팔레트" : "Command palette"}
-      >
-        <PaletteTranscriptSearch
-          t={translate}
-          onPick={(session, hit) => {
+    <Surface name="palette" facts={[
+        sessionActivity.waiting.length,
+        navigatorPresentation.presented,
+        wideShell,
+        inspectorPinned
+    ]} bindings={{
+      workspaceCommandLayer: () => dom<"div">({
+        onMouseDown: (event) => {
+          if (event.target !== event.currentTarget) return;
+          dispatchWorkspaceLayout({ type: "close-layer" });
+          requestComposerFocus();
+        },
+      }),
+      workspaceCommandPalette: () => dom<"div">({
+        ref: commandPaletteRef,
+        onKeyDown: handleCommandPaletteKeyDown,
+        "aria-label": locale === "ko" ? "명령 팔레트" : "Command palette",
+      }),
+      paletteTranscriptSearch: () => widget(PaletteTranscriptSearch, {
+        t: translate,
+        onPick: (session, hit) => {
+          dispatchWorkspaceLayout({ type: "close-layer" });
+          selectWorkspaceView("chat", false);
+          chatJumpIdRef.current += 1;
+          setChatJump({ id: chatJumpIdRef.current, sessionId: session.id, entryId: hit.entryId });
+          handleSelectSession(session);
+        },
+      }),
+      workspaceCommandGroup: () => dom<"div">({ "aria-label": translate("workbench.needsInput") }),
+      sessionActivityRows: () => sessionActivity.waiting.map((session) => (
+        <button
+          key={`waiting-${session.id}`}
+          type="button"
+          className="workspace-command-waiting"
+          onClick={() => {
             dispatchWorkspaceLayout({ type: "close-layer" });
-            selectWorkspaceView("chat", false);
-            chatJumpIdRef.current += 1;
-            setChatJump({ id: chatJumpIdRef.current, sessionId: session.id, entryId: hit.entryId });
+            selectWorkspaceView("chat", true);
             handleSelectSession(session);
           }}
-        />
-        <div className="workspace-command-list">
-          {sessionActivity.waiting.length ? (
-            <div className="workspace-command-group" role="group" aria-label={translate("workbench.needsInput")}>
-              <h3 aria-hidden="true">{translate("workbench.needsInput")}</h3>
-              {sessionActivity.waiting.map((session) => (
-                <button
-                  key={`waiting-${session.id}`}
-                  type="button"
-                  className="workspace-command-waiting"
-                  onClick={() => {
-                    dispatchWorkspaceLayout({ type: "close-layer" });
-                    selectWorkspaceView("chat", true);
-                    handleSelectSession(session);
-                  }}
-                >
-                  <span>
-                    <span className="workbench-lamp" data-kind="input" aria-hidden="true" />
-                    {session.name?.trim() || session.firstMessage?.trim() || session.id}
-                  </span>
-                  <small>{translate("workbench.needsInput")}</small>
-                </button>
-              ))}
-            </div>
-          ) : null}
-          <div className="workspace-command-group" role="group" aria-label={translate("palette.groupViews")}>
-            <h3 aria-hidden="true">{translate("palette.groupViews")} <small>{translate("palette.groupViewsHint")}</small></h3>
-            {WORKSPACE_VIEW_IDS.map((view) => (
-              <button
-                key={view}
-                type="button"
-                aria-current={workspaceLayout.activeView === view ? "true" : undefined}
-                onClick={() => {
-                  if (view === "resource") setResourceTab("accounts");
-                  selectWorkspaceView(view, true);
-                }}
-              >
-                <span><WorkbenchIcon name={workspaceLayout.activeView === view ? "check" : PALETTE_VIEW_ICONS[view]} />{viewLabels[view]}</span>
-                <small>{workspaceLayout.activeView === view ? (locale === "ko" ? "현재 보기" : "Current view") : ""}</small>
-              </button>
-            ))}
-          </div>
-          <div className="workspace-command-group" role="group" aria-label={translate("palette.groupShortcuts")}>
-            <h3 aria-hidden="true">{translate("palette.groupShortcuts")}</h3>
-            {(["usage", "models"] as const).map((tab) => (
-              <button
-                key={tab}
-                type="button"
-                onClick={() => {
-                  setResourceTab(tab);
-                  selectWorkspaceView("resource", false);
-                }}
-              >
-                <span><WorkbenchIcon name={tab === "usage" ? "user-round" : "chart-column"} />{tab === "usage" ? "계정 한도" : "모델 통계"}</span>
-              </button>
-            ))}
-          </div>
-          <div className="workspace-command-group" role="group" aria-label={translate("palette.groupScreen")}>
-            <h3 aria-hidden="true">{translate("palette.groupScreen")}</h3>
-            <button type="button" onClick={handleSidebarToggle}>
-              <span><WorkbenchIcon name="panel-left" />{navigatorPresentation.presented ? translate("sidebar.hide") : translate("sidebar.show")}</span>
-              <kbd>Ctrl B</kbd>
-            </button>
-            <button type="button" onClick={toggleWideChat}>
-              <span><WorkbenchIcon name="maximize-2" />{translate(wideChat ? "palette.wideChatOff" : "palette.wideChatOn")}</span>
-            </button>
-            {wideShell && inspectorPinned && LAYOUT_PRESETS.map((preset) => (
-              <button key={preset.id} type="button" onClick={() => applyLayoutPreset(preset.id)}>
-                <span><WorkbenchIcon name="panel-right" />{translate("palette.layoutPreset", { name: translate(preset.label) })}</span>
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => {
-                dispatchWorkspaceLayout({ type: "close-layer" });
-                setSettingsConfigOpen(true);
-              }}
-            >
-              <span><WorkbenchIcon name="settings" />{translate("common.settings")}</span>
-            </button>
-          </div>
-        </div>
-        <footer className="workspace-command-footer" aria-hidden="true">
-          <span><kbd>↑↓</kbd> {translate("palette.hintMove")}</span>
-          <span><kbd>Enter</kbd> {translate("palette.hintOpen")}</span>
-          <span><kbd>Esc</kbd> {translate("palette.hintClose")}</span>
-        </footer>
-      </div>
-    </div>
+        >
+          <span>
+            <span className="workbench-lamp" data-kind="input" aria-hidden="true" />
+            {session.name?.trim() || session.firstMessage?.trim() || session.id}
+          </span>
+          <small>{translate("workbench.needsInput")}</small>
+        </button>
+      )),
+      workspaceCommandGroup2: () => dom<"div">({ "aria-label": translate("palette.groupViews") }),
+      viewRows: () => WORKSPACE_VIEW_IDS.map((view) => (
+        <button
+          key={view}
+          type="button"
+          aria-current={workspaceLayout.activeView === view ? "true" : undefined}
+          onClick={() => {
+            if (view === "resource") setResourceTab("accounts");
+            selectWorkspaceView(view, true);
+          }}
+        >
+          <span><WorkbenchIcon name={workspaceLayout.activeView === view ? "check" : PALETTE_VIEW_ICONS[view]} />{viewLabels[view]}</span>
+          <small>{workspaceLayout.activeView === view ? (locale === "ko" ? "현재 보기" : "Current view") : ""}</small>
+        </button>
+      )),
+      workspaceCommandGroup3: () => dom<"div">({ "aria-label": translate("palette.groupShortcuts") }),
+      resourceRows: () => (["usage", "models"] as const).map((tab) => (
+        <button
+          key={tab}
+          type="button"
+          onClick={() => {
+            setResourceTab(tab);
+            selectWorkspaceView("resource", false);
+          }}
+        >
+          <span><WorkbenchIcon name={tab === "usage" ? "user-round" : "chart-column"} />{tab === "usage" ? "계정 한도" : "모델 통계"}</span>
+        </button>
+      )),
+      workspaceCommandGroup4: () => dom<"div">({ "aria-label": translate("palette.groupScreen") }),
+      handleSidebarToggle: () => dom<"button">({ onClick: handleSidebarToggle }),
+      workbenchIcon: () => widget(WorkbenchIcon, { name: "panel-left" }),
+      toggleWideChat: () => dom<"button">({ onClick: toggleWideChat }),
+      workbenchIcon2: () => widget(WorkbenchIcon, { name: "maximize-2" }),
+      translate: () => translate(wideChat ? "palette.wideChatOff" : "palette.wideChatOn"),
+      presets: () => LAYOUT_PRESETS.map((preset) => (
+        <button key={preset.id} type="button" onClick={() => applyLayoutPreset(preset.id)}>
+          <span><WorkbenchIcon name="panel-right" />{translate("palette.layoutPreset", { name: translate(preset.label) })}</span>
+        </button>
+      )),
+      settings: () => dom<"button">({
+        onClick: () => {
+          dispatchWorkspaceLayout({ type: "close-layer" });
+          setSettingsConfigOpen(true);
+        },
+      }),
+      workbenchIcon3: () => widget(WorkbenchIcon, { name: "settings" }),
+    }} translate={translate} />
   );
 }

@@ -1,4 +1,5 @@
 // 런타임 import는 상대 경로다 — 서버의 session-reader도 이 모듈로 가려진 기록을 줄인다.
+import { DispatchEvidence } from "../native/evidence";
 import {
   readExplicitTaskTitle,
   resolveSubagentModelMeta,
@@ -138,33 +139,6 @@ function dispatchInputItems(input: ToolCallContent["input"] | null | undefined):
 
 function readString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value : null;
-}
-
-/** 작업 기록의 durationMs. 끝난 작업이면 소요, 실행 중이면 그때까지의 경과다. 숫자가 아니면 null. */
-function jobDuration(job: WaitJobShape): number | null {
-  return typeof job.durationMs === "number" && Number.isFinite(job.durationMs) && job.durationMs >= 0 ? job.durationMs : null;
-}
-
-function normalizeStatus(value: unknown): SubagentStatus | null {
-  switch (value) {
-    case "pending":
-    case "queued":
-      return "pending";
-    case "running":
-      return "running";
-    case "completed":
-    case "success":
-      return "completed";
-    case "failed":
-    case "error":
-      return "failed";
-    case "aborted":
-    case "cancelled":
-    case "canceled":
-      return "aborted";
-    default:
-      return null;
-  }
 }
 
 function contentText(content: ToolResultMessage["content"] | CustomMessage["content"]): string {
@@ -337,40 +311,13 @@ export function buildDispatchLedger(
   toolResults: ReadonlyMap<string, ToolResultMessage>,
 ): DispatchLedger {
   const verdicts = new Map<string, VerdictRecord[]>();
-  const runs = new Map<string, ObservedRun>();
+  const evidence = new DispatchEvidence();
   const latestByAgent = new Map<string, string>();
   const spawnedAt = new Map<string, number>();
-  const durations = new Map<string, number>();
-  const parallelWith = new Map<string, Set<string>>();
-  const runStartedAt = new Map<string, number>();
-
-  const observe = (agentId: string, status: SubagentStatus | null, order: number) => {
-    const key = latestByAgent.get(agentId);
-    if (!key || !status) return;
-    runs.set(key, { status, order });
-  };
-  // 실행 중 작업의 durationMs는 그 시점까지의 경과라 소요가 아니다. 끝난 기록만 받는다.
-  const terminalSeen = new Map<string, Set<string>>();
-  const missingDuration = new Set<string>();
-  const observeDuration = (job: WaitJobShape, agentId: string | null) => {
-    const key = agentId ? latestByAgent.get(agentId) : undefined;
-    const status = normalizeStatus(job.status);
-    const jobId = readString(job.jobId) ?? readString(job.id);
-    if (!key || !jobId || missingDuration.has(key) || (status !== "completed" && status !== "failed" && status !== "aborted")) return;
-    let seen = terminalSeen.get(key);
-    if (!seen) terminalSeen.set(key, seen = new Set());
-    if (seen.has(jobId)) return;
-    seen.add(jobId);
-    const duration = jobDuration(job);
-    if (duration === null) { missingDuration.add(key); durations.delete(key); }
-    else durations.set(key, (durations.get(key) ?? 0) + duration);
-  };
-  // 실행 중 작업의 경과는 그 실행의 시작을 알려 준다. 끝난 작업의 소요는 결과 시각과 끝난 시각이 달라 시작을 알려 주지 않는다.
-  const observeRunStart = (job: WaitJobShape, agentId: string | null, at: number | undefined) => {
-    const key = agentId ? latestByAgent.get(agentId) : undefined;
-    const elapsed = jobDuration(job);
-    if (!key || typeof at !== "number" || elapsed === null || normalizeStatus(job.status) !== "running") return;
-    runStartedAt.set(key, Math.max(runStartedAt.get(key) ?? -Infinity, at - elapsed));
+  const observe = (job: WaitJobShape, agentId: string | null, order: number, wait: boolean, at?: number) => {
+    if (!agentId) return;
+    evidence.observe(latestByAgent.get(agentId), job.status, order,
+      readString(job.jobId) ?? readString(job.id), job.durationMs, wait, at);
   };
 
   messages.forEach((message, order) => {
@@ -396,25 +343,10 @@ export function buildDispatchLedger(
         return;
       }
       if (message.toolName === "wait") {
-        const running = new Set<string>();
         for (const job of objectEntries<WaitJobShape>((message.details as { jobs?: unknown } | undefined)?.jobs)) {
           if (job.type !== "task") continue;
           const agentId = readString(job.agentUrlId) ?? readString(job.agentId) ?? readString(job.id);
-          if (agentId) observe(agentId, normalizeStatus(job.status), order);
-          observeDuration(job, agentId);
-          observeRunStart(job, agentId, message.timestamp);
-          if (agentId && normalizeStatus(job.status) === "running") {
-            const key = latestByAgent.get(agentId);
-            if (key) running.add(key);
-          }
-        }
-        for (const key of running) {
-          for (const other of running) {
-            if (key === other) continue;
-            let peers = parallelWith.get(key);
-            if (!peers) parallelWith.set(key, peers = new Set());
-            peers.add(other);
-          }
+          observe(job, agentId, order, true, message.timestamp);
         }
       }
       return;
@@ -422,17 +354,17 @@ export function buildDispatchLedger(
     if (message.role === "custom" && message.customType === "async-result") {
       for (const tag of contentText(message.content).matchAll(TASK_RESULT_TAG)) {
         const attributes = Object.fromEntries([...tag[1].matchAll(TAG_ATTRIBUTE)].map((match) => [match[1], match[2]]));
-        if (attributes.id) observe(attributes.id, normalizeStatus(attributes.status), order);
+        if (attributes.id) evidence.observe(latestByAgent.get(attributes.id), attributes.status, order);
       }
       for (const job of objectEntries<WaitJobShape>((message.details as { jobs?: unknown } | undefined)?.jobs)) {
         if (job.type !== "task") continue;
         const agentId = readString(job.agentId) ?? readString(job.jobId);
-        if (agentId) observe(agentId, normalizeStatus(job.status), order);
-        observeDuration(job, agentId);
+        observe(job, agentId, order, false);
       }
     }
   });
 
+  const { runs, durations, parallelWith, runStartedAt } = evidence.finish();
   return { verdicts, runs, latestByAgent, spawnedAt, durations, parallelWith, runStartedAt };
 }
 

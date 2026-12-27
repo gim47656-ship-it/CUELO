@@ -3,7 +3,11 @@ import { collectBranchPath, collectDisplayEntries, type DisplayLink } from "./se
 import { OPENAI_PERSISTENT_HEADER, stripSuperModeHeader, SUPER_MODE_MARKER, superModeTask } from "./harness-contracts/super-mode";
 import { fileVersion } from "./session-response-cache";
 import { SearchRecords } from "./transcript-scan";
-import { assignScopes, selectHits, type Scope } from "./native/records";
+import {
+  assignScopes, beginFile, excerpts, excerptText, literalFilter, newestFirst, projectionLimit,
+  publishHits, readSize, selectHits, speechBatch,
+  type Excerpt, type Scope,
+} from "./native/query";
 
 /**
  * Bounded full-text search over saved session transcripts.
@@ -64,8 +68,6 @@ export const DEFAULT_TRANSCRIPT_SEARCH_LIMITS: TranscriptSearchLimits = {
 
 export const TRANSCRIPT_SEARCH_MIN_QUERY = 2;
 const READ_CHUNK_BYTES = 1024 * 1024;
-const SNIPPET_BEFORE = 50;
-const SNIPPET_AFTER = 90;
 
 /** The searchable text of a user or assistant message: user strings and `text` blocks only. */
 export function textOf(content: unknown, role: "user" | "assistant"): string {
@@ -99,22 +101,8 @@ export function searchableText({ role, text }: { role: "user" | "assistant"; tex
 
 /** A single-line excerpt around the first case-insensitive match. */
 export function buildSnippet(text: string, needle: string): { snippet: string; matchStart: number } | null {
-  return snippetFor(flatten(text), needle.toLowerCase(), needle.length);
-}
-
-// A single ASCII space is already flat. Avoid rebuilding plain prose.
-function flatten(text: string): string {
-  return (/[^\S ]|  /.test(text) ? text.replace(/\s+/g, " ") : text).trim();
-}
-
-function snippetFor(flat: string, folded: string, length: number): { snippet: string; matchStart: number } | null {
-  const at = flat.toLowerCase().indexOf(folded);
-  if (at < 0) return null;
-  const start = Math.max(0, at - SNIPPET_BEFORE);
-  const end = Math.min(flat.length, at + length + SNIPPET_AFTER);
-  const prefix = start > 0 ? "…" : "";
-  const suffix = end < flat.length ? "…" : "";
-  return { snippet: `${prefix}${flat.slice(start, end)}${suffix}`, matchStart: prefix.length + at - start };
+  const [match] = excerpts([text], [needle.toLowerCase()], needle.length);
+  return match ? excerptText(text, match) : null;
 }
 
 interface FileScan {
@@ -124,8 +112,7 @@ interface FileScan {
   compactedHits: number;
 }
 
-// During a search burst keep just the speech on each branch, never whole tool results.
-// Account for the small object, id and timestamp even when a message is very short.
+// Retain only speech and its resolved branch scope, never tool payloads or queries.
 const CACHE_CHARS = 2 * 1024 * 1024;
 const CACHE_FILES = 256;
 const DEADLINE_CHECK_RECORDS = 256;
@@ -186,11 +173,14 @@ function linkOf(entry: unknown, ordinal: number, onText: (row: SearchLine) => vo
   return link;
 }
 
-function branchScopes(links: Link[]) {
-  const byId = new Map<string, Link>();
+/** The SDK string map handles duplicate and opaque ids. The same ordinal
+ * walk classifies search rows and supplies the root-first recall path. */
+export function branchScopes<T extends Link>(links: T[], path?: T[]) {
+  const byId = new Map<string, T>();
   for (const link of links) byId.set(link.id, link);
-  if (assignScopes(links, byId)) return byId;
+  if (assignScopes(links, byId, path)) return byId;
   const branch = collectBranchPath(links, byId, links.at(-1)?.activeLeafId);
+  if (path) for (const node of branch) path.push(node);
   const { displayed, hidden } = collectDisplayEntries(branch);
   // The branch contains the indexed links themselves. Reuse that index
   // instead of allocating another map for every non-searchable entry.
@@ -203,6 +193,7 @@ async function scanFile(
   session: TranscriptSearchSession,
   needle: string,
   folded: string,
+  filter: ReturnType<typeof literalFilter>,
   limits: TranscriptSearchLimits,
   deadline: number,
   result: TranscriptSearchResult,
@@ -210,40 +201,55 @@ async function scanFile(
   now: () => number,
 ): Promise<FileScan> {
   const unchecked: FileScan = { hits: [], stoppedBy: "time", compactedHits: 0 };
-  const matches: (TranscriptSearchHit & { scope: Scope })[] = [];
-  const match = ({ entryId, role, text, timestamp, scope }: SearchLine) => {
-    const excerpt = snippetFor(text, folded, needle.length);
-    if (!excerpt) return false;
-    matches.push({ sessionId: session.id, entryId, role, scope, ...excerpt, ...(timestamp !== undefined ? { timestamp } : {}) });
-    return true;
-  };
+  type Match = { scope: Scope; row: SearchLine; span?: Excerpt | ReturnType<typeof excerptText> };
+  const matches: Match[] = [];
+  let size = session.path.length;
+  const capacity = projectionLimit(admission.chars, admission.files);
+  let cold = false;
+  let visible = 0;
+  const batch = speechBatch<SearchLine>([folded], needle.length, (row, match) => {
+    const { scope } = row;
+    if (!cold && scope !== "hidden" && visible >= limits.maxHitsPerSession) return;
+    if (scope === "current") visible++;
+    // Never pin a streaming file's entire speech just to defer rendering.
+    if (cold && size > capacity) {
+      const span = excerptText(row.text, match);
+      row.text = "";
+      matches.push({ scope, row, span });
+    } else {
+      matches.push({ scope, row, span: match });
+    }
+  });
+  function consider(row: SearchLine) {
+    if (filter && !filter.pattern.test(row.text)) return;
+    if (filter?.exact && (!cold || size <= capacity)) {
+      // No position is needed for compacted or over-quota matches. Resolve
+      // the excerpt offsets in one batch after branch selection instead.
+      if (row.scope === "current") visible++;
+      matches.push({ scope: row.scope, row });
+    } else {
+      batch.add(row);
+    }
+  }
   let stoppedBy: FileScan["stoppedBy"] = null;
   const finish = (): FileScan => {
     if (now() >= deadline) return unchecked;
-    const current: TranscriptSearchHit[] = [], other: TranscriptSearchHit[] = [];
-    let compactedHits = 0;
-    const retain = (index: number) => {
-      const { scope, ...hit } = matches[index];
-      if (scope === "hidden") compactedHits++;
-      else {
-        const list = scope === "current" ? current : other;
-        if (list.length < limits.maxHitsPerSession) list.push(hit);
-      }
-    };
-    // Materialize only selected hits. Neither the clock nor any other caller
-    // can run with a live Wasm buffer. A later batch may supersede side hits.
-    for (let start = 0; start < matches.length; start += DEADLINE_CHECK_RECORDS) {
-      if (now() >= deadline) return unchecked;
-      const end = Math.min(start + DEADLINE_CHECK_RECORDS, matches.length);
-      const selected = selectHits(matches, start, end, limits.maxHitsPerSession);
-      if (selected) {
-        compactedHits += selected[0];
-        for (let i = 1; i < selected.length; i++) retain(start + selected[i]);
-      } else {
-        for (let i = start; i < end; i++) retain(i);
-      }
+    const plan = selectHits(matches, limits.maxHitsPerSession, DEADLINE_CHECK_RECORDS, () => now() >= deadline);
+    if (!plan) return unchecked;
+    const { selected, compactedHits } = plan;
+    const pending = selected.filter(hit => !hit.span);
+    if (pending.length) {
+      const spans = excerpts(pending.map(hit => hit.row.text), [folded], needle.length);
+      for (const span of spans) pending[span.row].span = span;
     }
-    return { hits: current.length ? current : other, stoppedBy, compactedHits };
+    const hits: TranscriptSearchHit[] = [];
+    for (const { row, span } of selected) {
+      if (!span) throw Error("Literal and normalized transcript search disagree");
+      const { entryId, role, timestamp } = row;
+      const snippet = "snippet" in span ? span : excerptText(row.text, span);
+      hits.push({ sessionId: session.id, entryId, role, ...snippet, ...(timestamp !== undefined ? { timestamp } : {}) });
+    }
+    return { hits, stoppedBy, compactedHits };
   };
   const handle = await open(session.path, "r");
   try {
@@ -256,20 +262,20 @@ async function scanFile(
       // still get the same complete-line prefix as a first visit.
       result.scannedBytes += before.size;
       remember(session.path, cached, admission);
-      // Only cached rows already know their branch. Compacted hits still count after the visible quota.
-      let visible = 0;
+      let firstWindow = limits.maxHitsPerSession;
       for (let i = 0; i < cached.rows.length; i++) {
         if (i % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline) return unchecked;
         const row = cached.rows[i];
         if (visible >= limits.maxHitsPerSession && row.scope !== "hidden") continue;
-        if (match(row) && row.scope === "current") visible++;
+        consider(row);
+        if (row.scope === "current" && --firstWindow === 0) batch.flush();
       }
+      batch.flush();
       return finish();
     }
     const links: Link[] = [];
     const rows: SearchLine[] = [];
-    let size = session.path.length;
-    const capacity = admission.files ? admission.chars : 0;
+    cold = true;
     const capture = (row: SearchLine) => {
       // Budget by the stored speech, not by its whitespace-normalized form.
       if (size <= capacity) {
@@ -277,8 +283,7 @@ async function scanFile(
         if (size <= capacity) rows.push(row);
         else rows.length = 0;
       }
-      row.text = flatten(row.text);
-      match(row);
+      consider(row);
     };
     const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, limits.maxBytes - result.scannedBytes));
     const records = new SearchRecords();
@@ -295,12 +300,13 @@ async function scanFile(
         break;
       }
       const remaining = limits.maxBytes - result.scannedBytes;
-      if (remaining <= 0 && position < (await handle.stat()).size) {
+      const length = readSize(remaining, buffer.length, position, remaining <= 0 ? (await handle.stat()).size : before.size);
+      if (length < 0) {
         stoppedBy = "bytes";
         break;
       }
-      const { bytesRead } = remaining > 0
-        ? await handle.read(buffer, 0, Math.min(buffer.length, remaining), position)
+      const { bytesRead } = length > 0
+        ? await handle.read(buffer, 0, length, position)
         : { bytesRead: 0 };
       if (!bytesRead) {
         visit(records.finish());
@@ -311,11 +317,15 @@ async function scanFile(
       position += bytesRead;
     }
     if (stoppedBy === "time" || now() >= deadline) return unchecked;
-    const scopes = branchScopes(links);
-    if (now() >= deadline) return unchecked;
-    for (const hit of matches) hit.scope = scopes.get(hit.entryId)?.scope ?? "other";
-    if (!stoppedBy && size <= capacity && position === before.size && fileVersion(await handle.stat()) === version) {
+    batch.flush();
+    const cacheable = !stoppedBy && size <= capacity && position === before.size;
+    if (matches.length || (cacheable && rows.length)) {
+      const scopes = branchScopes(links);
+      for (const hit of matches) hit.scope = scopes.get(hit.row.entryId)?.scope ?? "other";
       for (const row of rows) row.scope = scopes.get(row.entryId)?.scope ?? "other";
+    }
+    if (now() >= deadline) return unchecked;
+    if (cacheable && fileVersion(await handle.stat()) === version) {
       remember(session.path, { version, size, rows }, admission);
     }
     return finish();
@@ -343,43 +353,27 @@ export async function searchTranscripts(
   if (needle.length < TRANSCRIPT_SEARCH_MIN_QUERY) return result;
   const folded = needle.toLowerCase();
   const deadline = now() + limits.maxMs;
+  if (!sessions.length) return result;
+  const filter = literalFilter(folded);
   const admission = { files: CACHE_FILES, chars: CACHE_CHARS };
-  const ordered = [...sessions].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
+  const ordered = newestFirst(sessions, false);
   for (const session of ordered) {
-    if (result.hits.length >= limits.maxHits) {
-      result.truncated = "results";
-      break;
-    }
-    if (now() >= deadline) {
-      result.truncated = "time";
-      break;
-    }
-    const bytesLeft = limits.maxBytes - result.scannedBytes;
-    if (bytesLeft <= 0) {
-      result.truncated = "bytes";
-      break;
-    }
+    const room = limits.maxHits - result.hits.length;
+    result.truncated = beginFile(room, () => now() >= deadline, limits.maxBytes - result.scannedBytes);
+    if (result.truncated) break;
     result.scannedSessions += 1;
     let scan: FileScan;
     try {
-      scan = await scanFile(session, needle, folded, limits, deadline, result, admission, now);
+      scan = await scanFile(session, needle, folded, filter, limits, deadline, result, admission, now);
     } catch {
       result.failedSessions += 1;
       continue;
     }
     result.compactedHits += scan.compactedHits;
-    for (const hit of scan.hits) {
-      if (result.hits.length >= limits.maxHits) {
-        result.truncated = "results";
-        break;
-      }
-      result.hits.push(hit);
-    }
-    if (scan.stoppedBy) {
-      // A partly read file still counts as scanned; the budget that cut it is reported.
-      result.truncated = scan.stoppedBy;
-      break;
-    }
+    const page = publishHits(scan.stoppedBy, scan.hits.length, room);
+    for (let i = 0; i < page.count; i++) result.hits.push(scan.hits[i]);
+    result.truncated = page.stop;
+    if (page.stop) break;
   }
   return result;
 }

@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { inlineProse } from "../workbench";
+import { useMemo, useState } from "react";
 import { MarkdownBody } from "../MarkdownBody";
 import { useI18n } from "@/hooks/useI18n";
 import type { UserMessage, CustomMessage, TextContent, ImageContent } from "@/lib/types";
@@ -22,6 +23,8 @@ export function SafeMarkdownBody({ children, className, ...props }: React.Compon
   const { t } = useI18n();
   const [showRaw, setShowRaw] = useState(false);
 
+  const prose = useMemo(() => inlineProse(children, className), [children, className]);
+  if (prose) return prose;
   if (children.length <= MAX_MARKDOWN_CHARS) {
     return <MarkdownBody className={className} {...props}>{children}</MarkdownBody>;
   }

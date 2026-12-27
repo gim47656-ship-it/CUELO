@@ -9,8 +9,8 @@
 <link rel="canonical" href="https://gim47656-ship-it.github.io/CUELO/ko/evals/">
 <link rel="alternate" hreflang="en" href="https://gim47656-ship-it.github.io/CUELO/evals/">
 <link rel="alternate" hreflang="ko" href="https://gim47656-ship-it.github.io/CUELO/ko/evals/">
-<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#111317" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fbfcfc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c2224" media="(prefers-color-scheme: dark)">
 <link rel="icon" type="image/png" href="../../assets/icon-64.png">
 <link rel="stylesheet" href="../../assets/site.css">
 <link rel="stylesheet" href="../../assets/evals.css">
@@ -20,11 +20,11 @@
 
 <header class="site-head">
   <div class="wrap">
-    <a class="brand" href="../">CUELO</a>
+    <a class="brand" href="../"><img src="../../assets/icon-64.png" width="24" height="24" alt="">CUELO</a>
     <nav class="site-nav" aria-label="주요 메뉴">
       <ul>
         <li><a href="./" aria-current="page">평가 자료</a></li>
-        <li><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">하네스 문서</a></li>
+        <li><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">문서</a></li>
         <li><a href="https://github.com/gim47656-ship-it/CUELO">GitHub</a></li>
         <li><a href="../../evals/" hreflang="en" lang="en">English</a></li>
       </ul>
@@ -38,6 +38,9 @@
       <h1>CUELO 평가 자료</h1>
       <p class="lede">CUELO 관리자가 CUELO를 만들면서 직접 측정한 자료를 모았습니다. 각 자료는 명시된 조건에서 질문 하나에 답합니다.</p>
       <nav class="jump" aria-label="평가 주제">
+        <a href="#apps-1228">웹 화면 반응 시간</a>
+        <a href="#runtime-1227">웹 화면 처리</a>
+        <a href="#coding-1227">코드 작업 11개</a>
         <a href="#hard-1222">어려운 문제와 코딩</a>
         <a href="#coding-1214">스프레드시트 한 과제</a>
         <a href="#coding-1213">진행표 갱신</a>
@@ -48,10 +51,109 @@
     </div>
   </div>
 
+  <section class="study-section" aria-labelledby="apps-1228">
+    <div class="wrap">
+      <h2 id="apps-1228">CUELO 웹 화면 반응 시간 (2026-12-28)</h2>
+      <p>Linux PC 한 대에서 설치판과 출시 후보를 비교했습니다. Chromium 1440 × 900 화면에 같은 합성 대화를 띄우고 여러 번씩 두 버전을 번갈아 실행했습니다. 대화 전환은 마우스 버튼을 누른 순간부터 대상 대화가 나타난 뒤 두 번째 화면 갱신까지 쟀습니다.</p>
+      <table class="data-table">
+        <caption>작을수록 좋은 값입니다. 중앙값은 크기순으로 놓았을 때 가운데 값이고, p95는 측정값의 약 95%가 그 값 이하에 드는 지점입니다.</caption>
+        <thead><tr><th scope="col">측정 항목</th><th scope="col">0.10.704</th><th scope="col">0.10.705 후보</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">320턴 대화 전환, 중앙값 / p95 (각 24회)</th><td data-label="0.10.704">68 / 127 ms</td><td data-label="0.10.705">60 / 150 ms</td></tr>
+          <tr><th scope="row">1,500턴 대화 전환, 중앙값 / p95 (각 24회)</th><td data-label="0.10.704">76 / 126 ms</td><td data-label="0.10.705">60 / 122 ms</td></tr>
+          <tr><th scope="row">스크롤 프레임 간격 p95, 1차와 2차</th><td data-label="0.10.704">66.7, 66.6 ms</td><td data-label="0.10.705">16.8, 16.8 ms</td></tr>
+          <tr><th scope="row">스크롤 중 가장 긴 프레임 간격, 1차와 2차</th><td data-label="0.10.704">283.3, 233.3 ms</td><td data-label="0.10.705">300, 33.4 ms</td></tr>
+          <tr><th scope="row">스크롤 후 JavaScript 힙, 두 차례 모두</th><td data-label="0.10.704">35.3 MB</td><td data-label="0.10.705">10.3 MB</td></tr>
+        </tbody>
+      </table>
+      <h3>측정 순서와 부하에 따라 달라진 결과</h3>
+      <p>캐시를 끄고 320턴 대화를 버전마다 5회씩 새로고침한 중앙값은 218ms에서 168ms로 줄었습니다. 컴퓨터 부하가 커진 2차에서는 912ms에서 165ms로 줄었습니다. 키를 누른 뒤 두 번째 화면 갱신까지 걸린 시간은 13.8ms에서 24.1ms로 늘었지만, 순서를 바꾸니 22.8ms에서 15.1ms로 줄었습니다. 각 차수에서 버전마다 58회씩 잰 중앙값입니다.</p>
+      <p>320턴 전환은 중앙값과 달리 p95가 늘었습니다. 스크롤 중 한 프레임은 300ms가 걸렸습니다. 측정한 후보의 결과이며 모델 응답 시간이나 전체 프로세스 메모리를 뜻하지 않습니다. 측정 뒤 초안 복구 동작을 수정했습니다.</p>
+      <ul class="study-links">
+        <li><a class="btn" href="https://gim47656-ship-it.github.io/cuelo-benchmark/apps.html">웹, Linux 데스크톱과 Android 에뮬레이터 실측</a></li>
+        <li><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/apps-2026-12-28.pdf" type="application/pdf">PDF</a></li>
+        <li><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/apps-2026-12-28.json">측정 데이터(JSON)</a></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="study-section" aria-labelledby="runtime-1227">
+    <div class="wrap">
+      <h2 id="runtime-1227">CUELO Web 화면 처리 전후 비교 (2026-12-27)</h2>
+      <p>같은 합성 데이터로 CUELO Web 0.10.703과 0.10.704를 비교했습니다. 320턴 기준으로, 작성 중인 답변의 표시 순서와 묶음을 계산하는 시간은 144.943마이크로초에서 68.311마이크로초로 줄었습니다. 반복 호출 24쌍에서 구한 배치 평균의 중앙값입니다. 첫 호출은 1.223ms에서 2.902ms로 더 느려졌습니다.</p>
+      <table class="data-table">
+        <caption>CUELO Web 0.10.703(이전)과 0.10.704(이후). 값이 작을수록 빠릅니다. 390px 너비는 브라우저 창을 좁힌 것이며 휴대전화가 아닙니다.</caption>
+        <thead><tr><th scope="col">항목</th><th scope="col">이전</th><th scope="col">이후</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">작성 중인 답변의 표시 순서와 묶음 계산, 320턴, 반복 호출(중앙값)</th><td data-label="이전">144.943 μs</td><td data-label="이후">68.311 μs</td></tr>
+          <tr><th scope="row">같은 계산, 첫 호출(느려짐)</th><td data-label="이전">1.223 ms</td><td data-label="이후">2.902 ms</td></tr>
+          <tr><th scope="row">320턴 새 색인 만들기, 첫 호출(느려짐)</th><td data-label="이전">10.03 ms</td><td data-label="이후">17.15 ms</td></tr>
+          <tr><th scope="row">같은 색인 만들기, 반복 호출(중앙값)</th><td data-label="이전">6.264 ms</td><td data-label="이후">5.417 ms</td></tr>
+          <tr><th scope="row">Alt+↓ 대화 전환 후 12개 항목 배치, 너비 1440px(중앙값, 느려짐)</th><td data-label="이전">3.3 ms</td><td data-label="이후">3.6 ms</td></tr>
+          <tr><th scope="row">Alt+↓ 대화 전환 후 12개 항목 배치, 너비 390px(중앙값)</th><td data-label="이전">3.1 ms</td><td data-label="이후">2.8 ms</td></tr>
+        </tbody>
+      </table>
+      <p>아래 합계는 CUELO Web, CUELO Desktop, AGY HOME, AGY Desktop 네 제품 전체의 결과이며 웹만의 결과가 아닙니다.</p>
+      <ul>
+        <li>내부 처리 57개 중 49개는 반복 호출 중앙값이, 42개는 95백분위수가 줄었고 31개는 첫 호출이 느려졌습니다.</li>
+        <li>화면 동작 19개 중 11개는 중앙값이 늘었습니다.</li>
+      </ul>
+      <h3>측정 방법과 한계</h3>
+      <ul>
+        <li>Linux x64, AMD Ryzen 5 9600X, Bun 1.4.4, Chromium 160.</li>
+        <li>합성 데이터를 넣어 따로 마운트한 컴포넌트를 쟀습니다. 두 버전 모두 코어 v19.8.14-cuelo.2를 썼습니다.</li>
+        <li>측정 시점의 소스를 썼습니다. Wasm 실행 바이트는 같지만 패키지 형식은 이후에 바뀌었습니다.</li>
+        <li>전체 답변 생성 시간, 전체 렌더링, 실제 기기의 동작은 재지 않았습니다. 전반적인 성능 우위를 뜻하지 않습니다.</li>
+      </ul>
+      <ul class="study-links">
+        <li><a class="btn" href="https://gim47656-ship-it.github.io/cuelo-benchmark/runtime.html">항목별 보고서(한국어)</a></li>
+        <li><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/runtime-2026-12-27.pdf" type="application/pdf">PDF(한국어)</a></li>
+        <li><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/runtime-2026-12-27.json">측정 데이터(JSON)</a></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="study-section" aria-labelledby="coding-1227">
+    <div class="wrap">
+      <h2 id="coding-1227">실제 코드 작업 11개 (2026-12-27)</h2>
+      <p>비교 쌍마다 모델은 같고 모델을 감싸는 도구만 바꿨습니다. 각 작업은 실제 수정 커밋 직전 상태에서 시작합니다. 채점에는 도구가 볼 수 없는 테스트를 썼습니다. 작업마다 3회 실행했고 시간은 중앙값입니다.</p>
+      <table class="data-table">
+        <caption>같은 모델을 쓴 두 도구의 작업 시간을 비교해 CUELO가 더 빠르거나 느리거나 비슷했던 작업을 셌습니다. 차이가 5% 미만이면 비슷하다고 봤습니다. CUELO 0.10.699와 0.10.700을 썼으며, 교차 검토 모델이 쓴 토큰은 합계에서 뺐습니다.</caption>
+        <thead><tr><th scope="col">모델과 도구</th><th scope="col">정답 실행</th><th scope="col">CUELO 빠름 / 느림 / 비슷함(작업 수)</th><th scope="col">입력 토큰</th><th scope="col">캐시 읽기 토큰</th><th scope="col">출력 토큰</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Opus 5.6 high, Claude Code 2.1.358</th><td data-label="정답 실행">31/33</td><td data-label="빠름 / 느림 / 비슷함">-</td><td data-label="입력 토큰">776</td><td data-label="캐시 읽기 토큰">32,035,413</td><td data-label="출력 토큰">810,716</td></tr>
+          <tr><th scope="row">Opus 5.6 high, CUELO</th><td data-label="정답 실행">31/33</td><td data-label="빠름 / 느림 / 비슷함">11 / 0 / 0</td><td data-label="입력 토큰">628</td><td data-label="캐시 읽기 토큰">23,184,431</td><td data-label="출력 토큰">646,921</td></tr>
+          <tr><th scope="row">GPT-6.3 Astra high, Codex 0.180.0</th><td data-label="정답 실행">29/33</td><td data-label="빠름 / 느림 / 비슷함">-</td><td data-label="입력 토큰">1,643,029</td><td data-label="캐시 읽기 토큰">47,853,667</td><td data-label="출력 토큰">320,901</td></tr>
+          <tr><th scope="row">GPT-6.3 Astra high, CUELO</th><td data-label="정답 실행">29/33</td><td data-label="빠름 / 느림 / 비슷함">6 / 4 / 1</td><td data-label="입력 토큰">1,916,044</td><td data-label="캐시 읽기 토큰">33,206,935</td><td data-label="출력 토큰">273,193</td></tr>
+        </tbody>
+      </table>
+      <h3>CUELO가 더 나빴던 결과</h3>
+      <ul>
+        <li>상태 표시 작업, Codex 대비: CUELO가 74% 느렸습니다(1분 6초에서 1분 55초).</li>
+        <li>다시 저장되지 않는 버그 수정, Codex 대비: CUELO가 54% 느렸습니다(2분 25초에서 3분 43초).</li>
+        <li>이진 파일 형식 분석, Codex 대비: CUELO는 3회 중 2회, Codex는 3회 모두 통과했습니다.</li>
+        <li>위험한 파일 판정, Claude Code 대비: CUELO는 3회 중 2회, Claude Code는 3회 모두 통과했습니다.</li>
+        <li>입력 토큰, Codex 대비: CUELO가 더 많이 썼습니다.</li>
+      </ul>
+      <h3>측정 방법과 한계</h3>
+      <ul>
+        <li>작업마다 3회 실행했습니다. 한쪽이 한 번 더 정답을 낸 것은 우연일 수 있습니다.</li>
+        <li>Opus 쌍은 작업 3개를, Astra 쌍은 2개를 동시에 실행했고 같은 장비에서 다른 작업도 돌고 있었습니다. 시간은 참고용으로만 봐 주세요.</li>
+        <li>제한 시간은 60분입니다. Claude Code는 2회 시간을 초과했습니다.</li>
+        <li>CUELO 실행 4회가 업데이트 재시작으로 끊겨 처음부터 다시 실행했습니다.</li>
+        <li>일부 숨은 테스트가 요청에 없는 내용을 요구해, 실행이 끝난 뒤 이 테스트를 고치고 저장한 모든 결과물을 다시 채점했습니다.</li>
+        <li>CUELO는 평소 쓰는 기억과 규칙을 켠 상태로 실행했습니다. CUELO 토큰 수에는 교차 검토 모델이 빠져 있습니다.</li>
+      </ul>
+      <ul class="study-links">
+        <li><a class="btn" href="https://gim47656-ship-it.github.io/cuelo-benchmark/">코딩 과제 전체 결과(한국어)</a></li>
+      </ul>
+    </div>
+  </section>
+
   <section aria-labelledby="howto">
     <div class="wrap">
       <h2 id="howto">읽는 법</h2>
-      <p>이 자료는 2026년 측정 당시의 버전과 모델 구성을 기록한 것이며 현재의 역할 추천이나 성능을 뜻하지 않습니다. 자료마다 과제와 모델, 도구 버전, 실행 횟수가 달라서 숫자를 서로 비교할 수 없고 전체 순위도 없습니다. 각 항목에 질문과 조건, 결과, 한계를 함께 적었습니다. 원본 실행 기록과 계정, 기기 정보는 공개하지 않습니다.</p>
+      <p>2026년에 측정할 때 쓴 버전과 모델 구성을 기록했습니다. 지금 역할별로 어떤 모델을 쓸지 추천하는 자료는 아닙니다. 실험마다 과제와 모델, 도구 버전, 실행 횟수가 달라 전체 순위를 매기지 않았습니다. 각 항목에 조건과 한계를 함께 적었습니다. 원본 실행 기록과 계정, 기기 정보는 공개하지 않습니다.</p>
     </div>
   </section>
 

@@ -17,11 +17,11 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
     session, newSessionCwd, onSessionStatsPanelOpen, isNew, agentRunning, setAgentRunning, setModelNames,
     setModelList, setModelError, setModelScopeWarnings, setModelThinkingLevels, setModelThinkingLevelMaps,
     modelRoles, setModelRoles, setNewSessionModel, setNewSessionAccount, setNewSessionDefaultModel,
-    thinkingLevel, setThinkingLevel, effectiveThinkingLevel, setEffectiveThinkingLevel, thinkingCeiling,
+    setThinkingLevel, setEffectiveThinkingLevel, thinkingCeiling,
     setThinkingCeiling, fastEntry, setFastEntry, setFastModeBusy, fastGenRef, fastModelKeyRef,
     currentModelOverride, setCurrentModelOverride, setPendingModel, modelSwitching, setModelSwitching,
     isCompacting, setIsCompacting, setCompactError, setCompactResult, compactionReasonRef, setAgentPhase,
-    setSessionStatsOverride, sessionIdRef, agentRunningRef, bashRunningRef, setGoalStatus,
+    setSessionStatsOverride, sessionIdRef, run, bashRunningRef, setGoalStatus,
     ensuringNewSessionRef, newSessionModelOverrideRef, newSessionAccountRef, thinkingLevelOverrideRef,
     newSessionRunningModelRef, thinkingCeilingOverrideRef, pendingCeilingSessionRef, modelSwitchPendingRef,
     sessionGenRef, setToolPresetState, displayModel, loadSession, loadTools, promoteNewSession, ensureNewSession,
@@ -185,8 +185,8 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
       setModelSwitching(false);
     }
   }, [
-    addNotice, currentModelOverride, effectiveThinkingLevel, isNew, loadSession,
-    setNewSessionModel, thinkingLevel, ensuringNewSessionRef, modelSwitchPendingRef, newSessionAccountRef, newSessionModelOverrideRef, newSessionRunningModelRef, sessionIdRef, setCurrentModelOverride, setEffectiveThinkingLevel, setModelSwitching, setNewSessionAccount, setPendingModel, setThinkingLevel, thinkingLevelOverrideRef,
+    addNotice, currentModelOverride, isNew, loadSession,
+    setNewSessionModel, ensuringNewSessionRef, modelSwitchPendingRef, newSessionAccountRef, newSessionModelOverrideRef, newSessionRunningModelRef, sessionIdRef, setCurrentModelOverride, setEffectiveThinkingLevel, setModelSwitching, setNewSessionAccount, setPendingModel, setThinkingLevel, thinkingLevelOverrideRef,
   ]);
 
   /**
@@ -378,13 +378,13 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
 
         case "handoff": {
           if (!sid) return complete({ handled: true, error: "No active session" });
-          if (agentRunningRef.current || bashRunningRef.current) {
+          if (run.running || bashRunningRef.current) {
             return complete({ handled: true, error: "Cannot hand off while the session is busy" });
           }
           // Handoff generation is a long oneshot LLM call; keep the composer
           // busy through it with the existing agent-running state so a prompt
           // cannot race the compaction entry it commits.
-          agentRunningRef.current = true;
+          run.step("command", true);
           setAgentRunning(true);
           setAgentPhase({ kind: "running_command" });
           try {
@@ -402,7 +402,7 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
             if (await loadSession(sid, true)) promoteNewSession();
             return complete({ handled: true, message: "컨텍스트를 현재 세션에 압축했습니다" });
           } finally {
-            agentRunningRef.current = false;
+            run.step("command", false);
             setAgentRunning(false);
             setAgentPhase(null);
             if (sessionIdRef.current === sid) scheduleEventStreamClose(sid);
@@ -432,7 +432,7 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
     } finally {
       if (commandName === "compact") setIsCompacting(false);
     }
-  }, [addNotice, appendCommandOutput, ensureEventsConnected, ensureNewSession, handleFork, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onSessionStatsPanelOpen, scheduleEventStreamClose, agentRunningRef, bashRunningRef, compactionReasonRef, sessionIdRef, setAgentPhase, setAgentRunning, setCompactError, setCompactResult, setGoalStatus, setIsCompacting, setSessionStatsOverride]);
+  }, [addNotice, appendCommandOutput, ensureEventsConnected, ensureNewSession, handleFork, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onSessionStatsPanelOpen, scheduleEventStreamClose, run, bashRunningRef, compactionReasonRef, sessionIdRef, setAgentPhase, setAgentRunning, setCompactError, setCompactResult, setGoalStatus, setIsCompacting, setSessionStatsOverride]);
 
   /**
    * thinking 선택. `ceiling`은 「Auto, 최대 X」의 X이고 `auto`와만 짝을 이룬다. 그냥 `auto`나

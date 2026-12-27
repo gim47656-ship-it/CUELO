@@ -23,6 +23,7 @@ import {
 } from "./update-maintenance";
 import { renderUpdateWaitPage } from "./update-wait-page";
 import { updateCleanupAutoHideMs } from "./update-maintenance-client";
+import { sessionPathKey } from "./session-path";
 
 interface CimResult { status: number | null; stdout: string; error?: Error }
 /** The session methods the wake runtime calls on a live session. */
@@ -32,6 +33,7 @@ interface HarnessGlobals {
   __cueloCimStub: (command: string, args: string[]) => CimResult;
   __ompSessions: Map<string, WakeRuntimeSession>;
   __ompSessionPathCache: Map<string, string>;
+  __ompPathToSessionIdCache: Map<string, string>;
   __ompStartLocks: Map<string, Promise<unknown>>;
 }
 /** Typed accessors for the globals this harness replaces; a slot that was absent is deleted again on restore. */
@@ -1134,18 +1136,21 @@ async function withFakeWakeRuntime(root: string, run: (runtime: { sessions: Map<
   const previous = {
     sessions: getGlobal("__ompSessions"),
     paths: getGlobal("__ompSessionPathCache"),
+    ids: getGlobal("__ompPathToSessionIdCache"),
     locks: getGlobal("__ompStartLocks"),
   };
   const sessions = new Map<string, ReturnType<typeof fakeWakeSession>>();
   const locks = new Map<string, Promise<unknown>>();
   setGlobal("__ompSessions", sessions);
   setGlobal("__ompSessionPathCache", new Map([[WAKE_SESSION, sessionFile]]));
+  setGlobal("__ompPathToSessionIdCache", new Map([[sessionPathKey(sessionFile), WAKE_SESSION]]));
   setGlobal("__ompStartLocks", locks);
   try {
     await run({ sessions, locks });
   } finally {
     setGlobal("__ompSessions", previous.sessions);
     setGlobal("__ompSessionPathCache", previous.paths);
+    setGlobal("__ompPathToSessionIdCache", previous.ids);
     setGlobal("__ompStartLocks", previous.locks);
   }
 }

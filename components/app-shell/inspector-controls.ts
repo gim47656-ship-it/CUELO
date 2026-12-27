@@ -1,4 +1,5 @@
 "use client";
+import { inspectorActions } from "@/lib/native/workbench";
 
 import { useCallback, useEffect, useRef } from "react";
 import type { AuxiliaryDeckView } from "../workspace/AuxiliaryDeck";
@@ -30,45 +31,23 @@ export function useInspectorControls({
   setActiveTopPanel: (panel: null) => void;
   dispatchWorkspaceLayout: WorkspaceLayoutDispatch;
 }) {
-  const toggleAuxiliaryPanel = useCallback(() => {
-    const panelView = workspaceLayout.activeView !== "chat";
-    if (inspectorPinned) {
-      if (inspectorOpen || panelView) {
-        if (panelView) selectWorkspaceView("chat", true);
-        setInspectorOpen(false);
-      } else {
-        setInspectorOpen(true);
+  const apply = useCallback((event: "toggle" | "turn" | "show" | "close" | "select", view?: AuxiliaryDeckView) => {
+    const actions = inspectorActions(event, inspectorPinned, inspectorOpen, workspaceLayout.activeView !== "chat", turnStackOpen);
+    for (const action of actions) {
+      switch (action) {
+        case "focusChat": selectWorkspaceView("chat", true); break;
+        case "pin": case "unpin": setInspectorOpen(action === "pin"); break;
+        case "stack": case "unstack": setTurnStackOpen(action === "stack"); break;
+        case "chat": dispatchWorkspaceLayout({ type: "select-view", view: "chat" }); break;
+        case "clearPanel": setActiveTopPanel(null); break;
+        case "select": if (view && view !== "turn") selectWorkspaceView(view); break;
       }
-      return;
     }
-    if (panelView || turnStackOpen) {
-      setTurnStackOpen(false);
-      selectWorkspaceView("chat", true);
-      return;
-    }
-    setTurnStackOpen(true);
-  }, [inspectorOpen, inspectorPinned, selectWorkspaceView, setInspectorOpen, setTurnStackOpen, turnStackOpen, workspaceLayout.activeView]);
-  // A turn row or the phone's peek strip asks for 이번 턴 of that turn.
-  const showTurnInspector = useCallback(() => {
-    if (workspaceLayout.activeView !== "chat") dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-    if (inspectorPinned) setInspectorOpen(true);
-    else setTurnStackOpen(true);
-  }, [dispatchWorkspaceLayout, inspectorPinned, setInspectorOpen, setTurnStackOpen, workspaceLayout.activeView]);
-  const selectInspectorView = useCallback((view: AuxiliaryDeckView) => {
-    if (view !== "turn") {
-      selectWorkspaceView(view);
-      return;
-    }
-    dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-    setActiveTopPanel(null);
-    if (inspectorPinned) setInspectorOpen(true);
-    else setTurnStackOpen(true);
-  }, [dispatchWorkspaceLayout, inspectorPinned, selectWorkspaceView, setActiveTopPanel, setInspectorOpen, setTurnStackOpen]);
-  const closeInspector = useCallback(() => {
-    if (inspectorPinned) setInspectorOpen(false);
-    setTurnStackOpen(false);
-    dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
-  }, [dispatchWorkspaceLayout, inspectorPinned, setInspectorOpen, setTurnStackOpen]);
+  }, [dispatchWorkspaceLayout, inspectorPinned, inspectorOpen, selectWorkspaceView, setActiveTopPanel, setInspectorOpen, setTurnStackOpen, turnStackOpen, workspaceLayout.activeView]);
+  const toggleAuxiliaryPanel = useCallback(() => apply("toggle"), [apply]);
+  const showTurnInspector = useCallback(() => apply("turn"), [apply]);
+  const selectInspectorView = useCallback((view: AuxiliaryDeckView) => apply(view === "turn" ? "show" : "select", view), [apply]);
+  const closeInspector = useCallback(() => apply("close"), [apply]);
   return { toggleAuxiliaryPanel, showTurnInspector, selectInspectorView, closeInspector };
 }
 

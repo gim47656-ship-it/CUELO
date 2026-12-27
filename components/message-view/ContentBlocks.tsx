@@ -1,9 +1,10 @@
+import { required, surface, dom, widget } from "@/components/workbench";
 import { useState, useEffect } from "react";
 import { MarkdownBody } from "../MarkdownBody";
 import type { OpenFileHandler } from "@/lib/file-links";
 import { useI18n } from "@/hooks/useI18n";
 import { isToolImageBlock } from "@/lib/message-display";
-import type { ToolResultMessage, AssistantContentBlock, TextContent, ImageContent, ToolCallContent, ThinkingContent } from "@/lib/types";
+import type { ToolResultMessage, AssistantContentBlock, ThinkingContent } from "@/lib/types";
 import { SafeMarkdownBody, imageSource } from "./shared";
 import { ToolImageStrip } from "./ToolImages";
 import { ToolCallBlock } from "./ToolCallBlock";
@@ -41,53 +42,25 @@ function loadThinkingContent(sessionId: string, entryId: string, blockIndex: num
 }
 
 export function BlockView({ block, toolResults, isStreaming, streamingDuration, toolCallDurations, runStartedAt, cwd, onOpenFile, sessionId, entryId, blockIndex }: { block: AssistantContentBlock; toolResults?: Map<string, ToolResultMessage>; isStreaming?: boolean; streamingDuration?: number; toolCallDurations?: Map<string, number>; runStartedAt?: number; cwd?: string; onOpenFile?: OpenFileHandler; sessionId?: string; entryId?: string; blockIndex: number }) {
-  if (block.type === "text") {
-    return <TextBlock block={block as TextContent} isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile} />;
-  }
-  if (block.type === "thinking") {
-    return <ThinkingBlock block={block as ThinkingContent} duration={streamingDuration} sessionId={sessionId} entryId={entryId} blockIndex={blockIndex} />;
-  }
-  if (block.type === "toolCall") {
-    const tc = block as ToolCallContent;
-    const result = toolResults?.get(tc.toolCallId);
-    const duration = toolCallDurations?.get(tc.toolCallId);
-    return <ToolCallBlock block={tc} result={result} duration={duration} runStartedAt={runStartedAt} sessionId={sessionId} />;
-  }
-  if (block.type === "image") {
-    if (isToolImageBlock(block)) {
-      return sessionId ? <ToolImageStrip sessionId={sessionId} toolCallId={block.toolImage.toolCallId} /> : null;
-    }
-    return <ImageBlock block={block as ImageContent} />;
-  }
-  return null;
-}
-
-/**
- * An image the agent produced is part of the answer it wrote, so it renders in the transcript the
- * same way an attached image does - same `source` shapes, same element - only sized for the wider
- * answer column instead of a user bubble.
- */
-function ImageBlock({ block }: { block: ImageContent }) {
-  const src = imageSource(block);
-  if (!src) return null;
-  return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={src}
-      alt=""
-      style={{
-        maxWidth: "100%",
-        maxHeight: 420,
-        borderRadius: "var(--radius-control)",
-        objectFit: "contain",
-        display: "block",
-      }}
-    />
-  );
-}
-
-function TextBlock({ block, isStreaming, cwd, onOpenFile }: { block: TextContent; isStreaming?: boolean; cwd?: string; onOpenFile?: OpenFileHandler }) {
-  return <SafeMarkdownBody isStreaming={isStreaming} cwd={cwd} onOpenFile={onOpenFile}>{block.text}</SafeMarkdownBody>;
+  const tool = block.type === "toolCall" ? block : null;
+  const image = block.type === "image" ? block : null;
+  const toolImage = image && isToolImageBlock(image) ? image.toolImage : null;
+  const src = image && !toolImage ? imageSource(image) : null;
+  const text = block.type === "text" ? block.text : null;
+  const thinking = block.type === "thinking" ? block : null;
+  return surface("content_block", [text !== null, thinking, tool, image, toolImage, sessionId, src], {
+    markdown: () => widget(SafeMarkdownBody, { isStreaming, cwd, onOpenFile }),
+    text: () => text,
+    thinking: () => widget(ThinkingBlock, { block: required(thinking), duration: streamingDuration, sessionId, entryId, blockIndex }),
+    tool: () => {
+      const call = required(tool);
+      return widget(ToolCallBlock, { block: call, result: toolResults?.get(call.toolCallId),
+        duration: toolCallDurations?.get(call.toolCallId), runStartedAt, sessionId });
+    },
+    toolImage: () => widget(ToolImageStrip, { sessionId: required(sessionId), toolCallId: required(toolImage).toolCallId }),
+    image: () => dom<"img">({ src: required(src), style: { maxWidth: "100%", maxHeight: 420,
+      borderRadius: "var(--radius-control)", objectFit: "contain", display: "block" } }),
+  });
 }
 
 function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
@@ -141,21 +114,12 @@ function ThinkingBlock({ block, duration, sessionId, entryId, blockIndex }: {
   const hasText = typeof text === "string" && text.trim().length > 0;
 
   return (
-    <div className="markdown-thinking" aria-label={t("i18n.thinking")}>
-      <div className="markdown-thinking-content">
-        {loading ? (
-          <span className="markdown-thinking-status">{t("i18n.loadingThinking")}</span>
-        ) : error ? (
-          <span className="markdown-thinking-error">{error}</span>
-        ) : hasText ? (
-          <MarkdownBody className="markdown-thinking-body">{text}</MarkdownBody>
-        ) : (
-          <span className="markdown-thinking-status">{t("chat.thinking")}</span>
-        )}
-      </div>
-      {duration !== undefined && hasText && (
-        <span className="markdown-thinking-duration">{duration}s</span>
-      )}
-    </div>
+    surface("thinking", [loading, error, hasText, duration !== undefined], {
+      markdownThinking: () => dom<"div">({ "aria-label": t("i18n.thinking") }),
+      error: () => error,
+      markdownBody: () => widget(MarkdownBody, { className: "markdown-thinking-body" }),
+      text: () => text,
+      duration: () => duration,
+    }, t)
   );
 }

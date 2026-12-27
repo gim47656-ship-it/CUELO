@@ -137,10 +137,20 @@ export function useNavigator({
     if (navigatorPresentation.drawer) {
       const panel = sidebarResizer.panelRef.current;
       if (!panel || panel.contains(document.activeElement)) return;
-      const frame = requestAnimationFrame(() => {
-        panel.querySelector<HTMLElement>(TRANSIENT_LAYER_FOCUSABLE_SELECTOR)?.focus();
-      });
-      return () => cancelAnimationFrame(frame);
+      // On the first visit the drawer can arrive before its session list.
+      // Stop observing as soon as it receives focus, or the user moves on.
+      const before = document.activeElement;
+      const observer = new MutationObserver(focusDrawer);
+      function focusDrawer() {
+        const first = panel?.querySelector<HTMLElement>(TRANSIENT_LAYER_FOCUSABLE_SELECTOR);
+        if (document.activeElement !== before) observer.disconnect();
+        else if (first) {
+          observer.disconnect();
+          first.focus();
+        } else if (panel) observer.observe(panel, { childList: true, subtree: true });
+      }
+      const frame = requestAnimationFrame(focusDrawer);
+      return () => { cancelAnimationFrame(frame); observer.disconnect(); };
     }
     if (!wasDrawer) return;
     let secondFrame = 0;

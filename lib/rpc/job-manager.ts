@@ -10,10 +10,6 @@ interface DrainableJobManager {
   waitForAll(): Promise<void>;
 }
 
-export const DRAIN_SETTLE_POLL_MS = 100;
-/** 실행이 모두 멈춘 뒤, 배달·기록 중인 결과를 더 기다리는 상한. */
-export const DRAIN_DELIVERY_GRACE_MS = 1000;
-
 export function drainJobManagerOf(inner: object): DrainableJobManager | undefined {
   const manager = "asyncJobManager" in inner ? inner.asyncJobManager : undefined;
   if (!manager || typeof manager !== "object" || !("cancelAll" in manager) || !("waitForAll" in manager)) return undefined;

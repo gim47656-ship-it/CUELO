@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readOpenRequest } from "../lib/answer-status/open-request";
-import { clearDraft, getDraft } from "../lib/draft-store";
+import { clearDraft, getDraft, nextDraftRecovery, recoverDraft } from "../lib/draft-store";
 import { summarizeFinishedTurns } from "../lib/answer-status/turn-summary";
 import { buildTranscriptRenderPlan, partitionTranscriptPlan } from "../lib/transcript-plan";
 import { confirmUpdateResume } from "../lib/update-maintenance-client";
@@ -1003,9 +1003,7 @@ test("서버에서 시작된 run을 유휴 화면이 새로고침 없이 한 번
   server.transcripts.set(SESSION, [...history, wakePrompt, wakeReply]);
   server.states.set(SESSION, liveState());
   stream.emit({ type: "message_end", message: wakeReply });
-  // 실제 순서: agent_end → agent_settled → (inner.prompt settle 뒤) prompt_done.
-  stream.emit({ type: "agent_end" });
-  stream.emit({ type: "agent_settled" });
+  stream.emit({ type: "agent_end", isTerminal: true });
   stream.emit({ type: "prompt_done" });
   await settle();
   assert.deepEqual(hook.messages, [...history, wakePrompt, wakeReply], "Wake 응답이 한 번만 보인다");
@@ -1341,6 +1339,21 @@ test("message_end를 놓친 턴은 재로드된 이 run의 응답으로 한 번�
   for (const type of ["agent_end", "agent_settled", "prompt_done"]) openMainStream().emit({ type });
   await settle();
   assert.deepEqual(completions, [MIO_DONE], "이어받은 prompt run");
+  renderer.unmount();
+
+  // On cancellation prompt_done can beat the SDK's terminal frame. No
+  // agent_settled follows in OMP 19.8.12 or 19.8.14.
+  await adoptAndStreamWithoutEnd(running({ isStreaming: true, isPromptRunning: true }));
+  openMainStream().emit({ type: "agent_end", isTerminal: false });
+  await settle();
+  assert.equal(hook.agentRunning, true);
+  openMainStream().emit({ type: "agent_start" });
+  server.state = { running: false };
+  openMainStream().emit({ type: "prompt_done" });
+  openMainStream().emit({ type: "agent_end", isTerminal: true });
+  await settle();
+  assert.equal(hook.agentRunning, false);
+  assert.equal(completions.length, 1);
   renderer.unmount();
 
   // 2) 서버가 시작한 run(prompt_done 없음): agent_settled가 판정한다.
@@ -1693,11 +1706,28 @@ test("a rejected shell command goes back only into its own empty draft", async (
   clearDraft(key);
   t.after(() => clearDraft(key));
   f.closeComposer();
-  await f.hook.handleSend("!ls");
+  assert.equal(await f.hook.handleSend("!ls"), "returned");
   assert.equal(getDraft(key)?.value, "!ls");
-  await f.hook.handleSend("!!pwd");
+  assert.equal(await f.hook.handleSend("!!pwd"), "returned");
   assert.equal(getDraft(key)?.value, "!ls", "unsent text is not merged or replaced");
   assert.deepEqual(f.kinds().filter((kind) => kind === "bash"), ["bash", "bash"], "nothing is sent again");
+  const ticket = nextDraftRecovery(key);
+  assert.ok(ticket);
+  clearDraft(key);
+  assert.equal(recoverDraft(key, ticket), true);
+  assert.equal(getDraft(key)?.value, "!!pwd");
+});
+
+test("a failed shell session creation returns the command even with no composer", async (t) => {
+  const key = "new:/tmp/new-project";
+  const f = createNewSessionFixture(t);
+  f.createHook = async () => connectionFailure();
+  f.closeComposer();
+  clearDraft(key);
+  t.after(() => clearDraft(key));
+  assert.equal(await f.hook.handleSend("!!pwd"), "returned");
+  assert.equal(getDraft(key)?.value, "!!pwd");
+  assert.equal(f.kinds().includes("bash"), false);
 });
 
 test("a rejected follow-up returns to the draft shown when the rejection arrives", async (t) => {

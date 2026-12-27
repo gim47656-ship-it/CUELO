@@ -2,7 +2,8 @@
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { fillPromptTemplate, type SavedPrompt, type SavedPromptToken } from "@/lib/saved-prompts";
+import type { SavedPrompt, SavedPromptToken } from "@/lib/saved-prompts";
+import { deletePrompt, loadPrompts, matchingPrompts, promptBody, promptVariables, savePrompt } from "./chat-input/completion-data";
 
 export interface SavedPromptMenuHandle {
   handleKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => boolean;
@@ -19,13 +20,6 @@ interface Props {
   onClose: () => void;
 }
 
-async function promptRequest(url: string, options?: RequestInit) {
-  const response = await fetch(url, { cache: "no-store", ...options });
-  const data = await response.json();
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
-  return data;
-}
-
 export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function SavedPromptMenu({
   value, token, cwd, sessionTitle, style, maxHeight, onReplace, onClose,
 }, ref) {
@@ -38,19 +32,18 @@ export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function
   const [activeIndex, setActiveIndex] = useState(-1);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const query = token.query.toLowerCase();
-  const matches = prompts.filter((prompt) => `${prompt.title}\n${prompt.body}`.toLowerCase().includes(query));
+  const matches = matchingPrompts(prompts, query);
   const outside = value.slice(0, token.start) + value.slice(token.end);
   const canSave = Boolean(outside.trim());
   const rowCount = matches.length + (canSave ? 1 : 0);
   const load = useCallback(async () => {
-    const data = await promptRequest("/api/saved-prompts");
-    setPrompts(data.prompts);
+    setPrompts(await loadPrompts());
   }, []);
 
   useEffect(() => {
     let disposed = false;
-    promptRequest("/api/saved-prompts")
-      .then((data) => { if (!disposed) setPrompts(data.prompts); })
+    loadPrompts()
+      .then((rows) => { if (!disposed) setPrompts(rows); })
       .catch((reason) => { if (!disposed) setError(String(reason.message ?? reason)); })
       .finally(() => { if (!disposed) setLoading(false); });
     return () => { disposed = true; };
@@ -67,12 +60,7 @@ export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function
   }, [activeIndex]);
 
   const insert = (prompt: SavedPrompt) => {
-    const now = new Date();
-    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-    const body = fillPromptTemplate(prompt.body, {
-      project_name: cwd?.replace(/[\\/]+$/, "").split(/[\\/]/).pop(),
-      cwd, session_name: sessionTitle, date,
-    });
+    const body = promptBody(prompt, promptVariables(cwd, sessionTitle));
     onReplace(value, value.slice(0, token.start) + body + value.slice(token.end), token.start + body.length);
   };
 
@@ -81,9 +69,7 @@ export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function
     setBusy(true);
     setError(null);
     try {
-      await promptRequest("/api/saved-prompts", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body: outside }),
-      });
+      await savePrompt(outside);
       // Commit the successful mutation before refreshing the list: a GET error
       // must not leave the token in place and invite a duplicate POST.
       onReplace(value, outside, token.start, true);
@@ -99,7 +85,7 @@ export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function
     setBusy(true);
     setError(null);
     try {
-      await promptRequest(`/api/saved-prompts/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await deletePrompt(id);
       setPrompts((current) => current.filter((prompt) => prompt.id !== id));
       setConfirmId(null);
       await load();

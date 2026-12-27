@@ -1,3 +1,4 @@
+import { StreamRuntime } from "../native/agent";
 import { answerOutcome, type AnswerEnding } from "../run-outcome";
 import { SessionContext } from "../types";
 
@@ -43,8 +44,6 @@ export interface EventSubscriptionOptions {
   /** 열린 대화가 이 listener를 소유하는 동안 유휴 wrapper를 유지한다. */
   keepAlive?: boolean;
 }
-
-const MESSAGE_UPDATE_FRAME_MS = 33;
 
 /** 도구 진행 한 줄의 상한. 화면은 실행 중 카드에 한 줄만 보이므로 bash처럼 누적 출력을 보내는 도구도 이만큼만 나른다. */
 const TOOL_PROGRESS_MAX_CHARS = 240;
@@ -98,14 +97,13 @@ export function toToolProgressEvent(event: AgentEvent): AgentEvent | null {
  * link only the newest one waits here instead of every superseded copy filling the stream's queue.
  */
 export function createMessageUpdateCoalescer(emit: EventListener, onFailure?: () => void, isBacklogged?: () => boolean): MessageUpdateCoalescer {
-  let pendingUpdate: AgentEvent | null = null;
-  // 도구마다 마지막 진행만 남긴다. 다른 이벤트(tool_execution_end 포함) 앞에서 먼저 내보내 순서를 지킨다.
-  const pendingTools = new Map<string, AgentEvent>();
+  const stream = new StreamRuntime();
+  const tools = new Map<string, number>();
+  const pending: AgentEvent[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let closed = false;
 
   const deliver = (event: AgentEvent) => {
-    if (closed) return;
+    if (stream.released) return;
     try { emit(event); } catch (error) {
       close();
       onFailure?.();
@@ -113,68 +111,45 @@ export function createMessageUpdateCoalescer(emit: EventListener, onFailure?: ()
     }
   };
 
-  const flush = () => {
-    if (timer) {
-      clearTimeout(timer);
-      timer = undefined;
-    }
-    if (closed) return;
-    const event = pendingUpdate;
-    pendingUpdate = null;
-    if (event) deliver(event);
-    const tools = [...pendingTools.values()];
-    pendingTools.clear();
-    for (const tool of tools) deliver(tool);
-  };
-
-  const schedule = () => {
+  const schedule = (delay: number) => {
     timer = setTimeout(() => {
       timer = undefined;
-      if (isBacklogged?.()) schedule();
-      else flush();
-    }, MESSAGE_UPDATE_FRAME_MS);
+      apply(stream.frame(true, !!isBacklogged?.(), 0));
+    }, delay);
   };
-
+  const apply = (effect: number) => {
+    if (effect > 0) return schedule(effect);
+    if (!effect || !pending.length) return;
+    clearTimeout(timer);
+    timer = undefined;
+    // Detach the batch before invoking listeners; reentrant pushes belong to the next frame.
+    const batch: AgentEvent[] = [];
+    for (let slot = stream.next(); slot; slot = stream.next()) batch.push(pending[slot]);
+    pending.length = 0;
+    tools.clear();
+    for (const event of batch) deliver(event);
+  };
+  const flush = () => apply(stream.frame(true, false, 0));
   const push = (event: AgentEvent) => {
-    if (closed) return;
-    if (event.type === "message_update" || (event.type === "tool_execution_update" && typeof event.toolCallId === "string")) {
-      if (event.type === "message_update") pendingUpdate = event;
-      else {
-        pendingTools.delete(event.toolCallId as string);
-        pendingTools.set(event.toolCallId as string, event);
-      }
-      if (!timer) schedule();
-      return;
+    if (stream.released) return;
+    let slot = 0;
+    if (event.type === "message_update") slot = 1;
+    else if (event.type === "tool_execution_update" && typeof event.toolCallId === "string") {
+      slot = tools.get(event.toolCallId) ?? tools.size + 2;
+      tools.set(event.toolCallId, slot);
     }
-    flush();
-    deliver(event);
+    if (slot) pending[slot] = event;
+    const effect = stream.frame(false, false, slot);
+    apply(effect);
+    if (effect === -3) deliver(event);
   };
-
   const close = () => {
-    closed = true;
-    pendingUpdate = null;
-    pendingTools.clear();
+    stream.release();
+    pending.length = 0;
+    tools.clear();
     clearTimeout(timer);
     timer = undefined;
   };
 
   return { push, flush, close };
 }
-
-export const RUNNING_STATE_EVENT_TYPES = new Set([
-  "agent_start",
-  "agent_end",
-  "agent_pause",
-  "agent_settled",
-  "auto_compaction_start",
-  "auto_compaction_end",
-  "compaction_start",
-  "compaction_end",
-]);
-
-export const IDLE_RESET_EVENT_TYPES = new Set([
-  "agent_end",
-  "agent_settled",
-  "auto_compaction_end",
-  "compaction_end",
-]);

@@ -1,4 +1,5 @@
 "use client";
+import { surface, dom, widget } from "@/components/workbench";
 
 import type { ReactNode } from "react";
 import type { NavigatorMode } from "@/lib/navigator-modes";
@@ -58,24 +59,19 @@ export function WorkspaceRail({
     onClick: () => void,
     extra?: ReactNode,
   ) => (
-    <button
-      key={key}
-      type="button"
-      className="workspace-rail-item"
-      aria-current={current ? "page" : undefined}
-      title={label}
-      onClick={onClick}
-    >
-      <WorkbenchIcon name={icon} />
-      <span className="workspace-rail-label">{label}</span>
-      {extra}
-    </button>
+    surface("rail_button", [], {
+      workspaceRailItem: () => dom<"button">({ key, "aria-current": current ? "page" : undefined, title: label, onClick }),
+      workbenchIcon: () => widget(WorkbenchIcon, { name: icon }),
+      label: () => label,
+      extra: () => extra,
+    })
   );
   return (
-    <nav className="workspace-rail" aria-label={translate("workbench.places")}>
-      <span className="workspace-rail-logo" title="CUELO"><CueloMark /></span>
-      {railItem("projects", "folder", translate("sidebar.projects"), !sidePlaceOpen && navigatorMode === "projects", () => openListPlace("projects"))}
-      {railItem(
+    surface("rail", [], {
+      workspaceRail: () => dom<"nav">({ "aria-label": translate("workbench.places") }),
+      cueloMark: () => widget(CueloMark, {}),
+      projects: () => railItem("projects", "folder", translate("sidebar.projects"), !sidePlaceOpen && navigatorMode === "projects", () => openListPlace("projects")),
+      priority: () => railItem(
         "priority",
         "list-ordered",
         translate("navigator.priority"),
@@ -86,23 +82,22 @@ export function WorkspaceRail({
             {sessionActivity.waiting.length}
           </span>
         ) : undefined,
-      )}
-      <span className="workspace-rail-spacer" />
-      {railItem("translator", "languages", translatorTabLabel, translatorOpen, () => setTranslatorActive(!translatorOpen))}
-      {railItem("security", "shield-check", "보안점검", securityOpen, () => {
+      ),
+      translator: () => railItem("translator", "languages", translatorTabLabel, translatorOpen, () => setTranslatorActive(!translatorOpen)),
+      security: () => railItem("security", "shield-check", "보안점검", securityOpen, () => {
         if (isCompactWorkspace) setCompactDrawerOpen(false);
         setSecurityActive(true);
-      })}
-      {railItem("upkeep", "activity", UPKEEP_TEXT.menu, upkeepOpen, () => {
+      }),
+      upkeep: () => railItem("upkeep", "activity", UPKEEP_TEXT.menu, upkeepOpen, () => {
         if (isCompactWorkspace) setCompactDrawerOpen(false);
         setUpkeepActive(true);
-      })}
-      {railItem("settings", "settings", translate("common.settings"), settingsConfigOpen, () => {
+      }),
+      settings: () => railItem("settings", "settings", translate("common.settings"), settingsConfigOpen, () => {
         setActiveTopPanel(null);
         dispatchWorkspaceLayout({ type: "close-layer" });
         if (isCompactWorkspace) setCompactDrawerOpen(false);
         setSettingsConfigOpen(true);
-      })}
-    </nav>
+      }),
+    })
   );
 }

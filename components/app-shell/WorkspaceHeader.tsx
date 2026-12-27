@@ -1,4 +1,5 @@
 "use client";
+import { required, Surface, dom, widget } from "@/components/workbench";
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { ActionButton, Icon, Menu } from "@seed-design/react";
@@ -308,203 +309,152 @@ export function WorkspaceHeader({
     return () => observer.disconnect();
   }, []);
   return (
-    <header ref={headerRef} className="workspace-header-seam">
-      <ActionButton
-        ref={sidebarToggleRef}
-        className="workspace-header-nav-toggle"
-        variant="ghost"
-        size="small"
-        layout="iconOnly"
-        type="button"
-        onClick={handleSidebarToggle}
-        aria-controls="session-sidebar"
-        aria-expanded={navigatorPresentation.presented}
-        title={navigatorPresentation.presented ? translate("sidebar.hide") : translate("sidebar.show")}
-        aria-label={navigatorPresentation.presented ? translate("sidebar.hide") : translate("sidebar.show")}
-      >
-        <Icon size="16px" svg={<WorkbenchIcon name={isCompactWorkspace ? "menu" : "panel-left"} />} />
-      </ActionButton>
-      <div className="workspace-session-identity" title={sessionIdentityTooltip}>
-        <div className="workspace-session-where">
-          {conversationProjectName && (
-            <span className="workspace-session-project">{conversationProjectName}</span>
-          )}
-          {sessionActivity.running > 0 && (
-            <span className="workspace-session-running">
-              <span className="workbench-lamp" aria-hidden="true" />
-              {translate("workbench.runningCount", { count: sessionActivity.running })}
-            </span>
-          )}
-        </div>
-        <strong className="workspace-session-title">{boundedSessionTitle}</strong>
-      </div>
-      <span className="workspace-session-status" aria-live="polite">{mainStatusSummary}</span>
-      {/* Title generation reports through the menu label; keep one live region mounted. */}
-      <span className="sr-only" role="status">
-        {autoNameStatus.kind === "error" ? autoNameStatus.message : ""}
-      </span>
-      {showChat && selectedSessionId && (
-        <ComputerTakeoverControl sessionId={selectedSessionId} refreshKey={String(sessionBusy)} compact={isCompactWorkspace} />
-      )}
-      {showChat && wideShell && inspectorPinned && (
-        <div className="workspace-layout-presets" role="group" aria-label={translate("layout.presets")}>
-          {LAYOUT_PRESETS.map((preset) => (
-            <button
-              key={preset.id}
-              type="button"
-              className="workspace-layout-preset"
-              aria-pressed={activeLayoutPreset === preset.id}
-              title={translate(preset.title)}
-              onClick={() => applyLayoutPreset(preset.id)}
-            >
-              {translate(preset.label)}
-            </button>
-          ))}
-        </div>
-      )}
-      {showChat && wideShell && (
-        <ActionButton
-          className="workspace-wide-toggle"
-          variant="ghost"
-          size="small"
-          layout={headerNarrow ? "iconOnly" : "withText"}
+    <Surface name="header" facts={[
+        conversationProjectName,
+        sessionActivity.running > 0,
+        autoNameStatus.kind === "error",
+        showChat,
+        selectedSessionId,
+        wideShell,
+        inspectorPinned,
+        headerNarrow,
+        locale === "ko",
+        showAuxiliaryDeck,
+        selectedSession,
+        autoNameHint
+    ]} bindings={{
+      workspaceHeaderSeam: () => dom<"header">({ ref: headerRef }),
+      navigationToggle: () => widget(ActionButton, {
+        ref: sidebarToggleRef,
+        className: "workspace-header-nav-toggle",
+        variant: "ghost",
+        size: "small",
+        layout: "iconOnly",
+        type: "button",
+        onClick: handleSidebarToggle,
+        "aria-controls": "session-sidebar",
+        "aria-expanded": navigatorPresentation.presented,
+        title: navigatorPresentation.presented ? translate("sidebar.hide") : translate("sidebar.show"),
+        "aria-label": navigatorPresentation.presented ? translate("sidebar.hide") : translate("sidebar.show"),
+      }),
+      navigationIcon: () => widget(Icon, { size: "16px", svg: <WorkbenchIcon name={isCompactWorkspace ? "menu" : "panel-left"} /> }),
+      workspaceSessionIdentity: () => dom<"div">({ title: sessionIdentityTooltip }),
+      conversationProjectName: () => conversationProjectName,
+      workbenchRunningCount: () => translate("workbench.runningCount", { count: sessionActivity.running }),
+      boundedSessionTitle: () => boundedSessionTitle,
+      mainStatusSummary: () => mainStatusSummary,
+      autoNameStatusMessage: () => required("message" in autoNameStatus ? autoNameStatus.message : undefined),
+      computerTakeoverControl: () => widget(ComputerTakeoverControl, {
+        sessionId: selectedSessionId,
+        refreshKey: String(sessionBusy),
+        compact: isCompactWorkspace,
+      }),
+      workspaceLayoutPresets: () => dom<"div">({ "aria-label": translate("layout.presets") }),
+      presets: () => LAYOUT_PRESETS.map((preset) => (
+        <button
+          key={preset.id}
           type="button"
-          onClick={toggleWideChat}
-          aria-pressed={wideChat}
-          title={translate("layout.wideTitle")}
-          aria-label={translate("layout.wide")}
+          className="workspace-layout-preset"
+          aria-pressed={activeLayoutPreset === preset.id}
+          title={translate(preset.title)}
+          onClick={() => applyLayoutPreset(preset.id)}
         >
-          <Icon size="16px" svg={<WorkbenchIcon name="maximize-2" />} />
-          {!headerNarrow && <span className="workspace-wide-toggle-label">{translate("layout.wide")}</span>}
-        </ActionButton>
-      )}
-      {showChat && (
-        <ActionButton
-          className="workspace-panel-toggle"
-          variant="ghost"
-          size="small"
-          layout="iconOnly"
-          type="button"
-          onClick={toggleAuxiliaryPanel}
-          aria-controls="workspace-auxiliary-panel"
-          aria-pressed={showAuxiliaryDeck}
-          title={showAuxiliaryDeck ? translate("inspector.hide") : translate("inspector.show")}
-          aria-label={showAuxiliaryDeck ? translate("inspector.hide") : translate("inspector.show")}
+          {translate(preset.label)}
+        </button>
+      )),
+      wideToggle: () => widget(ActionButton, {
+        className: "workspace-wide-toggle",
+        variant: "ghost",
+        size: "small",
+        layout: headerNarrow ? "iconOnly" : "withText",
+        type: "button",
+        onClick: toggleWideChat,
+        "aria-pressed": wideChat,
+        title: translate("layout.wideTitle"),
+        "aria-label": translate("layout.wide"),
+      }),
+      wideIcon: () => widget(Icon, { size: "16px", svg: <WorkbenchIcon name="maximize-2" /> }),
+      panelToggle: () => widget(ActionButton, {
+        className: "workspace-panel-toggle",
+        variant: "ghost",
+        size: "small",
+        layout: "iconOnly",
+        type: "button",
+        onClick: toggleAuxiliaryPanel,
+        "aria-controls": "workspace-auxiliary-panel",
+        "aria-pressed": showAuxiliaryDeck,
+        title: showAuxiliaryDeck ? translate("inspector.hide") : translate("inspector.show"),
+        "aria-label": showAuxiliaryDeck ? translate("inspector.hide") : translate("inspector.show"),
+      }),
+      panelIcon: () => widget(Icon, { size: "16px", svg: <WorkbenchIcon name="panel-right" /> }),
+      menuRoot: () => widget(Menu.Root, {
+        open: moreMenuOpen,
+        onOpenChange: (open) => setMoreMenuOpen(open),
+        placement: "bottom-end",
+        strategy: "fixed",
+      }),
+      menuTrigger: () => widget(Menu.Trigger, { asChild: true }),
+      moreButton: () => widget(ActionButton, {
+        className: "workspace-header-more",
+        variant: "ghost",
+        size: "small",
+        layout: "iconOnly",
+        type: "button",
+        title: locale === "ko" ? "더 보기" : "More",
+        "aria-label": locale === "ko" ? "더 보기" : "More",
+      }),
+      moreIcon: () => widget(Icon, {
+        size: "16px",
+        svg: <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" />
+        </svg>,
+      }),
+      menuPositioner: () => widget(Menu.Positioner, {}),
+      menuContent: () => widget(Menu.Content, { "aria-label": locale === "ko" ? "세션 및 환경 메뉴" : "Session and environment menu" }),
+      menuScrollArea: () => widget(Menu.ScrollArea, {}),
+      menuGroup: () => widget(Menu.Group, {}),
+      menuGroupLabel: () => widget(Menu.GroupLabel, {}),
+      questions: () => widget(Menu.Item, { onClick: () => setUnansweredOpen(true) }),
+      menuItemBody: () => widget(Menu.ItemBody, {}),
+      menuItemLabel: () => widget(Menu.ItemLabel, {}),
+      inspector: () => widget(Menu.Item, { onClick: toggleAuxiliaryPanel }),
+      stats: () => widget(Menu.Item, { onClick: openSessionStatsPanel }),
+      history: () => widget(Menu.Item, { onClick: handleViewFullHistory, disabled: !selectedSession }),
+      menuItemDescription: () => widget(Menu.ItemDescription, {}),
+      autoNaming: () => widget(Menu.Item, {
+        onClick: () => void handleAutoName(),
+        disabled: autoNameDisabledReason !== null || autoNameStatus.kind === "naming",
+      }),
+      autoNameLabel: () => autoNameLabel,
+      autoNameHint: () => autoNameHint,
+      branches: () => widget(Menu.Item, { onClick: () => toggleTopPanel("branches") }),
+      system: () => widget(Menu.Item, { onClick: () => toggleTopPanel("system") }),
+      notificationPermission: () => widget(NotificationPermission, { variant: "menu", locale, ...notificationPermission }),
+      theme: () => widget(Menu.Item, {
+        onClick: (event) => {
+          const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
+          toggleTheme({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+        },
+      }),
+      translate: () => translate(themeLabelKey),
+      supportedLocalesRows: () => supportedLocales.map((plugin) => (
+        <Menu.Item
+          key={plugin.id}
+          role="menuitemradio"
+          aria-checked={locale === plugin.id}
+          onClick={() => setLocale(plugin.id as typeof locale)}
         >
-          <Icon size="16px" svg={<WorkbenchIcon name="panel-right" />} />
-        </ActionButton>
-      )}
-      <Menu.Root
-        open={moreMenuOpen}
-        onOpenChange={(open) => setMoreMenuOpen(open)}
-        placement="bottom-end"
-        // 닫힌 positioner도 portal에 남고 트리거 추적을 멈춘다. absolute면 넓은 창에서 잰
-        // 마지막 좌표가 남아 창을 줄인 뒤 문서 폭을 늘리므로, fixed로 스크롤 영역에서 뺀다.
-        strategy="fixed"
-      >
-        <Menu.Trigger asChild>
-          <ActionButton
-            className="workspace-header-more"
-            variant="ghost"
-            size="small"
-            layout="iconOnly"
-            type="button"
-            title={locale === "ko" ? "더 보기" : "More"}
-            aria-label={locale === "ko" ? "더 보기" : "More"}
-          >
-            <Icon
-              size="16px"
-              svg={
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <circle cx="12" cy="5" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="12" cy="19" r="1" />
-                </svg>
-              }
-            />
-          </ActionButton>
-        </Menu.Trigger>
-        <Menu.Positioner>
-          <Menu.Content aria-label={locale === "ko" ? "세션 및 환경 메뉴" : "Session and environment menu"}>
-            <Menu.ScrollArea>
-              <Menu.Group>
-                <Menu.GroupLabel>{locale === "ko" ? "세션" : "Session"}</Menu.GroupLabel>
-                <Menu.Item onClick={() => setUnansweredOpen(true)}>
-                  <Menu.ItemBody><Menu.ItemLabel>{translate("unanswered.title")}</Menu.ItemLabel></Menu.ItemBody>
-                </Menu.Item>
-                {showChat && (
-                  <Menu.Item onClick={toggleAuxiliaryPanel}>
-                    <Menu.ItemBody>
-                      <Menu.ItemLabel>{showAuxiliaryDeck ? translate("inspector.hide") : translate("inspector.show")}</Menu.ItemLabel>
-                    </Menu.ItemBody>
-                  </Menu.Item>
-                )}
-                <Menu.Item onClick={openSessionStatsPanel}>
-                  <Menu.ItemBody><Menu.ItemLabel>{translate("session.title")}</Menu.ItemLabel></Menu.ItemBody>
-                </Menu.Item>
-                <Menu.Item
-                  onClick={handleViewFullHistory}
-                  disabled={!selectedSession}
-                >
-                  <Menu.ItemBody>
-                    <Menu.ItemLabel>{translate("history.label")}</Menu.ItemLabel>
-                    {!selectedSession && (
-                      <Menu.ItemDescription>{translate("history.unsaved")}</Menu.ItemDescription>
-                    )}
-                  </Menu.ItemBody>
-                </Menu.Item>
-                <Menu.Item
-                  onClick={() => void handleAutoName()}
-                  disabled={autoNameDisabledReason !== null || autoNameStatus.kind === "naming"}
-                >
-                  <Menu.ItemBody>
-                    <Menu.ItemLabel>{autoNameLabel}</Menu.ItemLabel>
-                    {autoNameHint && (
-                      <Menu.ItemDescription>{autoNameHint}</Menu.ItemDescription>
-                    )}
-                  </Menu.ItemBody>
-                </Menu.Item>
-                <Menu.Item onClick={() => toggleTopPanel("branches")}>
-                  <Menu.ItemBody><Menu.ItemLabel>{translate("i18n.branches")}</Menu.ItemLabel></Menu.ItemBody>
-                </Menu.Item>
-                <Menu.Item onClick={() => toggleTopPanel("system")}>
-                  <Menu.ItemBody><Menu.ItemLabel>{translate("system.label")}</Menu.ItemLabel></Menu.ItemBody>
-                </Menu.Item>
-              </Menu.Group>
-              <Menu.Group>
-                <Menu.GroupLabel>{locale === "ko" ? "환경" : "Environment"}</Menu.GroupLabel>
-                <NotificationPermission variant="menu" locale={locale} {...notificationPermission} />
-                <Menu.Item
-                  onClick={(event) => {
-                    const rect = (event.currentTarget as HTMLElement).getBoundingClientRect();
-                    toggleTheme({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
-                  }}
-                >
-                  <Menu.ItemBody><Menu.ItemLabel>{translate(themeLabelKey)}</Menu.ItemLabel></Menu.ItemBody>
-                </Menu.Item>
-                {supportedLocales.map((plugin) => (
-                  <Menu.Item
-                    key={plugin.id}
-                    role="menuitemradio"
-                    aria-checked={locale === plugin.id}
-                    onClick={() => setLocale(plugin.id as typeof locale)}
-                  >
-                    <Menu.ItemBody><Menu.ItemLabel>{plugin.label}</Menu.ItemLabel></Menu.ItemBody>
-                  </Menu.Item>
-                ))}
-                <Menu.Item
-                  onClick={() => {
-                    setActiveTopPanel(null);
-                    dispatchWorkspaceLayout({ type: "close-layer" });
-                    if (isCompactWorkspace) setCompactDrawerOpen(false);
-                    setSettingsConfigOpen(true);
-                  }}
-                >
-                  <Menu.ItemBody><Menu.ItemLabel>{translate("common.settings")}</Menu.ItemLabel></Menu.ItemBody>
-                </Menu.Item>
-              </Menu.Group>
-            </Menu.ScrollArea>
-          </Menu.Content>
-        </Menu.Positioner>
-      </Menu.Root>
-    </header>
+          <Menu.ItemBody><Menu.ItemLabel>{plugin.label}</Menu.ItemLabel></Menu.ItemBody>
+        </Menu.Item>
+      )),
+      settings: () => widget(Menu.Item, {
+        onClick: () => {
+          setActiveTopPanel(null);
+          dispatchWorkspaceLayout({ type: "close-layer" });
+          if (isCompactWorkspace) setCompactDrawerOpen(false);
+          setSettingsConfigOpen(true);
+        },
+      }),
+    }} translate={translate} />
   );
 }

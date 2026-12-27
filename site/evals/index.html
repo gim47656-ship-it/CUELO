@@ -9,8 +9,8 @@
 <link rel="canonical" href="https://gim47656-ship-it.github.io/CUELO/evals/">
 <link rel="alternate" hreflang="en" href="https://gim47656-ship-it.github.io/CUELO/evals/">
 <link rel="alternate" hreflang="ko" href="https://gim47656-ship-it.github.io/CUELO/ko/evals/">
-<meta name="theme-color" content="#f6f7f9" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#111317" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#fbfcfc" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#1c2224" media="(prefers-color-scheme: dark)">
 <link rel="icon" type="image/png" href="../assets/icon-64.png">
 <link rel="stylesheet" href="../assets/site.css">
 <link rel="stylesheet" href="../assets/evals.css">
@@ -20,11 +20,11 @@
 
 <header class="site-head">
   <div class="wrap">
-    <a class="brand" href="../">CUELO</a>
+    <a class="brand" href="../"><img src="../assets/icon-64.png" width="24" height="24" alt="">CUELO</a>
     <nav class="site-nav" aria-label="Primary">
       <ul>
         <li><a href="./" aria-current="page">Evals</a></li>
-        <li><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">Harness docs</a></li>
+        <li><a href="https://github.com/gim47656-ship-it/CUELO/blob/main/docs/harness.md">Docs</a></li>
         <li><a href="https://github.com/gim47656-ship-it/CUELO">GitHub</a></li>
         <li><a href="../ko/evals/" hreflang="ko" lang="ko">한국어</a></li>
       </ul>
@@ -38,6 +38,9 @@
       <h1>CUELO Evals</h1>
       <p class="lede">These pages collect measurements the CUELO maintainer ran while building CUELO. Each study answers one question under stated conditions.</p>
       <nav class="jump" aria-label="Studies">
+        <a href="#apps-1228">Web response times</a>
+        <a href="#runtime-1227">Web screen processing</a>
+        <a href="#coding-1227">11 code tasks</a>
         <a href="#hard-1222">Hard problems</a>
         <a href="#coding-1214">Spreadsheet task</a>
         <a href="#coding-1213">Progress updates</a>
@@ -48,10 +51,109 @@
     </div>
   </div>
 
+  <section class="study-section" aria-labelledby="apps-1228">
+    <div class="wrap">
+      <h2 id="apps-1228">CUELO Web response times (2026-12-28)</h2>
+      <p>We ran the installed version and a release candidate on the same Linux PC with synthetic conversations in Chromium at 1440 × 900. We alternated versions in blocks for the switch tests. Timing started at pointer down and ended two frames after the target conversation appeared.</p>
+      <table class="data-table">
+        <caption>Lower is faster. The median describes a typical switch. About 95% of samples fall at or below p95.</caption>
+        <thead><tr><th scope="col">Measurement</th><th scope="col">0.10.704</th><th scope="col">0.10.705 candidate</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Switch to 320 turns, median / p95 (24 per version)</th><td data-label="0.10.704">68 / 127 ms</td><td data-label="0.10.705">60 / 150 ms</td></tr>
+          <tr><th scope="row">Switch to 1,500 turns, median / p95 (24 per version)</th><td data-label="0.10.704">76 / 126 ms</td><td data-label="0.10.705">60 / 122 ms</td></tr>
+          <tr><th scope="row">Scroll frame interval, p95 in each run</th><td data-label="0.10.704">66.7, 66.6 ms</td><td data-label="0.10.705">16.8, 16.8 ms</td></tr>
+          <tr><th scope="row">Longest scroll frame in each run</th><td data-label="0.10.704">283.3, 233.3 ms</td><td data-label="0.10.705">300, 33.4 ms</td></tr>
+          <tr><th scope="row">JavaScript heap after scrolling in both runs</th><td data-label="0.10.704">35.3 MB</td><td data-label="0.10.705">10.3 MB</td></tr>
+        </tbody>
+      </table>
+      <h3>Why the order matters</h3>
+      <p>With the cache off, the median of five reloads of a 320-turn chat fell from 218 to 168 ms. In the second run, under heavier load, it fell from 912 to 165 ms. The median time from a keystroke to the second frame rose from 13.8 to 24.1 ms, but fell from 22.8 to 15.1 ms when we reversed the order (58 samples per version in each run).</p>
+      <p>The 320-turn switch took longer at p95, though not at the median. One scroll frame took 300 ms. These measurements describe the builds we tested, not model response speed or total process memory. Later fixes changed draft recovery.</p>
+      <ul class="study-links">
+        <li><a class="btn" href="https://gim47656-ship-it.github.io/cuelo-benchmark/apps.html">Web, Linux desktop and Android emulator results (Korean)</a></li>
+        <li><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/apps-2026-12-28.pdf" type="application/pdf">PDF (Korean)</a></li>
+        <li><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/apps-2026-12-28.json">Measurement data (JSON)</a></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="study-section" aria-labelledby="runtime-1227">
+    <div class="wrap">
+      <h2 id="runtime-1227">CUELO Web screen processing, before and after (2026-12-27)</h2>
+      <p>We compared CUELO Web 0.10.703 and 0.10.704 with the same synthetic data. For 320 turns, the time to compute display order and grouping of a reply in progress fell from 144.943 to 68.311 microseconds. This is the median of batch means over 24 repeated-call pairs. The first call was slower. It went from 1.223 ms to 2.902 ms.</p>
+      <table class="data-table">
+        <caption>CUELO Web 0.10.703 (before) and 0.10.704 (after). Lower is faster. The 390px width is a narrowed browser window, not a phone.</caption>
+        <thead><tr><th scope="col">Item</th><th scope="col">Before</th><th scope="col">After</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Display order and grouping of a reply in progress, 320 turns, repeated calls (median)</th><td data-label="Before">144.943 μs</td><td data-label="After">68.311 μs</td></tr>
+          <tr><th scope="row">Same computation, first call (slower)</th><td data-label="Before">1.223 ms</td><td data-label="After">2.902 ms</td></tr>
+          <tr><th scope="row">Building a new index for 320 turns, first call (slower)</th><td data-label="Before">10.03 ms</td><td data-label="After">17.15 ms</td></tr>
+          <tr><th scope="row">Building the same index, repeated calls (median)</th><td data-label="Before">6.264 ms</td><td data-label="After">5.417 ms</td></tr>
+          <tr><th scope="row">Alt+Down conversation switch, then layout of 12 items, 1440px width (median, slower)</th><td data-label="Before">3.3 ms</td><td data-label="After">3.6 ms</td></tr>
+          <tr><th scope="row">Alt+Down conversation switch, then layout of 12 items, 390px width (median)</th><td data-label="Before">3.1 ms</td><td data-label="After">2.8 ms</td></tr>
+        </tbody>
+      </table>
+      <p>These totals cover all four measured products: CUELO Web, CUELO Desktop, AGY HOME and AGY Desktop. They are not results for the web alone.</p>
+      <ul>
+        <li>Of 57 internal operations, the repeat median fell in 49, the 95th percentile fell in 42, and the first call got slower in 31.</li>
+        <li>Of 19 screen actions, the median was higher in 11.</li>
+      </ul>
+      <h3>Method and limits</h3>
+      <ul>
+        <li>Linux x64, AMD Ryzen 5 9600X, Bun 1.4.4, Chromium 160.</li>
+        <li>Isolated mounted components with synthetic data. Both versions used core v19.8.14-cuelo.2.</li>
+        <li>The source is as of measurement time. The Wasm execution bytes are the same, but the package format changed later.</li>
+        <li>This does not measure total answer generation time, full rendering or behavior on a physical device, and does not show a general performance advantage.</li>
+      </ul>
+      <ul class="study-links">
+        <li><a class="btn" href="https://gim47656-ship-it.github.io/cuelo-benchmark/runtime.html">Per-item report (Korean)</a></li>
+        <li><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/runtime-2026-12-27.pdf" type="application/pdf">PDF (Korean)</a></li>
+        <li><a href="https://gim47656-ship-it.github.io/cuelo-benchmark/runtime-2026-12-27.json">Measurement data (JSON)</a></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="study-section" aria-labelledby="coding-1227">
+    <div class="wrap">
+      <h2 id="coding-1227">11 real code tasks (2026-12-27)</h2>
+      <p>We kept the model the same within each pair and changed only the tool. We ran each task three times from the repository state just before the fix and graded each run with hidden tests. The table shows median times.</p>
+      <table class="data-table">
+        <caption>Results by pair. The faster, slower and similar counts are for CUELO against the other tool in the pair. Similar means a difference under 5%. CUELO versions were 0.10.699 and 0.10.700. CUELO token counts exclude the cross-review model.</caption>
+        <thead><tr><th scope="col">Model and tool</th><th scope="col">Correct runs</th><th scope="col">CUELO faster / slower / similar (tasks)</th><th scope="col">Input tokens</th><th scope="col">Cache-read tokens</th><th scope="col">Output tokens</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Opus 5.6 high, Claude Code 2.1.358</th><td data-label="Correct runs">31/33</td><td data-label="Faster / slower / similar">-</td><td data-label="Input tokens">776</td><td data-label="Cache-read tokens">32,035,413</td><td data-label="Output tokens">810,716</td></tr>
+          <tr><th scope="row">Opus 5.6 high, CUELO</th><td data-label="Correct runs">31/33</td><td data-label="Faster / slower / similar">11 / 0 / 0</td><td data-label="Input tokens">628</td><td data-label="Cache-read tokens">23,184,431</td><td data-label="Output tokens">646,921</td></tr>
+          <tr><th scope="row">GPT-6.3 Astra high, Codex 0.180.0</th><td data-label="Correct runs">29/33</td><td data-label="Faster / slower / similar">-</td><td data-label="Input tokens">1,643,029</td><td data-label="Cache-read tokens">47,853,667</td><td data-label="Output tokens">320,901</td></tr>
+          <tr><th scope="row">GPT-6.3 Astra high, CUELO</th><td data-label="Correct runs">29/33</td><td data-label="Faster / slower / similar">6 / 4 / 1</td><td data-label="Input tokens">1,916,044</td><td data-label="Cache-read tokens">33,206,935</td><td data-label="Output tokens">273,193</td></tr>
+        </tbody>
+      </table>
+      <h3>Where CUELO did worse</h3>
+      <ul>
+        <li>Status indicator task, against Codex: CUELO was 74% slower (1m06s to 1m55s).</li>
+        <li>Fix for data that would not save again, against Codex: CUELO was 54% slower (2m25s to 3m43s).</li>
+        <li>Binary format analysis, against Codex: CUELO passed 2/3. Codex passed 3/3.</li>
+        <li>Risky-file detection, against Claude Code: CUELO passed 2/3. Claude Code passed 3/3.</li>
+        <li>Input tokens, against Codex: CUELO used more.</li>
+      </ul>
+      <h3>Method and limits</h3>
+      <ul>
+        <li>Each task was run 3 times. A difference of one correct run can be chance.</li>
+        <li>The Opus pair ran 3 tasks concurrently and the Astra pair ran 2, on a machine also doing other work. Treat the times as reference only.</li>
+        <li>The time limit was 60 minutes. Claude Code had 2 runs time out.</li>
+        <li>Update restarts cut off 4 CUELO runs. These were rerun from scratch.</li>
+        <li>After the runs, we revised the hidden tests that checked for requirements missing from the request, then regraded all saved outputs.</li>
+        <li>CUELO ran with its usual memory and rules on. Its token counts exclude the cross-review model.</li>
+      </ul>
+      <ul class="study-links">
+        <li><a class="btn" href="https://gim47656-ship-it.github.io/cuelo-benchmark/">Full coding results (Korean)</a></li>
+      </ul>
+    </div>
+  </section>
+
   <section aria-labelledby="howto">
     <div class="wrap">
       <h2 id="howto">How to read them</h2>
-      <p>These are historical records of 2026 versions and model setups, not current role recommendations or performance claims. Tasks, models, tool versions and run counts differ between studies, so numbers do not compare across studies and there is no overall ranking. Each entry lists its question, setup, finding and limits. Raw run logs, accounts and machine details stay private.</p>
+      <p>These are records of 2026 versions and model setups at the time of measurement. They are not current role recommendations or a general performance claim. Tasks, models, tool versions and run counts differ between studies, so numbers do not compare across studies and there is no overall ranking. Each entry lists its conditions and limits. Raw run logs, accounts and machine details stay private.</p>
     </div>
   </section>
 

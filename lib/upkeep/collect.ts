@@ -10,6 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as yieldEventLoop } from "node:timers/promises";
 import { getAgentDir, getSessionsDir } from "@oh-my-pi/pi-utils";
+import { MakerBatch } from "../native/workload";
 import {
   CACHE_WRITE_FLOOR, CI_STALE_MS, COMPLAINT_COUNT_FLOOR, COMPLAINT_MAX_CHARS, COST_CRITERION, COST_FLOOR_USD, COST_TOP, COUNT_FLOOR, EARLY_EXIT_REPORT_COUNT, GENERIC_CRITERION,
   FIX_OBSERVE_MS, MIN_SAMPLE, OVERDUE_PROBLEM, OVERDUE_WATCH, SLOW_GAP_MS, SLOW_GAP_P90_FLOOR_MS, STALE_WORKTREE_MS, TRANSLATION_CACHE_BASELINE, TRANSLATION_CACHE_BEFORE, compare, perTurns, worst,
@@ -262,8 +263,7 @@ export async function makerMetrics(
   } catch {
     return { exits: m, verdicts, warning: "Maker 원장을 읽을 수 없습니다.", samples: { exits: 0, verdicts: 0 } };
   }
-  const windowOf = (ts: string | undefined) => {
-    const time = Date.parse(ts ?? "");
+  const windowOf = (time: number) => {
     if (!Number.isFinite(time) || time > now || time < now - 14 * DAY_MS) return null;
     if (time < now - 7 * DAY_MS) return 1;
     return period.includes(time) ? 0 : null;
@@ -271,7 +271,7 @@ export async function makerMetrics(
   // 원장은 한 번만 훑고, 줄마다 모양을 확인해 이상한 행 하나가 보고서 전체를 멈추지 않게 한다.
   const modelByName: Record<string, string> = {};
   let parsed = 0;
-  const latest = new Map<string, { time: number; verdict: string; reason: ReturnType<typeof reworkReason>; evidence: UpkeepEvidence }>();
+  const latest = new Map<string, { time: number; window: number; verdict: string; reason: ReturnType<typeof reworkReason>; evidence: UpkeepEvidence }>();
   let lastYield = performance.now();
   for (const line of text.split("\n")) {
     if (performance.now() - lastYield >= 8) {
@@ -292,9 +292,10 @@ export async function makerMetrics(
       const time = Date.parse(r.ts);
       const attempt = r.attemptId ?? r.assignmentId;
       // 기간 밖 판정은 고르기 전에 뺀다. 고침 전 집계는 표시 뒤에 다시 받은 판정이 아니라 표시 전에 서 있던 판정을 센다.
-      if (attempt && Number.isFinite(time) && windowOf(r.ts) !== null && time >= (latest.get(attempt)?.time ?? -Infinity)) {
+      const window = windowOf(time);
+      if (attempt && window !== null && time >= (latest.get(attempt)?.time ?? -Infinity)) {
         latest.set(attempt, {
-          time, verdict: r.verdict, reason: r.verdict === "rework" ? reworkReason(r.reason) : "unknown",
+          time, window, verdict: r.verdict, reason: r.verdict === "rework" ? reworkReason(r.reason) : "unknown",
           evidence: { label: `${r.agentId ?? r.name ?? "Maker"} ${r.verdict}`, sessionId: r.sessionId, timestamp: r.ts },
         });
       }
@@ -302,69 +303,49 @@ export async function makerMetrics(
   }
   if (!parsed && text.trim()) return { exits: m, verdicts, warning: "Maker 원장을 해석할 수 없습니다.", samples: { exits: 0, verdicts: 0 } };
 
-  const tally = [{ accepted: 0, rework: 0, held: 0, other: 0 }, { accepted: 0, rework: 0, held: 0, other: 0 }];
-  const reasons = tally.map(() => ({ implementation: 0, execution: 0, unknown: 0 }));
-  const flaggedCurrent: { time: number; evidence: UpkeepEvidence }[] = [];
-  for (const x of latest.values()) {
-    const window = windowOf(x.evidence.timestamp);
-    if (window === null) continue;
-    const kind = x.verdict === "accepted" || x.verdict === "rework" || x.verdict === "held" ? x.verdict : "other";
-    tally[window][kind]++;
-    if (kind === "rework") {
-      reasons[window][x.reason]++;
-      if (window === 0) flaggedCurrent.push(x);
-    }
+  const batch = new MakerBatch();
+  const rows = [...latest.values()];
+  for (let i = 0; i < rows.length; i++) {
+    const { time, window, verdict, reason } = rows[i];
+    batch.verdict(window, verdict, reason, time, i);
   }
-  const judged = (t: (typeof tally)[0]) => t.accepted + t.rework + t.other;
-  const share = (t: (typeof tally)[0]) => (judged(t) ? t.rework / judged(t) : null);
+  const modelOf = (r: MakerResult) => modelByName[`${r.sessionId}#${r.name}`] ?? UNKNOWN_MODEL;
+  for (let i = 0; i < makerResults.length; i++) {
+    const r = makerResults[i];
+    const window = windowOf(Date.parse(r.timestamp));
+    if (window !== null) batch.completion(window, modelOf(r), r.partial, r.directed, i);
+  }
+  const { tally, reworks, exits, byModel } = batch.finish();
+  const share = (t: (typeof tally)[0]) => (t.judged ? t.rework / t.judged : null);
   verdicts.current = share(tally[0]);
   verdicts.previous = share(tally[1]);
   // 직전 0건이면 배수가 무한대라 몇 건으로 「문제」가 된다. 다른 비율 행처럼 원 건수 하한을 둔다(2026-11-14 사용자 결정).
-  verdicts.status = compare(verdicts.current, verdicts.previous, judged(tally[0]), judged(tally[1]), "higher", [tally[0].rework, tally[1].rework]);
+  verdicts.status = compare(verdicts.current, verdicts.previous, tally[0].judged, tally[1].judged, "higher", [tally[0].rework, tally[1].rework]);
   const counts = (t: (typeof tally)[0]) => `${t.accepted}/${t.rework}/${t.held}${t.other ? ` (그 밖 ${t.other})` : ""}`;
-  const breakdown = reasons.map((r) => `${r.implementation}/${r.execution}/${r.unknown}`);
+  const breakdown = tally.map((r) => `${r.implementation}/${r.execution}/${r.unknown}`);
   verdicts.note = `accepted/rework/held ${period.label} ${counts(tally[0])}, 직전 7일 ${counts(tally[1])}건. held는 검증을 마치지 못한 판정이라 비율에서 뺍니다. ` +
     `재작업 사유 추정(구현/실행 또는 인계/미분류): ${period.label} ${breakdown[0]}, 직전 7일 ${breakdown[1]}건.`;
-  verdicts.evidence = flaggedCurrent.sort((x, y) => y.time - x.time).slice(0, 10).map((x) => x.evidence);
+  verdicts.evidence = reworks.map(i => rows[i].evidence);
 
-  type Finished = { model: string; window: 0 | 1; early: boolean; evidence: UpkeepEvidence };
-  const finished: Finished[] = [];
-  for (const r of makerResults) {
-    const window = windowOf(r.timestamp);
-    if (window === null) continue;
-    finished.push({
-      model: modelByName[`${r.sessionId}#${r.name}`] ?? UNKNOWN_MODEL,
-      window,
-      early: r.partial && !r.directed,
-      evidence: { label: `${r.name} partial로 종료${r.durationSec === null ? "" : ` (${r.durationSec}초)`}`, sessionId: r.sessionId, timestamp: r.timestamp },
-    });
-  }
-
-  const current = finished.filter((x) => x.window === 0);
-  const previous = finished.filter((x) => x.window === 1);
-  const earlyCurrent = current.filter((x) => x.early);
-  const earlyPrevious = previous.filter((x) => x.early);
-  const byModel: Record<string, { early: number; total: number }> = {};
-  for (const x of current) {
-    const row = (byModel[x.model] ??= { early: 0, total: 0 });
-    row.total++;
-    if (x.early) row.early++;
-  }
+  const [current, previous] = tally;
   const rate = (early: number, total: number) => (total ? early / total : null);
   // 직전 0건이면 배수가 무한대라 한 건으로 「문제」가 된다. 다른 비율 행처럼 원 건수 하한을 둔다(2026-11-13 사용자 결정).
-  const rateStatus = compare(rate(earlyCurrent.length, current.length), rate(earlyPrevious.length, previous.length), current.length, previous.length, "higher",
-    [earlyCurrent.length, earlyPrevious.length]);
+  const rateStatus = compare(rate(current.early, current.results), rate(previous.early, previous.results), current.results, previous.results, "higher",
+    [current.early, previous.early]);
   // 원장에 발주가 없는 결과는 한 모델로 묶이지 않으므로 모델별 기준에서 뺀다.
   const modelStatus = Object.entries(byModel).some(([model, x]) => model !== UNKNOWN_MODEL && x.early >= EARLY_EXIT_REPORT_COUNT) ? "watch" : "ok";
 
-  m.current = earlyCurrent.length;
-  m.previous = earlyPrevious.length;
+  m.current = current.early;
+  m.previous = previous.early;
   m.status = rateStatus === "unknown" ? modelStatus : worst([rateStatus, modelStatus]);
   const models = Object.entries(byModel).sort((a, b) => b[1].early - a[1].early || b[1].total - a[1].total);
-  m.note = `${period.label} 모델별 partial/결과: ${models.map(([model, x]) => `${model} ${x.early}/${x.total}`).join(", ") || "결과 없음"}. 직전 7일 결과 ${previous.length}건.`;
-  m.evidence = earlyCurrent.slice(0, 10).map((x) => ({ ...x.evidence, label: `${x.evidence.label} · ${x.model}` }));
+  m.note = `${period.label} 모델별 partial/결과: ${models.map(([model, x]) => `${model} ${x.early}/${x.total}`).join(", ") || "결과 없음"}. 직전 7일 결과 ${previous.results}건.`;
+  m.evidence = exits.map(i => {
+    const r = makerResults[i];
+    return { label: `${r.name} partial로 종료${r.durationSec === null ? "" : ` (${r.durationSec}초)`} · ${modelOf(r)}`, sessionId: r.sessionId, timestamp: r.timestamp };
+  });
   // 고침 표시 판정이 표시 뒤 표본(Maker 결과·판정 수)을 본다.
-  return { exits: m, verdicts, samples: { exits: current.length, verdicts: judged(tally[0]) } };
+  return { exits: m, verdicts, samples: { exits: current.results, verdicts: current.judged } };
 }
 
 /**

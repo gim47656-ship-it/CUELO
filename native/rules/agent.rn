@@ -1,0 +1,57 @@
+// An id being deleted must not be revived, even by a concurrent open.
+// 1 reuse wrapper, 2 join its creation, 3 acquire the start slot.
+pub fn acquireSession(deleting, live, starting) {
+    if deleting == 1 { 0 }
+    else if live == 1 { 1 }
+    else if starting == 1 { 2 }
+    else { 3 }
+}
+
+// A user prompt starts a new budget, an internal wake never does. Queued
+// prompts stay in the current budget; an internal wake cannot overtake input.
+pub fn promptLane(internal, queued, pending) {
+    if queued == 1 { 1 }
+    else if queued == 2 { 4 }
+    else if internal == 0 { 2 }
+    else if pending == 1 { 0 }
+    else { 3 }
+}
+
+// A stalled consumer may replace cumulative frames. A terminal / non-cumulative
+// event must first flush the previous frame even if the reader is behind.
+pub fn delivery(timer, behind, cumulative) {
+    if timer == 1 {
+        if behind == 1 { 1 } else { 2 }
+    } else if cumulative == 1 { 0 } else { 3 }
+}
+
+// Carry a visible message or its hidden companion, never an SDK instruction.
+pub fn carryMessage(developer, visible, companion) {
+    if developer == 1 { 0 }
+    else if visible == 1 { 1 }
+    else { companion }
+}
+
+// Only an explicit approval exits planning. Every other answer keeps the
+// proposal open, persisting a moved plan before asking for refinement.
+pub fn reviewDecision(approved, moved) {
+    if approved == 1 { 1 }
+    else if moved == 1 { 2 }
+    else { 0 }
+}
+
+// A stale plan change must not resurrect a mode the SDK already disabled.
+pub fn planRestore(current, persisted, has_path) {
+    if current == 2 { 1 }
+    else if current == 1 { 0 }
+    else if persisted == 1 { has_path * 2 }
+    else { 0 }
+}
+
+// A timer may outlive the active goal, its setting or an idle window.
+pub fn continuationAllowed(enabled, planning, active, busy) {
+    if enabled == 0 { 0 }
+    else if planning == 1 { 0 }
+    else if busy == 1 { 0 }
+    else { active }
+}

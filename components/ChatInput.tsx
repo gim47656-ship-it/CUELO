@@ -1,4 +1,7 @@
 "use client";
+import { required, Surface, dom, widget } from "@/components/workbench";
+
+import { composerKey, workbench } from "@/lib/native/workbench";
 
 import React, { useRef, useState, useCallback, useEffect, useId, forwardRef, KeyboardEvent, useLayoutEffect } from "react";
 import { ActionButton } from "@seed-design/react";
@@ -20,7 +23,8 @@ import { dispatchSlashSubmission } from "./chat-input/slash-commands";
 import { useAttachments } from "./chat-input/useAttachments";
 import { isDraftPromotion, useComposerDraft, type ChatInputHandle } from "./chat-input/useComposerDraft";
 import { useCompletion } from "./chat-input/useCompletion";
-import { ModelPicker, compareModelOptions, useModelPickerState, type ModelOption } from "./chat-input/ModelPicker";
+import { ModelPicker, useModelPickerState } from "./chat-input/ModelPicker";
+import { availableModels } from "./chat-input/session-options";
 import { AttachButton, CompactChip, FastChip, PresetChip, StopButton, StreamActions, SuperModeChip, ThinkingChip, ToolPresetChip } from "./chat-input/ComposerChips";
 import { CompanyModeIndicator } from "./CompanyModeIndicator";
 import { escapeLiteralMarker, isSuperModeEligible, prepareSuperModeSubmission } from "./chat-input/super-mode";
@@ -38,7 +42,6 @@ export { prepareSuperModeSubmission } from "./chat-input/super-mode";
 export { SUPER_MODE_INSTRUCTION, SUPER_MODE_MARKER, stripSuperModeHeader } from "../lib/harness-contracts/super-mode";
 export { filterModelOptions } from "./chat-input/ModelPicker";
 export { ModelErrorBanner, ModelScopeWarningBanner } from "./chat-input/ComposerNotices";
-export { ComposerStartPlace, type StartPlaceProject } from "./chat-input/StartPlace";
 
 interface Props {
   /** The outcome (when known) decides when attachments handed over stop needing draft protection. */
@@ -127,7 +130,7 @@ interface Props {
   usageBand?: React.ReactNode;
 }
 
-const COMPOSITION_END_ENTER_GRACE_MS = 100;
+
 
 export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   onSend, onAbort, onSteer, onFollowUp, isStreaming, model, isAutoModelSelection, modelNames, modelList, modelError, modelScopeWarnings, onModelChange,
@@ -186,7 +189,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const composerAnchorRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const isComposingRef = useRef(false);
-  const lastCompositionEndAtRef = useRef(0);
+  const lastCompositionEndAtRef = useRef(-Infinity);
   const valueRef = useRef(value);
   useLayoutEffect(() => { valueRef.current = value; });
   // 슈퍼모드는 이 입력창의 다음 일반 요청 하나에만 붙는다. 저장하지 않고, 다른 대화로 옮기면 꺼진다.
@@ -206,7 +209,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (!isDraftPromotion(superModeDraftKey, draftKey)) setSuperMode(false);
     setPersistent(undefined);
   }
-  const restoreSuperMode = useCallback(() => setSuperMode(true), []);
+  const restoreSuperMode = useCallback(() => setSuperMode(true), [setSuperMode]);
   const superModeNoticeId = useId();
 
   useComposerDraft({ ref, draftKey, draftKeyRef, value, setValue, valueRef, textareaRef, setAtQuery, setHistoryMenuOpen, attachments, onSuperModeRestored: restoreSuperMode });
@@ -229,7 +232,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     atMenuOpen, setAtMenuOpen, atActiveIndex, setAtActiveIndex, atMatches, applyAtCompletion, updateAtQuery,
   } = completion;
 
-  const clearInput = useCallback(() => {
+  function clearInput() {
     valueRef.current = "";
     setValue("");
     setAtQuery(null);
@@ -244,264 +247,102 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
-  }, [clearDocuments, clearImages, draftKey, setAttachmentError, setSavedPromptOpen, setSavedPromptToken]);
+  }
 
   /**
    * Hands attachments to a send callback while their draft keeps listing them, until the callback
    * reports them accepted by the server or put back into a draft. An unclear outcome keeps them.
    */
-  const sendHoldingAttachments = useCallback((documents: readonly AttachedDocument[] | undefined, send: () => unknown): void => {
+  function sendHoldingAttachments(documents: readonly AttachedDocument[] | undefined, send: () => unknown): void {
     const release = holdSubmittedAttachments(draftKeyRef.current ?? UNKEYED_DRAFT_KEY, documents);
     const result = send();
     void Promise.resolve(result).then(
       (outcome) => release(outcome === "accepted" || outcome === "returned" ? outcome : undefined),
       () => undefined,
     );
-  }, []);
+  }
 
-  const handleSend = useCallback(async () => {
-    const rawMessage = value.trim();
-    const commandMessage = commandValue.trim();
-    const msg = commandMessage.startsWith("/") || commandMessage.startsWith("!")
-      ? commandMessage
-      : rawMessage;
-    if (!msg && !attachedImages.length && !readyDocuments.length) return;
-    if (isStreaming || isExtractingDocument) return;
-    onAudioUnlock?.();
-    const images = attachedImages.length ? attachedImages : undefined;
-    const documents = readyDocuments.length ? readyDocuments : undefined;
-    if (msg.startsWith("/")) {
-      const handled = await dispatchSlashSubmission(
-        msg,
-        slashCommands,
-        onBuiltinCommand,
-        (prompt) => sendHoldingAttachments(documents, () => onSend(escapeLiteralMarker(prompt), images, documents)),
-        setAttachmentError,
-        Boolean(images || documents),
-        onLoadSlashCommands,
-      );
-      if (handled) clearInput();
-      return;
-    }
-    clearInput();
-    const submission = prepareSuperModeSubmission(msg, superMode, persistent);
-    if (submission.consumed) setSuperMode(false);
-    sendHoldingAttachments(documents, () => onSend(submission.message, images, documents));
-  }, [
-    value,
-    commandValue,
-    attachedImages,
-    readyDocuments,
-    isExtractingDocument,
-    isStreaming,
-    onBuiltinCommand,
-    slashCommands,
-    onLoadSlashCommands,
-    onSend,
-    clearInput,
-    onAudioUnlock,
-    sendHoldingAttachments,
-    setAttachmentError,
-    superMode,
-    persistent,
-  ]);
-
-  const hasInputText = Boolean(value.trim());
-  const canSend = !isExtractingDocument
-    && (hasInputText || attachedImages.length > 0 || readyDocuments.length > 0);
+  const msg = value.trim();
+  const submission = React.useMemo(() => prepareQueuedSubmission(msg, attachedImages, readyDocuments, isExtractingDocument),
+    [msg, attachedImages, readyDocuments, isExtractingDocument]);
+  const canSend = !!submission;
   const canQueueStreamingMessage = canSend;
-
-  const sendQueued = useCallback(async (mode: "steer" | "followup") => {
-    const rawMessage = value.trim();
-    const commandMessage = commandValue.trim();
-    const msg = commandMessage.startsWith("/") || commandMessage.startsWith("!")
-      ? commandMessage
-      : rawMessage;
-    const submission = prepareQueuedSubmission(escapeLiteralMarker(msg), attachedImages, readyDocuments, isExtractingDocument);
+  async function submit(mode: 0 | 1 | 2) {
     if (!submission) return;
+    const { images, documents } = submission;
+    const action = workbench().submission(!!msg, !!images, !!documents, isExtractingDocument, msg.startsWith("/"), isStreaming, mode);
+    if (!action) return;
     onAudioUnlock?.();
-    const streamingBehavior = mode === "steer" ? "steer" : "followUp";
-    if (msg.startsWith("/")) {
-      const handled = await dispatchSlashSubmission(
-        msg,
-        slashCommands,
-        onBuiltinCommand,
-        (prompt) => {
-          if (!onPromptWithStreamingBehavior) throw new Error("Cannot queue this command while the session is busy.");
-          sendHoldingAttachments(submission.documents, () => onPromptWithStreamingBehavior(escapeLiteralMarker(prompt), streamingBehavior, submission.images, submission.documents));
-        },
-        setAttachmentError,
-        Boolean(submission.images?.length || submission.documents?.length),
-        onLoadSlashCommands,
-      );
+    if (action === 1) {
+      const handled = await dispatchSlashSubmission(msg, slashCommands, onBuiltinCommand, prompt => {
+        const literal = escapeLiteralMarker(prompt);
+        if (mode === 0) return sendHoldingAttachments(documents, () => onSend(literal, images, documents));
+        if (!onPromptWithStreamingBehavior) throw new Error("Cannot queue this command while the session is busy.");
+        sendHoldingAttachments(documents, () => onPromptWithStreamingBehavior(literal, mode === 1 ? "steer" : "followUp", images, documents));
+      }, setAttachmentError, Boolean(images || documents), onLoadSlashCommands);
       if (handled) clearInput();
       return;
     }
     clearInput();
-    if (mode === "steer" && onSteer) {
-      sendHoldingAttachments(submission.documents, () => onSteer(submission.message, submission.images, submission.documents));
-    } else if (mode === "followup" && onFollowUp) {
-      sendHoldingAttachments(submission.documents, () => onFollowUp(submission.message, submission.images, submission.documents));
+    if (action === 2) {
+      const prompt = prepareSuperModeSubmission(msg, superMode, persistent);
+      if (prompt.consumed) setSuperMode(false);
+      sendHoldingAttachments(documents, () => onSend(prompt.message, images, documents));
+    } else {
+      const queue = action === 3 ? onSteer : onFollowUp;
+      if (queue) sendHoldingAttachments(documents, () => queue(escapeLiteralMarker(msg), images, documents));
     }
-  }, [
-    value,
-    commandValue,
-    attachedImages,
-    readyDocuments,
-    isExtractingDocument,
-    slashCommands,
-    onLoadSlashCommands,
-    onBuiltinCommand,
-    onPromptWithStreamingBehavior,
-    onSteer,
-    onFollowUp,
-    clearInput,
-    onAudioUnlock,
-    sendHoldingAttachments,
-    setAttachmentError,
-  ]);
+  }
+  const handleSend = () => submit(0);
+  const sendQueued = (mode: "steer" | "followup") => submit(mode === "steer" ? 1 : 2);
 
-  const handleKeyDown = useCallback(
-    (e: KeyboardEvent<HTMLTextAreaElement>) => {
-      const nativeEvent = e.nativeEvent;
-      const recentlyComposed = Date.now() - lastCompositionEndAtRef.current < COMPOSITION_END_ENTER_GRACE_MS;
-      const isComposing =
-        isComposingRef.current ||
-        nativeEvent.isComposing ||
-        nativeEvent.keyCode === 229;
-
-      if (e.key === "Enter" && !e.shiftKey && (isComposing || recentlyComposed)) {
-        if (recentlyComposed) e.preventDefault();
-        return;
-      }
-
-      if (historyMenuOpen && !isComposing) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setHistoryActiveIndex((i) => Math.min(Math.max(0, inputHistory.length - 1), i + 1));
-          return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setHistoryActiveIndex((i) => Math.max(0, i - 1));
-          return;
-        }
-        if (e.key === "Escape") {
-          e.preventDefault();
-          setHistoryMenuOpen(false);
-          return;
-        }
-        if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && inputHistory[historyActiveIndex]) {
-          e.preventDefault();
-          applyHistoryInput(inputHistory[historyActiveIndex]);
-          return;
-        }
-      }
-      if (savedPromptOpen && savedPromptToken && !isComposing) {
-        if (savedPromptMenuRef.current?.handleKeyDown(e)) return;
-      }
-
-      if (slashMenuOpen && slashQuery !== null) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setSlashActiveIndex(getNextSlashIndex("down"));
-          return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setSlashActiveIndex(getNextSlashIndex("up"));
-          return;
-        }
-        if (e.key === "ArrowRight") {
-          e.preventDefault();
-          setSlashActiveIndex(getNextSlashIndex("right"));
-          return;
-        }
-        if (e.key === "ArrowLeft") {
-          e.preventDefault();
-          setSlashActiveIndex(getNextSlashIndex("left"));
-          return;
-        }
-        if (e.key === "Escape") {
-          e.preventDefault();
-          setSlashMenuOpen(false);
-          return;
-        }
-        if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && displayedSlashCommands[slashActiveIndex]) {
-          e.preventDefault();
-          applySlashCommand(displayedSlashCommands[slashActiveIndex]);
-          return;
-        }
-      }
-
-      // @ file menu — skip while composing so IME candidate navigation
-      // (arrows/Enter/Tab) is never intercepted.
-      if (atMenuOpen && atQuery !== null && !isComposing) {
-        if (e.key === "ArrowDown") {
-          e.preventDefault();
-          setAtActiveIndex((i) => Math.min(Math.max(0, atMatches.length - 1), i + 1));
-          return;
-        }
-        if (e.key === "ArrowUp") {
-          e.preventDefault();
-          setAtActiveIndex((i) => Math.max(0, i - 1));
-          return;
-        }
-        if (e.key === "Escape") {
-          e.preventDefault();
-          setAtMenuOpen(false);
-          return;
-        }
-        if ((e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) && atMatches[atActiveIndex]) {
-          e.preventDefault();
-          applyAtCompletion(atMatches[atActiveIndex]);
-          return;
-        }
-      }
-
-      if (e.key === "ArrowUp" && !isComposing && !isStreaming && inputHistory.length > 0 && value.trim().length === 0) {
-        e.preventDefault();
+  function handleKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
+    const nativeEvent = e.nativeEvent;
+    const action = composerKey(e.key, {
+      shift: e.shiftKey, modified: e.ctrlKey || e.metaKey, phone: isMobile,
+      composing: isComposingRef.current || nativeEvent.isComposing || nativeEvent.keyCode === 229,
+      elapsed: e.timeStamp - lastCompositionEndAtRef.current,
+      history: historyMenuOpen, historyItem: Boolean(inputHistory[historyActiveIndex]),
+      saved: savedPromptOpen && Boolean(savedPromptToken),
+      slash: slashMenuOpen && slashQuery !== null, slashItem: Boolean(displayedSlashCommands[slashActiveIndex]),
+      at: atMenuOpen && atQuery !== null, atItem: Boolean(atMatches[atActiveIndex]),
+      hasHistory: inputHistory.length > 0, blank: !msg, streaming: isStreaming,
+      abort: Boolean(onAbort), superMode, steer: Boolean(onSteer), follow: Boolean(onFollowUp),
+    }, () => Boolean(savedPromptMenuRef.current?.handleKeyDown(e)));
+    if (action === "pass") return;
+    e.preventDefault();
+    switch (action) {
+      case "historyDown": case "historyUp":
+        setHistoryActiveIndex(i => workbench().menu_index(i, inputHistory.length, action === "historyDown")); break;
+      case "closeHistory": setHistoryMenuOpen(false); break;
+      case "acceptHistory": applyHistoryInput(inputHistory[historyActiveIndex]); break;
+      case "slashDown": setSlashActiveIndex(getNextSlashIndex("down")); break;
+      case "slashUp": setSlashActiveIndex(getNextSlashIndex("up")); break;
+      case "slashRight": setSlashActiveIndex(getNextSlashIndex("right")); break;
+      case "slashLeft": setSlashActiveIndex(getNextSlashIndex("left")); break;
+      case "closeSlash": setSlashMenuOpen(false); break;
+      case "acceptSlash": applySlashCommand(displayedSlashCommands[slashActiveIndex]); break;
+      case "atDown": case "atUp":
+        setAtActiveIndex(i => workbench().menu_index(i, atMatches.length, action === "atDown")); break;
+      case "closeAt": setAtMenuOpen(false); break;
+      case "acceptAt": applyAtCompletion(atMatches[atActiveIndex]); break;
+      case "openHistory":
         setSlashMenuOpen(false);
         setAtMenuOpen(false);
         setHistoryActiveIndex(inputHistory.length - 1);
         setHistoryMenuOpen(true);
-        return;
-      }
+        break;
+      case "abort": onAbort?.(); break;
+      case "cancelSuper": setSuperMode(false); break;
+      case "send": void handleSend(); break;
+      case "steer": case "followup": void sendQueued(action); break;
+    }
+  }
 
-      // Esc stops the agent when no slash/@/history menu or IME composition is active.
-      if (e.key === "Escape" && !isComposing && isStreaming && onAbort) {
-        e.preventDefault();
-        onAbort();
-        return;
-      }
-
-      // Esc cancels a selected super mode while idle; the request text stays.
-      if (e.key === "Escape" && !isComposing && !isStreaming && superMode) {
-        e.preventDefault();
-        setSuperMode(false);
-        return;
-      }
-
-      if (e.key === "Enter" && !e.shiftKey) {
-        // On a phone, Return in a follow-up means a new line, not an interruption.
-        if (isMobile && isStreaming && !e.ctrlKey && !e.metaKey) return;
-        e.preventDefault();
-        if (isStreaming && (onSteer || onFollowUp)) {
-          sendQueued(onSteer && (!isMobile || !onFollowUp) ? "steer" : "followup");
-        } else {
-          handleSend();
-        }
-      }
-    },
-    [isMobile, isStreaming, onSteer, onFollowUp, onAbort, slashMenuOpen, slashQuery, displayedSlashCommands, slashActiveIndex, applySlashCommand, sendQueued, handleSend, getNextSlashIndex, atMenuOpen, atQuery, atActiveIndex, atMatches, applyAtCompletion, historyMenuOpen, inputHistory, historyActiveIndex, applyHistoryInput, value, savedPromptOpen, savedPromptToken, savedPromptMenuRef, setAtActiveIndex, setAtMenuOpen, setHistoryActiveIndex, setSlashActiveIndex, setSlashMenuOpen, superMode]
-  );
-
-  const handleInput = useCallback(() => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    ta.style.height = "auto";
-    ta.style.height = `${Math.min(ta.scrollHeight, 200)}px`;
-  }, []);
+  function handleInput({ currentTarget }: React.FormEvent<HTMLTextAreaElement>) {
+    currentTarget.style.height = "auto";
+    currentTarget.style.height = `${Math.min(currentTarget.scrollHeight, 200)}px`;
+  }
 
   // Explorer에서 복사한 파일은 clipboardData.files/items로 들어온다. 파일이 하나라도
   // 있으면 기본 텍스트 붙여넣기 대신 첨부 경로로 보내고, 지원하지 않는 형식은
@@ -513,17 +354,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     void processAttachmentFiles(files);
   }, [processAttachmentFiles]);
 
-  // Build model options: prefer modelList (has provider info), fallback to modelNames
-  const modelOptions: ModelOption[] = (() => {
-    if (modelList && modelList.length > 0) {
-      return modelList.map((m) => ({ provider: m.provider, modelId: m.id, name: m.name })).sort(compareModelOptions);
-    }
-    return Object.entries(modelNames ?? {}).map(([modelId, name]) => ({
-      provider: model?.provider ?? "unknown",
-      modelId,
-      name,
-    })).sort(compareModelOptions);
-  })();
+  const modelOptions = availableModels(modelList, modelNames, model?.provider);
   // 지금 자리 표시는 세션·새 대화가 실제로 고른 값에서만 나온다. 브라우저 전역 기억으로
   // 계정 자리를 메우지 않는다 — 같은 모델의 다른 계정을 다른 세션에 잘못 표시한다.
   const activePresetAlias = mainPresetActiveAlias ?? null;
@@ -652,460 +483,370 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     : null;
 
   return (
-    <div
-      className="chat-composer"
-      style={{
-        flexShrink: 0,
-        background: "transparent",
-        padding: "0 16px 8px",
-      }}
-    >
-      {/* Hidden file input */}
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        style={{ display: "none" }}
-        onChange={(e) => {
+    <Surface name="composer_view" facts={[
+        isMobile,
+        isStreaming,
+        superModeApplies,
+        bashMode,
+        bashExcluded,
+        superMode,
+        persistent,
+        manualPersistent,
+        attachedDocuments.length > 0,
+        codexUnavailable,
+        persistentProvider !== "openai-codex",
+        persistentProvider,
+        persistentProvider === "openai-codex",
+        attachedDocuments.length === 0,
+        superModeApplies && value.trim().replace(/^\+persistent(?:\s|$)/, "").trim(),
+        modelOptions.length > 0,
+        currentName,
+        modelError,
+        onModelChange,
+        currentReasoningText,
+        onToolPresetChange,
+        onCompact,
+        controlsMenuOpen
+    ]} bindings={{
+      chatComposer: () => dom<"div">({
+        style: {
+          flexShrink: 0,
+          background: "transparent",
+          padding: "0 16px 8px",
+        },
+      }),
+      fileInputRef: () => dom<"input">({
+        ref: fileInputRef,
+        multiple: true,
+        style: { display: "none" },
+        onChange: (e) => {
           const files = Array.from(e.target.files ?? []);
           void processAttachmentFiles(files);
           e.target.value = "";
-        }}
-      />
-      <div className="chat-column-cap" style={{ maxWidth: "var(--reading-measure)", margin: "0 auto" }}>
-        <ComposerNotices
-          mobile={isMobile}
-          modelError={modelError}
-          modelScopeWarnings={modelScopeWarnings}
-          deliveryRows={deliveryRows}
-          onRecallQueue={onRecallQueue}
-          onRemoveQueuedMessage={onRemoveQueuedMessage}
-          retryInfo={retryInfo}
-          compactResult={compactResult}
-          compactError={compactError}
-          attachmentError={attachmentError}
-          setAttachmentError={setAttachmentError}
-        />
-        <AttachmentTray
-          attachedImages={attachedImages}
-          maskingImages={attachments.maskingImages}
-          attachedDocuments={attachedDocuments}
-          transcriptionDocuments={transcriptionDocuments}
-          removeImage={attachments.removeImage}
-          removeDocument={attachments.removeDocument}
-          runTranscription={attachments.runTranscription}
-          cancelTranscription={attachments.cancelTranscription}
-          requestTranscriptionPlan={attachments.requestTranscriptionPlan}
-        />
-
-        {/* Main input */}
-        <div ref={composerAnchorRef} style={{ position: "relative", minWidth: 0 }}>
-          <CompletionMenus
-            completion={completion}
-            inputHistory={inputHistory}
-            value={value}
-            cwd={cwd}
-            sessionTitle={sessionTitle}
-            slashCommandsLoading={slashCommandsLoading}
-          />
-          {startPlace}
-          {usageBand}
-          <div
-            className={`chat-composer-field${bashMode ? " is-bash" : ""}${isStreaming ? " is-streaming" : ""}`}
-            style={{
-              minWidth: 0,
-              display: "flex",
-              gap: 8,
-              alignItems: "center",
-              background: "var(--bg)",
-              border: 0,
-              borderRadius: "var(--seed-radius-r3)",
-              padding: "10px 10px 10px 14px",
-              transition: "background 0.15s",
-            } as React.CSSProperties}
-          >
-          {isMobile && isStreaming && attachButton}
-          <textarea
-            className="chat-composer-textarea"
-            ref={textareaRef}
-            enterKeyHint={isMobile && isStreaming ? "enter" : undefined}
-            aria-controls={savedPromptOpen ? "saved-prompt-menu" : undefined}
-            aria-describedby={superMode ? superModeNoticeId : undefined}
-            value={value}
-            onChange={(e) => {
-              valueRef.current = e.target.value;
-              setValue(e.target.value);
-              setHistoryMenuOpen(false);
-              updateAtQuery(e.target.value, e.target.selectionStart);
-            }}
-            onSelect={(e) => {
-              const el = e.currentTarget;
-              updateAtQuery(el.value, el.selectionStart);
-            }}
-            onKeyDown={handleKeyDown}
-            onCompositionStart={() => {
-              isComposingRef.current = true;
-            }}
-            onCompositionEnd={(e) => {
-              isComposingRef.current = false;
-              lastCompositionEndAtRef.current = Date.now();
-              const el = e.currentTarget;
-              updateAtQuery(el.value, el.selectionStart);
-            }}
-            onInput={handleInput}
-            onPaste={handlePaste}
-            placeholder={
-              isStreaming && (onSteer || onFollowUp)
-                ? t(isMobile ? "chat.mobileQueuePlaceholder" : "chat.steerPlaceholder")
-                : isStreaming ? t("chat.agentPlaceholder")
-                : t("chat.messagePlaceholder")
-            }
-            rows={1}
-            style={{
-              flex: 1,
-              minWidth: 0,
-              width: "100%",
-              background: "none",
-              border: "none",
-              outline: "none",
-              resize: "none",
-              color: "var(--text)",
-              fontSize: 14,
-              lineHeight: 1.6,
-              fontFamily: "inherit",
-              minHeight: 24,
-              maxHeight: 200,
-              overflow: "auto",
-            }}
-          />
-
-          {isStreaming ? (isMobile ? null : (
-            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0, alignSelf: "flex-end" }}>
-              {streamActions}
-            </div>
-          )) : (
-            <button
-              className="chat-composer-send"
-              onClick={handleSend}
-              disabled={!canSend}
-              aria-busy={isExtractingDocument || undefined}
-              aria-label={isMobile ? (superModeApplies ? t("chat.sendSuper") : t("chat.send")) : undefined}
-              title={isExtractingDocument ? t("chat.attachExtractingWait") : undefined}
-              style={{
-                flexShrink: 0,
-                alignSelf: "flex-end",
-                display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
-                minWidth: isMobile ? 44 : undefined,
-                padding: isMobile ? 0 : "7px 14px",
-                background: canSend ? "var(--accent-soft)" : "var(--bg-raised)",
-                border: "none",
-                borderRadius: "var(--radius-control)",
-                color: canSend ? "var(--accent-hover)" : "var(--text-dim)",
-                cursor: canSend ? "pointer" : "not-allowed",
-                fontSize: 13,
-                fontWeight: 600,
-                letterSpacing: "-0.01em",
-                transition: "background 0.15s, color 0.15s",
-              }}
-            >
-              <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="2" y1="7" x2="11" y2="7" />
-                <polyline points="7.5 3 12 7 7.5 11" />
-              </svg>
-              {isMobile ? null : superModeApplies ? t("chat.sendSuper") : t("chat.send")}
-            </button>
-          )}
-          </div>
-        </div>
-
-
-        {/* Bash mode status label */}
-        {bashMode && (
-          <div className="text-xs px-2 py-1" style={{ color: bashExcluded ? "var(--text-muted)" : "var(--accent)", marginTop: 4 }}>
-             {t("chat.shell")} · {bashExcluded ? t("chat.outputLocal") : t("chat.outputModel")}
-          </div>
-        )}
-
-        {/* 슈퍼모드를 고른 동안 보내기 전에 무엇이 달라지는지 알린다. 해제는 칩, 이 줄의 단추, 입력란의 Esc로 한다. */}
-        {superMode && (
-          <div
-            id={superModeNoticeId}
-            role="status"
-            className="text-xs px-2 py-1"
-            style={{ display: "flex", alignItems: "flex-start", gap: 8, marginTop: 4, color: superModeApplies ? "var(--accent)" : "var(--text-muted)" }}
-          >
-            <div style={{ flex: 1, minWidth: 0 }}>
-              {superModeApplies ? t("chat.superModeNotice")
-                : isStreaming ? t("chat.superModeStreamingNotice") : t("chat.superModeCommandNotice")}
-              {superModeApplies && (
-                <div className="flex flex-wrap items-center gap-2 mt-1">
-                  <button
-                    type="button"
-                    className={`composer-chip${persistent || manualPersistent ? " is-active" : ""}`}
-                    aria-pressed={!!persistent || manualPersistent}
-                    aria-describedby={`${superModeNoticeId}-persistent`}
-                    disabled={!persistentProvider && !manualPersistent}
-                    onClick={() => {
-                      if (manualPersistent) setValue(value.trimStart().replace(/^\+persistent[ \t]*(?:\r?\n|$)/, ""));
-                      else setPersistent(persistent ? undefined : persistentProvider);
-                    }}
-                    style={{ minHeight: 36, paddingInline: 10, opacity: persistentProvider || manualPersistent ? 1 : 0.6 }}
-                  >
-                    <span aria-hidden="true">∞</span> {t("chat.persistent")}
-                    {(persistent || manualPersistent) && <span aria-hidden="true">✓</span>}
-                  </button>
-                  <span id={`${superModeNoticeId}-persistent`} style={{ flex: "1 1 160px", color: "var(--text-muted)" }}>
-                    {attachedDocuments.length > 0 ? t("chat.persistentDocument")
-                      : codexUnavailable ? t("chat.persistentUnavailable")
-                      : manualPersistent && persistentProvider !== "openai-codex" ? t("chat.persistentMismatch")
-                      : !persistentProvider ? t("chat.persistentModel")
-                      : persistentProvider === "openai-codex" ? t("chat.persistentCodex")
-                      : `${t("chat.persistentApi")} ${t("chat.persistentUsage")}`}
-                    {attachedDocuments.length === 0 && (persistent || manualPersistent) && !value.trim().replace(/^\+persistent(?:\s|$)/, "").trim() && ` ${t("chat.persistentText")}`}
-                  </span>
-                </div>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={() => setSuperMode(false)}
-              style={{ flexShrink: 0, background: "none", border: 0, padding: 0, color: "var(--text-muted)", cursor: "pointer", fontSize: 12, textDecoration: "underline" }}
-            >
-              {t("chat.superModeCancel")}
-            </button>
-          </div>
-        )}
-
-
-        {/* Bottom bar: attachment + model | run options + stop + voice.
-            Session usage (context, limits, cache, tok/s) is the one-line band above the field.
-            좁은 폭에서는 왼쪽 묶음이 줄어들어 한 줄에 들어간다. 왼쪽이 최소 내용 폭(44px 표적들과
-            모델 칩 최소 44px)보다 좁아져야 할 때는 오른쪽 묶음이 둘째 줄로 내려간다. */}
-        <div className="composer-action-bar" style={{
+        },
+      }),
+      chatColumnCap: () => dom<"div">({ style: { maxWidth: "var(--reading-measure)", margin: "0 auto" } }),
+      composerNotices: () => widget(ComposerNotices, {
+        mobile: isMobile,
+        modelError,
+        modelScopeWarnings,
+        deliveryRows,
+        onRecallQueue,
+        onRemoveQueuedMessage,
+        retryInfo,
+        compactResult,
+        compactError,
+        attachmentError,
+        setAttachmentError,
+      }),
+      attachmentTray: () => widget(AttachmentTray, {
+        attachedImages,
+        maskingImages: attachments.maskingImages,
+        attachedDocuments,
+        transcriptionDocuments,
+        removeImage: attachments.removeImage,
+        removeDocument: attachments.removeDocument,
+        runTranscription: attachments.runTranscription,
+        cancelTranscription: attachments.cancelTranscription,
+        requestTranscriptionPlan: attachments.requestTranscriptionPlan,
+      }),
+      composerAnchorRef: () => dom<"div">({ ref: composerAnchorRef, style: { position: "relative", minWidth: 0 } }),
+      completionMenus: () => widget(CompletionMenus, { completion, inputHistory, value, cwd, sessionTitle, slashCommandsLoading }),
+      startPlace: () => startPlace,
+      usageBand: () => usageBand,
+      field: () => dom<"div">({
+        className: `chat-composer-field${bashMode ? " is-bash" : ""}${isStreaming ? " is-streaming" : ""}`,
+        style: {
+          minWidth: 0,
+          display: "flex",
+          gap: 8,
+          alignItems: "center",
+          background: "var(--bg)",
+          border: 0,
+          borderRadius: "var(--seed-radius-r3)",
+          padding: "10px 10px 10px 14px",
+          transition: "background 0.15s",
+        } as React.CSSProperties,
+      }),
+      attachButton: () => attachButton,
+      chatComposerTextarea: () => dom<"textarea">({
+        ref: textareaRef,
+        enterKeyHint: isMobile && isStreaming ? "enter" : undefined,
+        "aria-controls": savedPromptOpen ? "saved-prompt-menu" : undefined,
+        "aria-describedby": superMode ? superModeNoticeId : undefined,
+        value,
+        onChange: (e) => {
+          valueRef.current = e.target.value;
+          setValue(e.target.value);
+          setHistoryMenuOpen(false);
+          updateAtQuery(e.target.value, e.target.selectionStart);
+        },
+        onSelect: (e) => {
+          const el = e.currentTarget;
+          updateAtQuery(el.value, el.selectionStart);
+        },
+        onKeyDown: handleKeyDown,
+        onCompositionStart: () => {
+          isComposingRef.current = true;
+        },
+        onCompositionEnd: (e) => {
+          isComposingRef.current = false;
+          lastCompositionEndAtRef.current = e.timeStamp;
+          const el = e.currentTarget;
+          updateAtQuery(el.value, el.selectionStart);
+        },
+        onInput: handleInput,
+        onPaste: handlePaste,
+        placeholder: isStreaming && (onSteer || onFollowUp)
+          ? t(isMobile ? "chat.mobileQueuePlaceholder" : "chat.steerPlaceholder")
+          : isStreaming ? t("chat.agentPlaceholder")
+          : t("chat.messagePlaceholder"),
+        rows: 1,
+        style: {
+          flex: 1,
+          minWidth: 0,
+          width: "100%",
+          background: "none",
+          border: "none",
+          outline: "none",
+          resize: "none",
+          color: "var(--text)",
+          fontSize: 14,
+          lineHeight: 1.6,
+          fontFamily: "inherit",
+          minHeight: 24,
+          maxHeight: 200,
+          overflow: "auto",
+        },
+      }),
+      desktopStreamActions: () => dom<"div">({
+        style: { display: "flex", alignItems: "center", gap: 6, flexShrink: 0, alignSelf: "flex-end" },
+      }),
+      streamActions: () => streamActions,
+      chatComposerSend: () => dom<"button">({
+        onClick: handleSend,
+        disabled: !canSend,
+        "aria-busy": isExtractingDocument || undefined,
+        "aria-label": isMobile ? (superModeApplies ? t("chat.sendSuper") : t("chat.send")) : undefined,
+        title: isExtractingDocument ? t("chat.attachExtractingWait") : undefined,
+        style: {
+          flexShrink: 0,
+          alignSelf: "flex-end",
+          display: "flex", alignItems: "center", justifyContent: "center", gap: 6,
+          minWidth: isMobile ? 44 : undefined,
+          padding: isMobile ? 0 : "7px 14px",
+          background: canSend ? "var(--accent-soft)" : "var(--bg-raised)",
+          border: "none",
+          borderRadius: "var(--radius-control)",
+          color: canSend ? "var(--accent-hover)" : "var(--text-dim)",
+          cursor: canSend ? "pointer" : "not-allowed",
+          fontSize: 13,
+          fontWeight: 600,
+          letterSpacing: "-0.01em",
+          transition: "background 0.15s, color 0.15s",
+        },
+      }),
+      sendIcon: () => (
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <line x1="2" y1="7" x2="11" y2="7" />
+          <polyline points="7.5 3 12 7 7.5 11" />
+        </svg>
+      ),
+      shellHint: () => dom<"div">({ style: { color: bashExcluded ? "var(--text-muted)" : "var(--accent)", marginTop: 4 } }),
+      superModeNotice: () => dom<"div">({
+        id: superModeNoticeId,
+        style: { display: "flex", alignItems: "flex-start", gap: 8, marginTop: 4, color: superModeApplies ? "var(--accent)" : "var(--text-muted)" },
+      }),
+      superModeStatus: () => dom<"div">({ style: { flex: 1, minWidth: 0 } }),
+      persistentChip: () => dom<"button">({
+        className: `composer-chip${persistent || manualPersistent ? " is-active" : ""}`,
+        "aria-pressed": !!persistent || manualPersistent,
+        "aria-describedby": `${superModeNoticeId}-persistent`,
+        disabled: !persistentProvider && !manualPersistent,
+        onClick: () => {
+          if (manualPersistent) setValue(value.trimStart().replace(/^\+persistent[ \t]*(?:\r?\n|$)/, ""));
+          else setPersistent(persistent ? undefined : persistentProvider);
+        },
+        style: { minHeight: 36, paddingInline: 10, opacity: persistentProvider || manualPersistent ? 1 : 0.6 },
+      }),
+      infinity: () => dom<"span">({
+        id: `${superModeNoticeId}-persistent`,
+        style: { flex: "1 1 160px", color: "var(--text-muted)" },
+      }),
+      persistentUsage: () => `${t("chat.persistentApi")} ${t("chat.persistentUsage")}`,
+      persistentText: () => ` ${t("chat.persistentText")}`,
+      cancelSuperMode: () => dom<"button">({
+        onClick: () => setSuperMode(false),
+        style: { flexShrink: 0, background: "none", border: 0, padding: 0, color: "var(--text-muted)", cursor: "pointer", fontSize: 12, textDecoration: "underline" },
+      }),
+      composerActionBar: () => dom<"div">({
+        style: {
           marginTop: 8,
           display: "flex",
           alignItems: "center",
           gap: 6,
-        }}>
-
-          {/* LEFT: attach + model selector (idle) or steer/followup toggle (streaming) */}
-          {/* 모바일에서는 basis 0으로 둔다. basis가 auto면 flex-wrap이 줄어들기 전의
-              최대 폭으로 줄바꿈을 결정해 버려, 들어갈 수 있는데도 두 줄이 된다. 대신 최소 폭을
-              min-content로 둬 줄바꿈 판정이 실제 최소 내용 폭을 본다. 0이면 오른쪽 묶음이 같은
-              줄에 남고 왼쪽 버튼들이 서로 겹쳐 그려졌다(통화 중 라벨이 붙으면 거의 0까지 눌렸다). */}
-          <div style={{ flex: isMobile ? "1 1 0%" : "0 0 auto", minWidth: isMobile ? "min-content" : 0, display: "flex", alignItems: "center", gap: 2 }}>
-            {(!isMobile || !isStreaming) && attachButton}
-            <CompanyModeIndicator />
-            {/* Main 프리셋 — [프리셋][모델][추론] 묶음의 첫 칩. roster의 Main 후보를 한 번에 적용한다.
-                라벨을 접은 모바일에서는 첨부·음성과 같은 정사각 아이콘 버튼이 된다. */}
-            {!isMobile && presetControl}
-            {/* Model selector — visible always, disabled while the session or switch is busy.
-                모바일에서는 남는 공간을 채운다. width 0은 최소 내용 기여에서 모델 이름 폭을 빼고
-                (실제 폭은 flex 1 1 0%가 정한다), minWidth 44는 다른 버튼과 같은 손가락 표적을 남긴다. */}
-            {!(isMobile && isStreaming) && (modelOptions.length > 0 || currentName || modelError) && onModelChange && (
-                <ModelPicker
-                  picker={picker}
-                  dropdownRef={dropdownRef}
-                  modelDropdownPanelRef={modelDropdownPanelRef}
-                  isMobile={isMobile}
-                  isStreaming={isStreaming}
-                  modelSwitching={modelSwitching}
-                  model={model}
-                  isAutoModelSelection={isAutoModelSelection}
-                  modelOptions={modelOptions}
-                  presetProvider={presetProvider}
-                  currentName={currentName}
-                  modelRoles={modelRoles}
-                  onModelChange={onModelChange}
-                  onRoleModelChange={onRoleModelChange}
-                />
-            )}
-            {isMobile && isStreaming && (
-              <div className="composer-mobile-actions" onMouseDown={(event) => {
-                // Do not hide the soft keyboard between consecutive messages.
-                if (event.button === 0 && document.activeElement === textareaRef.current) event.preventDefault();
-              }}>
-                {streamActions}
-              </div>
-            )}
-            {/* 추론 강도 — 모델 chip 오른쪽의 제 칩. 「auto ≤ X」도 여기서 고른다. 휴대폰에서는 프리셋·빠른
-                모드와 함께 실행 옵션 안으로 들어가고, 지금 값은 title/aria-label에 남는다. */}
-            {!isMobile && thinkingControl}
-            {!isMobile && fastControl}
-            {!isMobile && superModeControl}
-            {!isMobile && currentReasoningText && (
-              <span style={{ flexShrink: 0, padding: "0 6px", fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" }}>
-                {currentReasoningText}
-              </span>
-            )}
-          </div>
-
-          {/* RIGHT: one collapsed run-options group, then stop and active call controls. 둘째 줄로 내려가도 화면보다 넓으면 줄어든다 —
-              줄어드는 것은 라이브 묶음의 상태 글자뿐이고 버튼은 그대로라 종료 버튼이 밖으로 밀리지 않는다. */}
-          <div ref={controlsMenuRef} data-dismissible-layer={controlsMenuOpen || undefined}
-            onKeyDown={(event) => {
-              if (!controlsMenuOpen || event.key !== "Escape" || event.nativeEvent.isComposing) return;
-              event.preventDefault();
-              event.stopPropagation();
-              setToolDropdownOpen(false);
-              setThinkingDropdownOpen(false);
-              setControlsMenuOpen(false);
-              event.currentTarget.querySelector("button")?.focus();
-            }}
-            style={{
-            flex: "0 1 auto",
-            minWidth: 0,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            position: "relative",
-            marginLeft: "auto",
-            gap: isMobile ? 4 : 2,
-          }}>
-            {/* 좁은 폭에서는 아이콘 버튼으로 바꾼다. 이 버튼이 글자 폭을 계속 차지하면
-                액션 줄이 한 줄에 들어가지 못해 모델 이름 쪽이 먼저 잘려 나간다.
-                이름은 title/aria-label에 그대로 남고 동작도 같다. */}
-            {isMobile ? (
-              <button
-                type="button"
-                className={`composer-icon-button${controlsMenuOpen ? " is-active" : ""}`}
-                title={t("chat.moreControls")}
-                aria-label={t("chat.moreControls")}
-                aria-expanded={controlsMenuOpen}
-                onClick={toggleControls}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
-                  <line x1="4" y1="7" x2="20" y2="7" /><line x1="4" y1="17" x2="20" y2="17" />
-                  <circle cx="10" cy="7" r="2.2" /><circle cx="16" cy="17" r="2.2" />
-                </svg>
-              </button>
-            ) : (
-              <ActionButton
-                type="button"
-                variant="neutralWeak"
-                size="small"
-                layout="withText"
-                title={controlsMenuOpen ? undefined : t("chat.moreControls")}
-                aria-label={t("chat.moreControls")}
-                aria-expanded={controlsMenuOpen}
-                onClick={toggleControls}
-              >
-                {t("chat.moreControls")}
-              </ActionButton>
-            )}
-            <div
-              className="composer-run-options"
-              role="group"
-              aria-label={t("chat.moreControls")}
-              style={{
-                // 휴대폰에서는 세 칸 격자로 둔다. 줄바꿈 flex는 360px 폭에서 마지막 단추 하나만 둘째 줄로 내려 보냈다.
-                // 칸은 0까지 줄 수 있어 글자를 키운 폰에서도 화면 폭(maxWidth)을 넘지 않고 칩 글자가 말줄임된다.
-                display: controlsMenuOpen ? (isMobile ? "grid" : "flex") : "none",
-                gridTemplateColumns: isMobile ? "repeat(3, minmax(0, max-content))" : undefined,
-                alignItems: "center",
-                gap: 1,
-                position: "absolute",
-                right: 0,
-                bottom: "100%",
-                marginBottom: "var(--seed-dimension-x1)",
-                zIndex: 60,
-                padding: 1,
-                width: "max-content",
-                maxWidth: "calc(100vw - 32px)",
-                flexWrap: "wrap",
-                justifyContent: "flex-end",
-                border: 0,
-                borderRadius: "var(--seed-radius-r2)",
-                background: "var(--bg-raised)",
-                boxShadow: "var(--seed-shadow-s2)",
-              }}
-            >
-            {/* 휴대폰에서 실행 옵션 안에 두는 모델 설정. */}
-            {isMobile && (
-              <>
-                {presetControl}
-                {thinkingControl}
-                {fastControl}
-                {superModeControl}
-              </>
-            )}
-            {!isStreaming && onToolPresetChange && (
-              <ToolPresetChip
-                toolDropdownRef={toolDropdownRef}
-                toolDropdownOpen={toolDropdownOpen}
-                setToolDropdownOpen={setToolDropdownOpen}
-                isStreaming={isStreaming}
-                toolPreset={toolPreset}
-                onToolPresetChange={onToolPresetChange}
-              />
-            )}
-
-            {!isStreaming && onCompact && (
-              <CompactChip isCompacting={isCompacting} isStreaming={isStreaming} onCompact={onCompact} onAbortCompaction={onAbortCompaction} />
-            )}
-            {isMobile && soundControl}
-            {/* 휴대폰에서는 바로 아래 실행 옵션 단추가 같은 일을 한다. 여기 두면 폭이 모자라 이 단추만 둘째 줄로 내려갔다. */}
-            {controlsMenuOpen && !isMobile && (
-              <button
-                className="composer-icon-button is-active"
-                type="button"
-                 title={t("chat.collapseControls")}
-                 aria-label={t("chat.collapseControls")}
-                aria-expanded={true}
-                onClick={() => {
-                  setToolDropdownOpen(false);
-                  setThinkingDropdownOpen(false);
-                  setControlsMenuOpen(false);
-                }}
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  width: 36,
-                  height: 32,
-                  padding: 0,
-                  marginLeft: 0,
-                  background: "var(--bg-hover)",
-                  border: "none",
-                  borderRadius: "0 9px 9px 0",
-                  color: "var(--text)",
-                  cursor: "pointer",
-                  transition: "background 0.12s, color 0.12s",
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = "var(--bg-selected)";
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = "var(--bg-hover)";
-                }}
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
-            )}
-            </div>
-
-            {isStreaming && (
-              <StopButton isMobile={isMobile} onAbort={onAbort} />
-            )}
-
-            <OnceVisited active={controlsMenuOpen}>
-              <LiveVoiceButton
-                showStart={controlsMenuOpen}
-                sessionId={sessionId}
-                onEnsureSession={onEnsureSession}
-                onTranscriptPersisted={onLiveTranscriptPersisted}
-              />
-            </OnceVisited>
-
-            {!isMobile && soundControl}
-          </div>
-
-        </div>
-
-      </div>
-    </div>
+        },
+      }),
+      actionGroup: () => dom<"div">({
+        style: { flex: isMobile ? "1 1 0%" : "0 0 auto", minWidth: isMobile ? "min-content" : 0, display: "flex", alignItems: "center", gap: 2 },
+      }),
+      companyModeIndicator: () => widget(CompanyModeIndicator, {}),
+      presetControl: () => presetControl,
+      modelPicker: () => widget(ModelPicker, {
+        picker,
+        dropdownRef,
+        modelDropdownPanelRef,
+        isMobile,
+        isStreaming,
+        modelSwitching,
+        model,
+        isAutoModelSelection,
+        modelOptions,
+        presetProvider,
+        currentName,
+        modelRoles,
+        onModelChange,
+        onRoleModelChange,
+      }),
+      composerMobileActions: () => dom<"div">({
+        onMouseDown: (event) => {
+          // Do not hide the soft keyboard between consecutive messages.
+          if (event.button === 0 && document.activeElement === textareaRef.current) event.preventDefault();
+        },
+      }),
+      thinkingControl: () => thinkingControl,
+      fastControl: () => fastControl,
+      superModeControl: () => superModeControl,
+      reasoning: () => dom<"span">({
+        style: { flexShrink: 0, padding: "0 6px", fontSize: 12, color: "var(--text-muted)", whiteSpace: "nowrap" },
+      }),
+      currentReasoningText: () => currentReasoningText,
+      controlsMenuRef: () => dom<"div">({
+        ref: controlsMenuRef,
+        "data-dismissible-layer": controlsMenuOpen || undefined,
+        onKeyDown: (event) => {
+          if (!controlsMenuOpen || event.key !== "Escape" || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setToolDropdownOpen(false);
+          setThinkingDropdownOpen(false);
+          setControlsMenuOpen(false);
+          event.currentTarget.querySelector("button")?.focus();
+        },
+        style: {
+          flex: "0 1 auto",
+          minWidth: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "flex-end",
+          position: "relative",
+          marginLeft: "auto",
+          gap: isMobile ? 4 : 2,
+        },
+      }),
+      chatMoreControls: () => dom<"button">({
+        className: `composer-icon-button${controlsMenuOpen ? " is-active" : ""}`,
+        title: t("chat.moreControls"),
+        "aria-label": t("chat.moreControls"),
+        "aria-expanded": controlsMenuOpen,
+        onClick: toggleControls,
+      }),
+      controlsIcon: () => (
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+          <line x1="4" y1="7" x2="20" y2="7" /><line x1="4" y1="17" x2="20" y2="17" />
+          <circle cx="10" cy="7" r="2.2" /><circle cx="16" cy="17" r="2.2" />
+        </svg>
+      ),
+      actionButton: () => widget(ActionButton, {
+        type: "button",
+        variant: "neutralWeak",
+        size: "small",
+        layout: "withText",
+        title: controlsMenuOpen ? undefined : t("chat.moreControls"),
+        "aria-label": t("chat.moreControls"),
+        "aria-expanded": controlsMenuOpen,
+        onClick: toggleControls,
+      }),
+      composerRunOptions: () => dom<"div">({
+        "aria-label": t("chat.moreControls"),
+        style: {
+          // 휴대폰에서는 세 칸 격자로 둔다. 줄바꿈 flex는 360px 폭에서 마지막 단추 하나만 둘째 줄로 내려 보냈다.
+          // 칸은 0까지 줄 수 있어 글자를 키운 폰에서도 화면 폭(maxWidth)을 넘지 않고 칩 글자가 말줄임된다.
+          display: controlsMenuOpen ? (isMobile ? "grid" : "flex") : "none",
+          gridTemplateColumns: isMobile ? "repeat(3, minmax(0, max-content))" : undefined,
+          alignItems: "center",
+          gap: 1,
+          position: "absolute",
+          right: 0,
+          bottom: "100%",
+          marginBottom: "var(--seed-dimension-x1)",
+          zIndex: 60,
+          padding: 1,
+          width: "max-content",
+          maxWidth: "calc(100vw - 32px)",
+          flexWrap: "wrap",
+          justifyContent: "flex-end",
+          border: 0,
+          borderRadius: "var(--seed-radius-r2)",
+          background: "var(--bg-raised)",
+          boxShadow: "var(--seed-shadow-s2)",
+        },
+      }),
+      toolPresetChip: () => widget(ToolPresetChip, {
+        toolDropdownRef,
+        toolDropdownOpen,
+        setToolDropdownOpen,
+        isStreaming,
+        toolPreset,
+        onToolPresetChange: required(onToolPresetChange),
+      }),
+      compactChip: () => widget(CompactChip, { isCompacting, isStreaming, onCompact: required(onCompact), onAbortCompaction }),
+      soundControl: () => soundControl,
+      composerIconButton: () => dom<"button">({
+        title: t("chat.collapseControls"),
+        "aria-label": t("chat.collapseControls"),
+        "aria-expanded": true,
+        onClick: () => {
+          setToolDropdownOpen(false);
+          setThinkingDropdownOpen(false);
+          setControlsMenuOpen(false);
+        },
+        style: {
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          width: 36,
+          height: 32,
+          padding: 0,
+          marginLeft: 0,
+          background: "var(--bg-hover)",
+          border: "none",
+          borderRadius: "0 9px 9px 0",
+          color: "var(--text)",
+          cursor: "pointer",
+          transition: "background 0.12s, color 0.12s",
+        },
+        onMouseEnter: (e) => {
+          e.currentTarget.style.background = "var(--bg-selected)";
+        },
+        onMouseLeave: (e) => {
+          e.currentTarget.style.background = "var(--bg-hover)";
+        },
+      }),
+      closeIcon: () => (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+          <line x1="18" y1="6" x2="6" y2="18" />
+          <line x1="6" y1="6" x2="18" y2="18" />
+        </svg>
+      ),
+      stopButton: () => widget(StopButton, { isMobile, onAbort }),
+      onceVisited: () => widget(OnceVisited, { active: controlsMenuOpen }),
+      liveVoiceButton: () => widget(LiveVoiceButton, {
+        showStart: controlsMenuOpen,
+        sessionId,
+        onEnsureSession,
+        onTranscriptPersisted: onLiveTranscriptPersisted,
+      }),
+    }} translate={t} />
   );
 });

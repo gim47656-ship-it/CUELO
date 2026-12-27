@@ -1,3 +1,4 @@
+import { workbench } from "@/lib/native/workbench";
 import { useCallback, useEffect, useLayoutEffect } from "react";
 import { scrollFollow } from "@/lib/native/render";
 import { PROGRAMMATIC_SCROLL_IGNORE_MS, USER_SCROLL_INTENT_MS, AUTO_FOLLOW_BOTTOM_THRESHOLD_PX, SCROLL_KEYS } from "./helpers";
@@ -10,7 +11,7 @@ import type { SessionModelControlsApi } from "./useSessionModelControls";
 
 export function useAutoFollow(ctx: SessionStateApi & SessionLoadingApi & SessionOverlaysApi & SessionTransportApi & SessionControlsApi & SessionModelControlsApi) {
   const {
-    agentRunningRef, bashRunningRef, completionScrollAllowedRef, setAutoFollowPaused,
+    run, bashRunningRef, completionScrollAllowedRef, setAutoFollowPaused,
     userScrollIntentUntilRef, middleScrollRef, ignoreProgrammaticScrollUntilRef, setAutoFollowRef,
     messagesEndRef, scrollContainerRef,
   } = ctx;
@@ -55,25 +56,20 @@ export function useAutoFollow(ctx: SessionStateApi & SessionLoadingApi & Session
   }, [setAutoFollow, middleScrollRef, scrollContainerRef]);
 
   const markUserScrollIntent = useCallback((event: Event) => {
-    if (
-      event instanceof PointerEvent && event.pointerType === "mouse" && event.button === 1
-      && !(event.target instanceof Element && event.target.closest("a[href], input, textarea"))
-      && !(event.target instanceof HTMLElement && event.target.isContentEditable)
-    ) {
-      if (middleScrollRef.current) {
-        finishMiddleScroll();
-        return;
-      }
+    const middle = event instanceof PointerEvent && event.pointerType === "mouse" && event.button === 1;
+    const keyboard = event instanceof KeyboardEvent;
+    const target = event.target instanceof Element ? event.target : null;
+    const reserved = middle && (!!target?.closest("a[href], input, textarea") || (target instanceof HTMLElement && target.isContentEditable));
+    const action = workbench().intent(middle, reserved, !!middleScrollRef.current, keyboard,
+      keyboard && SCROLL_KEYS.has(event.key), keyboard && !!target?.closest("input, textarea, [contenteditable='true']"));
+    if (action === 2) {
       pauseAutoFollow();
       const container = scrollContainerRef.current;
       middleScrollRef.current = container ? { top: container.scrollTop, moved: false, released: false } : null;
       return;
     }
     finishMiddleScroll();
-    if (event instanceof KeyboardEvent) {
-      if (!SCROLL_KEYS.has(event.key)) return;
-      if (event.target instanceof Element && event.target.closest("input, textarea, [contenteditable='true']")) return;
-    }
+    if (action !== 3) return;
     userScrollIntentUntilRef.current = Date.now() + USER_SCROLL_INTENT_MS;
   }, [finishMiddleScroll, pauseAutoFollow, middleScrollRef, scrollContainerRef, userScrollIntentUntilRef]);
 
@@ -89,7 +85,7 @@ export function useAutoFollow(ctx: SessionStateApi & SessionLoadingApi & Session
       middleScroll.top = container.scrollTop;
       return;
     }
-    if (!agentRunningRef.current && !bashRunningRef.current) return;
+    if (!run.running && !bashRunningRef.current) return;
     const distanceFromBottom = container.scrollHeight - container.scrollTop - container.clientHeight;
     // The auto-follow effect refreshes the programmatic-scroll window on every
     // streaming chunk, so during a stream it is always open. Honour a scroll
@@ -99,7 +95,7 @@ export function useAutoFollow(ctx: SessionStateApi & SessionLoadingApi & Session
     const follow = scrollFollow(distanceFromBottom, AUTO_FOLLOW_BOTTOM_THRESHOLD_PX,
       now <= userScrollIntentUntilRef.current, now < ignoreProgrammaticScrollUntilRef.current);
     if (follow !== 0) setAutoFollow(follow > 0);
-  }, [setAutoFollow, agentRunningRef, bashRunningRef, ignoreProgrammaticScrollUntilRef, middleScrollRef, scrollContainerRef, userScrollIntentUntilRef]);
+  }, [setAutoFollow, run, bashRunningRef, ignoreProgrammaticScrollUntilRef, middleScrollRef, scrollContainerRef, userScrollIntentUntilRef]);
 
   return {
     scrollToBottom, resumeAutoFollow, pauseAutoFollow, finishMiddleScroll, markUserScrollIntent,
@@ -111,22 +107,22 @@ export type AutoFollowApi = ReturnType<typeof useAutoFollow>;
 
 export function useAutoFollowEffects(ctx: SessionStateApi & SessionLoadingApi & SessionOverlaysApi & SessionTransportApi & SessionControlsApi & SessionModelControlsApi & AutoFollowApi) {
   const {
-    loading, messages, streamState, agentRunning, bashRunning, pendingBash, agentPhase, agentRunningRef,
+    loading, messages, streamState, agentRunning, bashRunning, pendingBash, agentPhase, run,
     bashRunningRef, initialScrollDoneRef, completionScrollAllowedRef, middleScrollRef,
     ignoreProgrammaticScrollUntilRef, scrollContainerRef, transitioningRef, mountedAtRef, opts,
     scrollToBottom, finishMiddleScroll, markUserScrollIntent, handleScrollPositionChange,
   } = ctx;
 
+  const mounted = opts.transcriptMounted !== false;
   useEffect(() => {
+    if (!mounted) return;
     const handleMiddlePointerUp = (event: PointerEvent) => {
       const middleScroll = middleScrollRef.current;
       if (!middleScroll) return;
       // Chromium consumes the cancelling pointerdown, but still sends pointerup.
       // The first unmoved middle release starts toggle mode; later clicks end it.
-      if (
-        event.button !== 1 || middleScroll.released || middleScroll.moved
-        || !(event.target instanceof Node && scrollContainerRef.current?.contains(event.target))
-      ) finishMiddleScroll();
+      if (workbench().release_middle(event.button === 1, middleScroll.released, middleScroll.moved,
+        event.target instanceof Node && !!scrollContainerRef.current?.contains(event.target))) finishMiddleScroll();
       else middleScroll.released = true;
     };
     window.addEventListener("pointerup", handleMiddlePointerUp, true);
@@ -135,9 +131,10 @@ export function useAutoFollowEffects(ctx: SessionStateApi & SessionLoadingApi & 
       window.removeEventListener("pointerup", handleMiddlePointerUp, true);
       window.removeEventListener("keydown", markUserScrollIntent);
     };
-  }, [finishMiddleScroll, markUserScrollIntent, middleScrollRef, scrollContainerRef]);
+  }, [mounted, finishMiddleScroll, markUserScrollIntent, middleScrollRef, scrollContainerRef]);
 
   useEffect(() => {
+    if (!mounted) return;
     const container = scrollContainerRef.current;
     if (!container) return;
     const endMiddleScroll = () => {
@@ -156,10 +153,10 @@ export function useAutoFollowEffects(ctx: SessionStateApi & SessionLoadingApi & 
       container.removeEventListener("scroll", handleScrollPositionChange);
       container.removeEventListener("scrollend", endMiddleScroll);
     };
-  }, [messages.length, loading, finishMiddleScroll, handleScrollPositionChange, markUserScrollIntent, middleScrollRef, scrollContainerRef]);
+  }, [mounted, messages.length, loading, finishMiddleScroll, handleScrollPositionChange, markUserScrollIntent, middleScrollRef, scrollContainerRef]);
 
   useEffect(() => {
-    if (transitioningRef.current) return;
+    if (!mounted || transitioningRef.current) return;
     if ((!agentRunning && !bashRunning) || !completionScrollAllowedRef.current) return;
     const container = scrollContainerRef.current;
     if (!container) return;
@@ -169,19 +166,17 @@ export function useAutoFollowEffects(ctx: SessionStateApi & SessionLoadingApi & 
       container.scrollTo({ top: container.scrollHeight, behavior: "instant" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [agentRunning, bashRunning, messages.length, streamState.streamingMessage, agentPhase, pendingBash, opts.transitioning, completionScrollAllowedRef, ignoreProgrammaticScrollUntilRef, scrollContainerRef, transitioningRef]);
+  }, [mounted, agentRunning, bashRunning, messages.length, streamState.streamingMessage, agentPhase, pendingBash, opts.transitioning, completionScrollAllowedRef, ignoreProgrammaticScrollUntilRef, scrollContainerRef, transitioningRef]);
 
   useLayoutEffect(() => {
-    if (messages.length === 0) return;
-    if (!initialScrollDoneRef.current) {
-      initialScrollDoneRef.current = true;
-      scrollToBottom("instant");
+    if (!mounted) {
+      initialScrollDoneRef.current = false;
       return;
     }
-    if (transitioningRef.current) return;
-    if (completionScrollAllowedRef.current) {
-      const recentMount = Date.now() - mountedAtRef.current < 1500;
-      scrollToBottom(agentRunningRef.current || bashRunningRef.current || recentMount ? "instant" : "smooth");
-    }
-  }, [messages.length, agentRunning, bashRunning, scrollToBottom, opts.transitioning, agentRunningRef, bashRunningRef, completionScrollAllowedRef, initialScrollDoneRef, mountedAtRef, transitioningRef]);
+    const action = workbench().auto_scroll(messages.length, initialScrollDoneRef.current, transitioningRef.current,
+      completionScrollAllowedRef.current, run.running, bashRunningRef.current, Date.now() - mountedAtRef.current);
+    if (!action) return;
+    initialScrollDoneRef.current = true;
+    scrollToBottom(action === 1 ? "instant" : "smooth");
+  }, [mounted, messages.length, agentRunning, bashRunning, scrollToBottom, opts.transitioning, run, bashRunningRef, completionScrollAllowedRef, initialScrollDoneRef, mountedAtRef, transitioningRef]);
 }

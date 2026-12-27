@@ -205,7 +205,7 @@ test("중앙값은 빈 배열이면 0, 짝수면 두 중앙값의 평균이다",
 test("PURPOSE는 정상 값만 인정한다", () => {
   const map = parseTaskRoleMap([
     taskLine("Maker", "maker", "TASK_GUARD:\nPURPOSE: primary\n본문"),
-    taskLine("Checker", "checker", "TASK_GUARD:\nPURPOSE: review\n본문"),
+    taskLine("Checker", "checker", "TASK_GUARD:\nPURPOSE: review\n본문").replace('"name":"task"', '"name" : "task"'),
     taskLine("Reworker", "maker", "TASK_GUARD:\nPURPOSE: rework\n본문"),
     taskLine("NoPurpose", "maker", "TASK_GUARD:\n본문만 있음"),
     taskLine("Typo", "checker", "TASK_GUARD:\nPURPOSE: priamry\n오타"),
@@ -642,7 +642,7 @@ function makeHelperFixture() {
     parentFile,
     [
       line({ type: "message", id: "u1", message: { role: "user", content: [{ type: "text", text: "첫 요청" }] } }),
-      taskLine("MakerOne", "maker", "PURPOSE: primary"),
+      taskLine("MakerOne", "maker", "PURPOSE: primary").replace('"name":"task"', '"name": "task"'),
       usageLine("mu1", "skim", "skim"),
       line({ type: "message", id: "u2", message: { role: "user", content: [{ type: "text", text: "보조 호출만 있는 요청" }] } }),
       usageLine("mu2", "find", "typesafe"),
@@ -764,6 +764,22 @@ function fixtureTest(name: string, body: () => void | Promise<void>) {
     }
   });
 }
+
+fixtureTest("limited lists and individual details keep tied user boundaries and earlier request ends", async () => {
+  makeCoverageFixture();
+  const db = new Database(join(homedir(), ".omp", "stats.db"));
+  const file = defined(db.query<{ session_file: string }, []>("SELECT session_file FROM user_messages LIMIT 1").get()).session_file;
+  const boundary = 1_700_000_005_000;
+  insertUser(db, file, "u3", boundary);
+  insertMessage(db, file, "a3", boundary, "synthetic", "m", "stop", 5, 0);
+  db.close();
+  const [latest] = (await listRuns(SESSION_ID, 1)).runs;
+  const detail = await getRunDetail(SESSION_ID, "u3");
+  const empty = await getRunDetail(SESSION_ID, "u2");
+  assert.deepEqual([latest.index, latest.endedAt, latest.totalTokens], [3, boundary + 1000, 15]);
+  assert.deepEqual([detail.endedAt, detail.unmeasuredMs, detail.roles[0].ttftMs], [latest.endedAt, 995, 0]);
+  assert.deepEqual([empty.wallClockMs, empty.outcome, empty.roles.length], [0, "interrupted", 0]);
+});
 
 fixtureTest("요청 timestamp를 생성 시작으로 해석해 겹침과 창 경계를 올바르게 센다", async () => {
   makeCoverageFixture();

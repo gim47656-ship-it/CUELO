@@ -2,6 +2,8 @@
 // behavior: @ triggers at line start or after whitespace, entries are ranked
 // with the TUI's scoreEntry ladder, and completions insert "@relative/path ".
 
+import { orderPaths, rankPaths } from "./native/paths";
+
 export interface AtQueryMatch {
   /** Index of the "@" character in the text */
   start: number;
@@ -43,14 +45,6 @@ export function extractAtQuery(textBeforeCursor: string): AtQueryMatch | null {
   return null;
 }
 
-function pathDepth(p: string): number {
-  let depth = 0;
-  for (let i = 0; i < p.length; i++) {
-    if (p[i] === "/") depth++;
-  }
-  return depth;
-}
-
 /**
  * Build the entry list from the server's flat file list, deriving directory
  * entries from file paths (the index API only returns files). Base order is
@@ -59,10 +53,12 @@ function pathDepth(p: string): number {
 export function buildEntriesFromFiles(files: string[]): FileIndexEntry[] {
   const dirs = new Set<string>();
   for (const f of files) {
-    let idx = f.indexOf("/");
-    while (idx !== -1) {
-      dirs.add(f.slice(0, idx));
-      idx = f.indexOf("/", idx + 1);
+    // Seeing a parent also guarantees that all its own parents were added.
+    for (let end = f.lastIndexOf("/"); end >= 0; end = f.lastIndexOf("/", end - 1)) {
+      const path = f.slice(0, end);
+      if (dirs.has(path)) break;
+      dirs.add(path);
+      if (!end) break;
     }
   }
   const entries: FileIndexEntry[] = [];
@@ -71,48 +67,7 @@ export function buildEntriesFromFiles(files: string[]): FileIndexEntry[] {
     if (!f) continue;
     entries.push({ path: f, isDir: false });
   }
-  entries.sort((a, b) => pathDepth(a.path) - pathDepth(b.path) || a.path.localeCompare(b.path));
-  return entries;
-}
-
-function isSubsequence(needle: string, haystack: string): boolean {
-  if (!needle) return true;
-  let i = 0;
-  for (let j = 0; j < haystack.length && i < needle.length; j++) {
-    if (haystack[j] === needle[i]) i++;
-  }
-  return i === needle.length;
-}
-
-/**
- * TUI scoreEntry ladder (exact 100 / prefix 80 / substring 50 / path substring
- * 30, directories +10) plus a low-weight subsequence fallback so genuinely
- * fuzzy queries like "chinp" still find components/ChatInput.tsx.
- *
- * Queries containing "/" are ranked against the full relative path instead of
- * the basename — this is what makes drill-down work: after inserting "@src/",
- * the query "src/" prefix-matches every entry inside src/ (and excludes the
- * src directory itself, since "src" does not start with "src/").
- */
-function scoreEntry(entry: FileIndexEntry, lowerQuery: string): number {
-  const lowerPath = entry.path.toLowerCase();
-  let score = 0;
-  if (lowerQuery.includes("/")) {
-    if (lowerPath === lowerQuery) score = 100;
-    else if (lowerPath.startsWith(lowerQuery)) score = 80;
-    else if (lowerPath.includes(lowerQuery)) score = 50;
-    else if (isSubsequence(lowerQuery, lowerPath)) score = 10;
-  } else {
-    const slash = lowerPath.lastIndexOf("/");
-    const lowerName = slash === -1 ? lowerPath : lowerPath.slice(slash + 1);
-    if (lowerName === lowerQuery) score = 100;
-    else if (lowerName.startsWith(lowerQuery)) score = 80;
-    else if (lowerName.includes(lowerQuery)) score = 50;
-    else if (lowerPath.includes(lowerQuery)) score = 30;
-    else if (isSubsequence(lowerQuery, lowerPath)) score = 10;
-  }
-  if (entry.isDir && score > 0) score += 10;
-  return score;
+  return orderPaths(entries).ordered;
 }
 
 export const AT_RESULT_LIMIT = 20;
@@ -124,17 +79,7 @@ export function filterFileEntries(
 ): FileIndexEntry[] {
   const lowerQuery = query.toLowerCase();
   if (!lowerQuery) return entries.slice(0, limit);
-
-  const scored: Array<{ entry: FileIndexEntry; score: number }> = [];
-  for (const entry of entries) {
-    const score = scoreEntry(entry, lowerQuery);
-    if (score > 0) scored.push({ entry, score });
-  }
-  scored.sort((a, b) =>
-    b.score - a.score
-    || pathDepth(a.entry.path) - pathDepth(b.entry.path)
-    || a.entry.path.localeCompare(b.entry.path));
-  return scored.slice(0, limit).map((s) => s.entry);
+  return rankPaths(entries, lowerQuery, limit);
 }
 
 export interface AtInsertion {
