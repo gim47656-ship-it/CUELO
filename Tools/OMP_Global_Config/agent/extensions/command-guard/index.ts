@@ -26,6 +26,7 @@ import {
   evalOutlastsGate,
   matchBlockedEvalGateOrigin,
   matchBlockedEvalModelBridge,
+  matchHeadlessBash,
   matchRelayBrowserOpen,
   type EvalCallInput,
 } from "./eval-guard";
@@ -994,6 +995,9 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     if (ptyReason) return { block: true, reason: ptyReason };
     const userEgoAppReason = matchUserEgoAppCdp(event.input.command, readUserEgoDevToolsPort);
     if (userEgoAppReason) return { block: true, reason: userEgoAppReason };
+    const headless = matchHeadlessBash(event.input.command, egoLiteAvailable);
+    const headlessReason = headless && (await headless);
+    if (headlessReason) return { block: true, reason: headlessReason };
 
     const sessionCwd = eventSessionCwd(ctx);
     const cwd =

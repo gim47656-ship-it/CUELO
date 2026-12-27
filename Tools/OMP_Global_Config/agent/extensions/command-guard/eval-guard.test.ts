@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { createEgoLiteProbe, createLinuxEgoProbe, matchBlockedEvalModelBridge, matchRelayBrowserOpen } from "./eval-guard";
+import { createEgoLiteProbe, createLinuxEgoProbe, matchBlockedEvalModelBridge, matchHeadlessBash, matchRelayBrowserOpen } from "./eval-guard";
 
 describe("eval spawn bypass", () => {
   test("eval의 child 생성 호출과 흔한 alias 우회를 차단한다", () => {
@@ -211,5 +211,27 @@ describe("BrowserSpaceGuard", () => {
       cdpListening: async () => true,
     });
     expect(await matchRelayBrowserOpen({ language: "js", code }, throwingHost)).toBeUndefined();
+  });
+
+  test("ego lite PC의 셸에서 직접 띄우는 headless 브라우저를 막고 검색·예외·PDF는 통과시킨다", async () => {
+    const yes = async () => true;
+    for (const command of [
+      "chromium --headless=new --screenshot=/tmp/a.png file:///tmp/a.html",
+      "cd /tmp && timeout 50 /usr/bin/chromium --no-first-run \\\n  --user-data-dir=\"$PWD/p\" --headless=new about:blank | head",
+      "d=$(mktemp -d); X=1 google-chrome --headless http://localhost:3000 &",
+      "cat > /tmp/v.cjs <<'E'\nconst b = await chromium.launch({ headless: true });\nE\nnode /tmp/v.cjs",
+      "cat > r.ts <<'E'\nBun.spawn([\"/usr/bin/chromium\", \"--headless=new\"]);\nE\nbun r.ts",
+    ]) {
+      expect(await matchHeadlessBash(command, yes)).toMatch(/BrowserSpaceGuard/);
+      expect(await matchHeadlessBash(command, async () => false)).toBeUndefined();
+    }
+    for (const command of [
+      "rg -n 'x|chromium --headless' doc",
+      "rg 'chromium\\.launch\\(' lib; which chromium",
+      "git commit -m \"block; chromium --headless runs\"",
+      "CUELO_HEADLESS_REASON=fake-mic chromium --headless --use-fake-device-for-media-stream about:blank",
+      "chromium --headless --print-to-pdf=/tmp/a.pdf file:///tmp/a.html",
+      "bun test lib/a.test.ts",
+    ]) expect(await matchHeadlessBash(command, yes)).toBeUndefined();
   });
 });

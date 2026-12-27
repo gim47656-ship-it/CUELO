@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import { closesSpacesAfterReply, defaultExec, type Exec } from "../tools/ego-browser/index";
 import { addClaims, claimKeys, dropClaims, egoCommandRunning, type KeptSpace, parentClaimKey, readClaims, sweepSpaces } from "../tools/ego-browser/spaces";
@@ -22,11 +23,22 @@ function countReply(keys: readonly string[]): void {
   if (marks.length > 0) addClaims(keys[0], marks);
 }
 
+/** 사용자에게 넘긴 바로 다음 답변에서 에이전트가 스스로 정리하게 알리는 글. 그 답변 뒤에도 열려 있으면 사용자에게 알린다. */
+function handedReminder(keys: readonly string[]): string | undefined {
+  const spaces = readClaims(...keys).filter(({ host, name, handed, ended, due }) =>
+    name && handed && ended === handed && due !== handed && existsSync(`/proc/${host}`));
+  if (spaces.length === 0) return undefined;
+  return `앞선 답변에서 사용자에게 넘긴 ego 공간: ${spaces.map(({ id, name }) => `「${name}」(id ${id})`).join(", ")}.
+이번 메시지로 보아 용도가 끝났으면(로그인 완료, 화면 확인 완료, 다른 일로 넘어감) 답변을 마치기 전에 닫는다. \`ego-browser nodejs\`에서 listTaskSpaces()의 ownership이 "user"면 claimTaskSpace(id), "agentDelegatedToUser"면 takeOverTaskSpace(id)로 받아 task.finish({ keep: [] })를 부른다. 사용자가 연 탭은 남는다. 목록에 없으면 이미 닫힌 것이다.
+아직 로그인이나 결제 중이거나 사용자가 그 화면을 더 볼 수 있으면 건드리지 않는다.`;
+}
+
 const logError = (error: unknown) => console.error("[ego-space-cleanup]", error instanceof Error ? error.message : error);
 
 /**
  * 답변이 완전히 끝나면 이 세션이 만든 공식 ego TaskSpace를 닫는다. 이어질 답변, 백그라운드 작업, 아직 도는 `ego-browser` 명령이 있으면 미룬다.
- * 사용자에게 넘긴 공간은 닫지 않는다. 넘긴 답변에서는 로그인이나 결제 중일 수 있어 조용히 두고, 다음 답변 뒤에도 열려 있으면 한 번 알린다.
+ * 사용자에게 넘긴 공간은 닫지 않는다. 넘긴 답변에서는 로그인이나 결제 중일 수 있어 조용히 둔다. 다음 답변을 시작할 때 에이전트에게
+ * 용도가 끝났으면 닫으라고 알리고, 그 답변 뒤에도 열려 있으면 사용자에게 한 번 알린다.
  * 그 밖의 PC에서는 `ego_browser`가 세션 종료 때 정리한다.
  */
 export function createEgoSpaceCleanup(exec: Exec = defaultExec, commandRunning: (sessionId: string, sessionFile?: string) => boolean = egoCommandRunning) {
@@ -94,6 +106,13 @@ export function createEgoSpaceCleanup(exec: Exec = defaultExec, commandRunning: 
       return job;
     };
 
+    pi.on("before_agent_start", (_event, ctx) => {
+      if (ctx.agent?.kind === "sub") return;
+      try {
+        const content = handedReminder(claimKeys(ctx.sessionManager.getSessionId(), ctx.sessionManager.getSessionFile()));
+        if (content) return { message: { customType: "ego-space-handed", content, display: false, attribution: "agent" } };
+      } catch (error) { logError(error); }
+    });
     pi.on("agent_start", () => clearTimeout(recheck));
     pi.on("agent_end", (event, ctx) => {
       // 답변 완료 표시를 늦추지 않는다.

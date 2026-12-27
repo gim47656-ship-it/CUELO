@@ -128,6 +128,13 @@ const MARK = "cuelo-ego-sweep: ";
 export function buildSweep(claims: readonly SpaceClaim[]): string {
   return `const claims = ${JSON.stringify(claims)};
 const unsaved = ${hasUnsavedInput.toString()};
+const within = (work, ms, otherwise) => {
+  let timer;
+  return Promise.race([
+    Promise.resolve(work).catch(() => otherwise),
+    new Promise((resolve) => { timer = setTimeout(resolve, ms, otherwise); }),
+  ]).finally(() => clearTimeout(timer));
+};
 const spaces = await listTaskSpaces();
 const gone = [], kept = [];
 for (const claim of claims) {
@@ -141,12 +148,11 @@ for (const claim of claims) {
     const found = [];
     for (const tab of tabs) {
       if (tab.openedBy === "user") continue;
-      let timer;
-      const state = await Promise.race([
-        tab.page ? tab.page.evaluate(unsaved).then((dirty) => dirty ? "unsaved" : "", () => "unknown") : "unknown",
-        new Promise((resolve) => { timer = setTimeout(resolve, 3000, "unknown"); }),
-      ]);
-      clearTimeout(timer);
+      // 열린 confirm이나 alert는 페이지를 멈춰 아래 확인이 답을 받지 못한다(2026-12-27 집 PC). 취소로 닫고, 이어서 뜨는 창도 세 번까지 닫는다.
+      if (tab.page && (tab.openedBy === "agent" || tab.targetId === claim.tab)) {
+        for (let i = 0; i < 3 && await within(tab.page.dismissDialog(), 5000, false); i++);
+      }
+      const state = tab.page ? await within(tab.page.evaluate(unsaved).then((dirty) => dirty ? "unsaved" : ""), 3000, "unknown") : "unknown";
       if (state) found.push({ state, title: tab.title });
     }
     if (found.length > 0) {
@@ -170,7 +176,7 @@ console.log(${JSON.stringify(MARK)} + JSON.stringify({ gone, kept }));
 export async function sweepSpaces(exec: Exec, keys: readonly string[]): Promise<KeptSpace[]> {
   const claims = readClaims(...keys);
   if (claims.length === 0) return [];
-  const result = await exec(["nodejs"], buildSweep(claims), { timeoutMs: 30_000, allowLaunch: false });
+  const result = await exec(["nodejs"], buildSweep(claims), { timeoutMs: 60_000, allowLaunch: false });
   // ego-browser nodejs는 console.log를 stderr로 보낼 수 있다.
   const line = `${result.stdout}\n${result.stderr}`.split("\n").find((text) => text.startsWith(MARK));
   if (result.code !== 0 || !line) return [];

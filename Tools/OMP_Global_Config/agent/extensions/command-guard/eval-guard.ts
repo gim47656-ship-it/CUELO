@@ -275,3 +275,27 @@ export async function matchRelayBrowserOpen(input: EvalCallInput, egoLiteAvailab
     "사용자가 지목한 이미 열린 탭에서 할 때만 `browser.open`에 그 탭의 URL·제목을 최상위 `target`으로 넘기세요."
   );
 }
+
+// 셸에서 직접 띄우는 headless 브라우저. 2026-12-27 집 PC 7일 집계에서 ego 약 1,000회, 직접 띄운 headless 43회였다.
+const CHROME = String.raw`(?:[^\s;&|"'()=]*\/)?(?:chromium(?:-browser)?|google-chrome(?:-stable)?|microsoft-edge(?:-stable)?)`;
+/** 명령 자리. 앞에 붙는 실행 도우미와 환경 변수까지 본다. */
+const COMMAND_START = String.raw`(?:^|[\n;&|(])[ \t]*(?:(?:timeout|env|nohup|setsid|nice|time|exec|then|do|xvfb-run)\b[^\n;&|]*?[ \t]|\w+=\S*[ \t]+)*`;
+const HEADLESS_COMMAND = new RegExp(String.raw`${COMMAND_START}${CHROME}[ \t](?:[^\n;&|]|\\\n)*--headless`);
+const RUNS_SCRIPT = new RegExp(String.raw`${COMMAND_START}(?:[^\s;&|"'()=]*\/)?(?:bunx?|node|npx|tsx|python[\d.]*)[ \t]`);
+const SCRIPT_LAUNCH = new RegExp(String.raw`\b(?:chromium|puppeteer)\s*\.\s*launch(?:PersistentContext)?\s*\(|["']${CHROME}["']\s*,\s*\[?\s*["']--`);
+
+/**
+ * bash에서 headless 브라우저를 직접 띄우는 명령. 이미 있는 스크립트 파일이 띄우는 것은 보지 못한다.
+ * 해당하지 않으면 Promise 없이 바로 undefined를 준다. 호출자가 모든 bash에서 기다리면 그사이 바뀐 명령을 뒤의 git 판정이 놓친다.
+ */
+export function matchHeadlessBash(command: string, egoLiteAvailable: EgoLiteProbe): Promise<string | undefined> | undefined {
+  // PDF 인쇄 차단은 2026-11-03 사용자 결정으로 보류 중이다.
+  if (/\bCUELO_HEADLESS_REASON=["']?[^\s"']/.test(command) || /--print-to-pdf\b/.test(command)) return undefined;
+  // 공백이 든 따옴표 글은 검색어나 데이터로 본다.
+  const bare = command.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, (text) => (/\s/.test(text) ? "''" : text));
+  if (!HEADLESS_COMMAND.test(bare) && !(RUNS_SCRIPT.test(command) && SCRIPT_LAUNCH.test(command))) return undefined;
+  return egoLiteAvailable().then((available) => available
+    ? "[BrowserSpaceGuard] 이 PC에는 ego lite가 있어 페이지 열기, 렌더, 스크린샷은 `ego_browser`의 별도 TaskSpace에서 합니다(로컬 HTML은 로컬 서버 주소나 file://). " +
+      "ego로 할 수 없는 시험(가짜 마이크·카메라, 확장 로드처럼 브라우저 실행 옵션이 필요한 일)이면 명령 앞에 `CUELO_HEADLESS_REASON=<이유>`를 붙이세요."
+    : undefined);
+}

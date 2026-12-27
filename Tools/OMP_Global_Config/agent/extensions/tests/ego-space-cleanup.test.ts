@@ -7,7 +7,7 @@ import { addClaims, claimKeys, claimPrelude, claimsPath, readClaims } from "../.
 import { createEgoSpaceCleanup } from "../ego-space-cleanup";
 
 // 정리 스크립트를 가짜 ego 런타임에서 실제로 돌린다. 입력 판별(`:user-valid` 등)은 진짜 브라우저가 필요해 페이지 답으로 대신한다.
-type Page = boolean | "hang" | "user" | "first";
+type Page = boolean | "hang" | "user" | "first" | "dialog";
 interface Space { id: number; name: string; ownership: string; createdBy: string; pages: Page[] }
 let dir: string;
 let spaces: Space[];
@@ -41,7 +41,19 @@ const exec: Exec = async (_args, source, options) => {
         targetId: `${id}-${page}`,
         openedBy: page === "user" ? "user" : page === "first" ? "unknown" : "agent",
         page: {
-          evaluate: async () => { if (page === "hang") throw new Error("no answer"); return page === true; },
+          // 실측: 연 창을 닫으면 true, 창이 없으면 false다. 창이 열려 있으면 evaluate가 답하지 않는다.
+          dismissDialog: async () => {
+            expect(page).not.toBe("user");
+            const { pages } = spaces.find((space) => space.id === id)!;
+            const at = pages.indexOf("dialog");
+            if (page !== "dialog" || at < 0) return false;
+            pages[at] = false;
+            return true;
+          },
+          evaluate: async () => {
+            if (page === "hang" || (page === "dialog" && spaces.find((space) => space.id === id)!.pages.includes("dialog"))) throw new Error("no answer");
+            return page === true;
+          },
           close: async () => { const space = spaces.find((item) => item.id === id)!; space.pages = space.pages.filter((item) => item !== page); },
         },
       })),
@@ -77,12 +89,32 @@ function session(id: string, { file = `/s/2026_${id}.jsonl`, kind = "main", busy
     await handlers.tool_call({ toolName: "bash" }, ctx);
   };
   const shutdown = async () => { await handlers.session_shutdown({}, ctx); };
-  return { sent, end, shutdown };
+  const begin = () => (handlers.before_agent_start({}, ctx) as { message: { content: string } } | undefined)?.message.content;
+  return { sent, end, shutdown, begin };
 }
 /** `claim-prelude.js`가 넘기는 순간 남기는 줄. */
 const handed = (key: string, id: number) => addClaims(key, [{ id, host: process.ppid, handed: 1 }]);
 const failing: Exec = async () => ({ code: 1, stdout: "", stderr: "", killed: false });
 const open = () => spaces.map((space) => space.id);
+
+test("an open dialog is cancelled so its space closes", async () => {
+  made("a", 1, { pages: ["dialog", false] });
+  const a = session("a");
+  await a.end();
+  expect([open(), a.sent]).toEqual([[], []]);
+});
+
+test("the agent is reminded of a handed-over space only in the reply that follows", async () => {
+  made("a", 1, { ownership: "user" });
+  handed("a", 1);
+  const a = session("a");
+  expect(a.begin()).toBeUndefined();
+  await a.end();
+  expect(a.begin()).toContain("「space 1」(id 1)");
+  expect(session("a", { kind: "sub" }).begin()).toBeUndefined();
+  await a.end();
+  expect(a.begin()).toBeUndefined();
+});
 
 test("a finished reply closes the session's own spaces and nothing else", async () => {
   made("a", 1);

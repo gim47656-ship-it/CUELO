@@ -9,7 +9,7 @@ description: Browser, image, bulk classification, long jobs.
   페이지를 열거나 렌더해야 하면(JS 렌더 페이지·로그인·스크린샷·조작) 그때 ego TaskSpace로 옮긴다. CUELO 화면 검증은
   검증 프로필(`profile: "verify"`)에서 하고, 검증 프로필(ego 프로필 `CUELO 검증`)이 없는 ego PC(2026-12-21 기준 공식판을 포함한 Linux 두 PC)에서는 기본 프로필 TaskSpace에서 하며
   로그아웃 상태가 필요한 확인만 미확인으로 남긴다(2026-11-08 사용자 지적). headless(`browser.open`에
-  `app: "chromium"`)는 ego lite가 없는 PC나 ego 브라우저가 꺼진 때만 쓴다. `app: "chromium"`을 빼면 relay가 기본이라 **사용자의 실제
+  `app: "chromium"`)는 ego lite가 없는 PC나 ego 브라우저가 꺼진 때만 쓴다. bash의 `chromium --headless`와 Playwright·Puppeteer 실행도 같다(2026-12-27, command-guard가 막는다). 가짜 마이크나 확장 로드처럼 ego로 할 수 없는 시험만 명령 앞에 `CUELO_HEADLESS_REASON=<이유>`를 붙인다. `app: "chromium"`을 빼면 relay가 기본이라 **사용자의 실제
   브라우저**에 탭이 열린다. relay 탭을 닫을 때는 `browser.close({ name })`로 자기 탭만
   닫고 `all`·`kill`이나 실행 파일 경로 `app`은 쓰지 않는다 — 사용자 창까지 닫히거나 기존 프로세스에 붙는다.
   빌드가 깨진 화면을 사용자에게 띄우지 않는다. HTML·웹 페이지를 PDF로 인쇄하는 것도 브라우저 작업이라 같은 경로를

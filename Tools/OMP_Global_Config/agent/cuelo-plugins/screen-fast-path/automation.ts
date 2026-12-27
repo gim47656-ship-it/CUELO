@@ -80,7 +80,8 @@ const TARGET = new RegExp(String.raw`^(["'` + "`" + String.raw`]?\d+["'` + "`" +
 const VIEWERS = `${REMOTE.source}|${VM.source}`;
 // Kinds of viewer windows, matched against "app\ntitle". An RDP client on WinBoat's port of this PC shows the VM, not another PC.
 const KINDS = { winboat: String.raw`^[^\n]*(?:${VM.source})|^[^\n]*rdp[^\n]*\n(?:windows vm|(?:freerdp: ?)?(?:127\.0\.0\.1|localhost):473\d\d)$`, remote: String.raw`^[^\n]*(?:${REMOTE.source})` };
-const EGO_LOOK = /^(?:\w*snapshot\w*|screenshot|title|url|textContent|innerText|inputValue|getAttribute|isVisible|isEnabled|isChecked|count|content|allTextContents|allInnerTexts)$/i;
+// Dismissing a dialog only cancels it, and a page it has stopped cannot be read before that.
+const EGO_LOOK = /^(?:dismissDialog|\w*snapshot\w*|screenshot|title|url|textContent|innerText|inputValue|getAttribute|isVisible|isEnabled|isChecked|count|content|allTextContents|allInnerTexts)$/i;
 const EGO_PLAIN = /^(?:locator|getBy\w+|first|last|nth|waitFor|waitForSelector|waitForTimeout|waitForLoadState|waitForURL|log|stringify|slice|trim|join|map|filter|if|for|await|async|return|String|Number)$/;
 type Environment = "remote" | "pixel" | "linux" | "winboat" | "web" | "shared";
 type Route = "ego-lite" | "AX" | "UIA" | "template" | "ocr" | "clipboard" | "general" | "bound";
@@ -526,6 +527,8 @@ export class Automation {
       return this.finish("stopped", undefined, d?.refused ? "PermissionDenied" : failed || p.route === "UIA" ? text : text.match(INTERVENED)?.[0]);
     }
     if (!error && p.route === "ego-lite" && d?.automation) return this.finish(d.automation.status);
+    // The input arrived and opened a dialog whose text this error quotes: the target is known and the dialog can be answered.
+    if (p.route === "ego-lite" && /\bPageDialogOpenedError\b/.test(text)) return this.finish("observed");
     if ((p.route === "bound" || p.route === "clipboard") && error && /step \d+: verification timeout\b/.test(text) && !/uncertain/i.test(text)) return this.finish("miss");
     // Those words in what a successful read shows ("Connection timed out" in a dialog) are content, like a denial above.
     if (failed || p.input && /AxUnconfirmed|partial delivery|\[aborted\]|timed out|delivery uncertain/i.test(text)) return this.finish(p.input ? "uncertain" : "miss");

@@ -394,6 +394,12 @@ test("shared tab and profile remain pinned after miss",async()=>{
   expect(web.call("ego_browser",{script:"console.log(await page.title())"})?.block).not.toBe(true);
   web.result("title");
   expect(web.call("ego_browser",{script:"await page.click('#b')"})?.block).not.toBe(true);
+  // 12-27: a confirm dialog locked the page, and every command that could answer it was refused.
+  web.result("PageDialogOpenedError: Runtime.evaluate cannot run while a JavaScript confirm dialog (\"승인할까요?\") is open",true);
+  expect(web.call("ego_browser",{script:"await page.acceptDialog()"})?.block).not.toBe(true);
+  web.result("PageUnresponsiveError: Page p1 did not answer",true);
+  expect(web.call("ego_browser",{script:"await page.acceptDialog()"})?.block).toBe(true);
+  expect(web.call("ego_browser",{script:"await page.dismissDialog(); console.log(await page.snapshot())"})?.block).not.toBe(true);
 });
 
 test("local browser frame screenshots bind one window without granting input", async () => {
