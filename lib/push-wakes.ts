@@ -2,6 +2,7 @@ import { sendFcmWakes, type WakeKind } from "./fcm-push";
 import { watchSessionChanges, type SessionChange } from "./global-events";
 import { processGlobal } from "./process-globals";
 import { getRpcSession } from "./rpc/registry";
+import { pendingNotice } from "./session-policy";
 
 /** A state must hold this long before it wakes a phone: a turn that goes on by itself, or a question answered at once, does not. */
 export const SETTLE_MS = 2_000;
@@ -32,8 +33,9 @@ function openQuestions(sessionId: string): string[] {
 
 /** The app shows one notification per session, so only the most pressing news is sent. */
 function dueKind(sessionId: string, { ended, reported }: SessionWake): WakeKind | null {
-  if (ended === "error") return "error";
-  return openQuestions(sessionId).some((id) => !reported.has(id)) ? "waiting" : ended;
+  const failed = ended === "error";
+  const waiting = !failed && getRpcSession(sessionId)?.getPendingUiRequests().some(({ id }) => !reported.has(id));
+  return pendingNotice(failed, waiting === true, ended === "finished");
 }
 
 function apply(wake: SessionWake, { sessionId, kind, after }: SessionChange): void {

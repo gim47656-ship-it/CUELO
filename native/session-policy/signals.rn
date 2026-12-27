@@ -1,0 +1,13 @@
+// A terminal error outranks an open question. An unanswered question is never a completion.
+pub fn pending(failed, waiting, finished) {
+    if failed { 3 } else if waiting { 2 } else if finished { 1 } else { 0 }
+}
+
+// State: 0 = unseen, 1 = idle, 2 = running, 3 = waiting, 4 = offline.
+// A push watcher also reports an interrupted wait, unlike the foreground client.
+pub fn activity(before, now, gained_question, completed, wake) {
+    if now == 3 && (before != 3 || gained_question) { 2 }
+    else if now == 4 && (before == 2 || (wake && before == 3)) { 3 }
+    else if before != 0 && now != 4 && completed { 1 }
+    else { 0 }
+}

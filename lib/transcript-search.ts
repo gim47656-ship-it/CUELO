@@ -2,6 +2,7 @@ import { open } from "node:fs/promises";
 import { collectBranchPath, collectDisplayEntries, type DisplayLink } from "./session-reader";
 import { OPENAI_PERSISTENT_HEADER, stripSuperModeHeader, SUPER_MODE_MARKER, superModeTask } from "./harness-contracts/super-mode";
 import { fileVersion } from "./session-response-cache";
+import { SearchRecords } from "./transcript-scan";
 
 /**
  * Bounded full-text search over saved session transcripts.
@@ -151,22 +152,15 @@ function remember(path: string, view: Projection, remaining: Admission) {
   }
 }
 
-type Link = DisplayLink & { activeLeafId?: string | null };
+type Link = DisplayLink & { activeLeafId?: string | null; scope: Scope };
 
 /** The tree link of one record; null for the session header and damaged lines. */
-function linkOf(raw: string, onText: (row: SearchLine) => void): Link | null {
-  let entry: unknown;
-  try {
-    entry = JSON.parse(raw);
-  } catch {
-    // A torn line is skipped like the session reader skips it.
-    return null;
-  }
+function linkOf(entry: unknown, onText: (row: SearchLine) => void): Link | null {
   if (!entry || typeof entry !== "object" || !("type" in entry) || !("id" in entry)) return null;
   const { type, id } = entry;
   if (typeof type !== "string" || type === "session" || typeof id !== "string") return null;
   const parentId = "parentId" in entry && typeof entry.parentId === "string" ? entry.parentId : null;
-  const link: Link = { type, id, parentId };
+  const link: Link = { type, id, parentId, scope: "other" };
   if ("firstKeptEntryId" in entry && typeof entry.firstKeptEntryId === "string") link.firstKeptEntryId = entry.firstKeptEntryId;
   if ("activeLeafId" in entry && (entry.activeLeafId === null || typeof entry.activeLeafId === "string")) {
     link.activeLeafId = entry.activeLeafId;
@@ -189,12 +183,15 @@ function linkOf(raw: string, onText: (row: SearchLine) => void): Link | null {
 }
 
 function branchScopes(links: Link[]) {
-  const branch = collectBranchPath(links, new Map(links.map((link) => [link.id, link])), links.at(-1)?.activeLeafId);
+  const byId = new Map<string, Link>();
+  for (const link of links) byId.set(link.id, link);
+  const branch = collectBranchPath(links, byId, links.at(-1)?.activeLeafId);
   const { displayed, hidden } = collectDisplayEntries(branch);
-  const scopes = new Map<string, Scope>();
-  for (const { id } of hidden) scopes.set(id, "hidden");
-  for (const { id } of displayed) scopes.set(id, "current");
-  return scopes;
+  // The branch contains the indexed links themselves. Reuse that index
+  // instead of allocating another map for every non-searchable entry.
+  for (const link of hidden) link.scope = "hidden";
+  for (const link of displayed) link.scope = "current";
+  return byId;
 }
 
 async function scanFile(
@@ -263,15 +260,15 @@ async function scanFile(
       if (size <= capacity) rows.push(row);
       else rows.length = 0;
     };
-    const visit = (line: string) => {
-      const link = linkOf(line, capture);
-      if (link) links.push(link);
-    };
-    const buffer = Buffer.alloc(Math.min(READ_CHUNK_BYTES, limits.maxBytes - result.scannedBytes));
-    const decoder = new TextDecoder();
+    const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, limits.maxBytes - result.scannedBytes));
+    const records = new SearchRecords();
     let lines = 0;
     let position = 0;
-    let pending = "";
+    const expired = () => lines++ % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline;
+    const visit = (entry: unknown) => {
+      const link = linkOf(entry, capture);
+      if (link) links.push(link);
+    };
     for (;;) {
       if (now() >= deadline) {
         stoppedBy = "time";
@@ -286,27 +283,19 @@ async function scanFile(
         ? await handle.read(buffer, 0, Math.min(buffer.length, remaining), position)
         : { bytesRead: 0 };
       if (!bytesRead) {
-        pending += decoder.decode();
-        if (pending) visit(pending);
+        visit(records.finish());
         break;
       }
       result.scannedBytes += bytesRead;
-      const chunk = pending + decoder.decode(buffer.subarray(0, bytesRead), { stream: true });
-      let start = 0;
-      for (let end = chunk.indexOf("\n", pending.length); end >= 0; end = chunk.indexOf("\n", start)) {
-        if (lines++ % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline) return unchecked;
-        visit(chunk.slice(start, end));
-        start = end + 1;
-      }
-      pending = chunk.slice(start);
+      if (!records.consume(buffer.subarray(0, bytesRead), visit, expired)) return unchecked;
       position += bytesRead;
     }
     if (stoppedBy === "time" || now() >= deadline) return unchecked;
     const scopes = branchScopes(links);
     if (now() >= deadline) return unchecked;
-    for (const hit of matches) hit.scope = scopes.get(hit.entryId) ?? "other";
+    for (const hit of matches) hit.scope = scopes.get(hit.entryId)?.scope ?? "other";
     if (!stoppedBy && size <= capacity && position === before.size && fileVersion(await handle.stat()) === version) {
-      for (const row of rows) row.scope = scopes.get(row.entryId) ?? "other";
+      for (const row of rows) row.scope = scopes.get(row.entryId)?.scope ?? "other";
       remember(session.path, { version, size, rows }, admission);
     }
     return finish();
