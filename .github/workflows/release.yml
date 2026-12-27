@@ -147,7 +147,9 @@ jobs:
   studio:
     needs: release
     if: needs.release.outputs.create == 'true'
-    runs-on: ubuntu-latest
+    # The binary needs at least the glibc it was built with. A newer runner image
+    # produced one that does not start on Ubuntu 24.04.
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
       contents: read
