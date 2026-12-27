@@ -143,13 +143,51 @@ jobs:
             core.setOutput('create', 'true');
             core.setOutput('body', body);
 
-  github-release:
+  # The companion apps pin these two archives by size and SHA-256 (studio.json).
+  studio:
     needs: release
+    if: needs.release.outputs.create == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
+    steps:
+      - name: Check out the released revision
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Build the renderer archives
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          bun native/studio/generate.mjs --release "$RUNNER_TEMP/studio"
+          git diff --exit-code -- public/studio
+      - name: Keep the archives for the release
+        uses: actions/upload-artifact@v4
+        with:
+          name: studio
+          path: ${{ runner.temp }}/studio
+          if-no-files-found: error
+          retention-days: 7
+
+  github-release:
+    needs: [release, studio]
     if: needs.release.outputs.create == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - name: Read the renderer archives
+        uses: actions/download-artifact@v4
+        with:
+          name: studio
+          path: studio
       - name: Publish the verified web source release
         uses: actions/github-script@v9
         env:
@@ -158,10 +196,20 @@ jobs:
           BODY: ${{ needs.release.outputs.body }}
         with:
           script: |
+            const fs = require('node:fs');
             const tag = `v${process.env.VERSION}`;
-            const { data: published } = await github.rest.repos.createRelease({
+            // Stay a draft until every file is attached, so no one sees a partial release.
+            const { data: draft } = await github.rest.repos.createRelease({
               ...context.repo, tag_name: tag, target_commitish: process.env.TARGET_SHA, name: `CUELO ${tag}`,
-              body: process.env.BODY, draft: false, prerelease: false, generate_release_notes: false, make_latest: 'legacy',
+              body: process.env.BODY, draft: true, prerelease: false, generate_release_notes: false,
+            });
+            for (const name of ['cuelo-studio-web.tar.gz', 'cuelo-studio-linux-x64.tar.gz', 'studio.json']) {
+              await github.rest.repos.uploadReleaseAsset({
+                ...context.repo, release_id: draft.id, name, data: fs.readFileSync(`studio/${name}`),
+              });
+            }
+            const { data: published } = await github.rest.repos.updateRelease({
+              ...context.repo, release_id: draft.id, draft: false, make_latest: 'legacy',
             });
             core.info(`Published: ${published.html_url}`);
 
