@@ -1362,6 +1362,48 @@ test("Task D: a backgrounded call takes the first later completion of its job, n
   assert.deepEqual([must(stepOf(reused, "b")).outcome, must(stepOf(reused, "b2")).outcome], ["unobserved", "passed"]);
 });
 
+test("a job named after its command settles the call that started it, by its own record", () => {
+  type Notice = { text: string; after: string; jobs?: unknown };
+  const derive = (entries: FlowEntry[], notices: Notice[] = [], live = false) => deriveWorkFlow(entries.map(([block]) => block), new Map(entries.flatMap(([block, value]): [string, ToolResultMessage][] => (value ? [[block.toolCallId, value]] : []))), live, [], undefined, notices);
+  const finalize: FlowEntry = [call("fin", "git_finalize", { files: ["a.ts"], message: "fix: a" }),
+    result("fin", "git_finalize", { stage: "pending", jobId: "git-finalize" }, false, "git_finalize job git-finalize started; the commit/push result will be delivered here.")];
+  const text = (head: string, body: string) => `<system-notice>\n${head}\nResume your work using the result below.\n${body}\n</system-notice>`;
+  const finished = (body: string, job: object): Notice => ({ text: text("Background job git-finalize has completed.", body), after: "fin", jobs: [{ jobId: "git-finalize", type: "eval", ...job }] });
+  const commit = (flow: WorkFlow) => [commitStepOf(flow, "fin").outcome, commitStepOf(flow, "fin").commit, commitStepOf(flow, "fin").refused];
+  assert.deepEqual(commit(derive([finalize], [], true)), ["running", null, undefined]);
+  assert.deepEqual(commit(derive([finalize])), ["unobserved", null, undefined]);
+  const pushed = `Committed and pushed ${SHA_043} to origin refs/heads/main.`;
+  assert.deepEqual(commit(derive([finalize], [finished(pushed, { status: "completed", toolResultDetails: { ok: true, stage: "complete", commitSha: SHA_043 } })])), ["done", SHA_043, undefined]);
+  assert.deepEqual(commit(derive([finalize], [finished("[refused by finalize-checks] Not executed.", { status: "completed", toolResultDetails: { ok: false, refused: { by: "finalize-checks" } } })])), ["unverified", null, true]);
+  assert.deepEqual(commit(derive([finalize], [finished("git_finalize failed at finalize-checks: exited 65", { status: "failed" })])), ["failed", null, undefined]);
+  const waited = (job: object): FlowEntry => [call("w", "wait", {}), result("w", "wait", { op: "wait", jobs: [{ id: "git-finalize", type: "eval", ...job }] })];
+  assert.deepEqual(commit(derive([finalize, waited({ status: "running" })], [], true)), ["running", null, undefined]);
+  assert.deepEqual(commit(derive([finalize, waited({ status: "completed", resultText: pushed, toolResultDetails: { ok: true, commitSha: SHA_043 } })])), ["done", SHA_043, undefined]);
+  assert.deepEqual(commit(derive([finalize, waited({ status: "failed", errorText: "git_finalize failed at cross-review" })])), ["failed", null, undefined]);
+  assert.deepEqual(commit(derive([finalize, waited({ status: "completed", toolResultDetails: { ok: true, commitSha: SHA_043 } })])), ["done", SHA_043, undefined]);
+  // Records that are only text say in their heading that the tool failed.
+  const proc: FlowEntry = [call("p", "read", { path: "proc://git-finalize" }), result("p", "read", {}, false, "1|git-finalize [eval] — failed\n2|connection reset")];
+  const shown: FlowEntry = [call("w", "wait", {}), result("w", "wait", {}, false, "## Completed (1)\n\n### git-finalize [eval] — failed\nError: connection reset")];
+  for (const entry of [proc, shown]) assert.equal(commit(derive([finalize, entry]))[0], "failed");
+  assert.equal(commit(derive([finalize], [{ text: text("Background job git-finalize has failed.", "connection reset"), after: "fin" }]))[0], "failed");
+  // A job the record names without its output is read from the text, next to one the record settles.
+  const build: FlowEntry = [call("b", "bash", { command: "bun run build" }), backgrounded("b", "bg_1")];
+  const mixed: FlowEntry = [call("w", "wait", {}), result("w", "wait", { jobs: [{ id: "git-finalize", status: "completed", toolResultDetails: { ok: true, commitSha: SHA_043 } }, { id: "bg_1", status: "completed" }] }, false,
+    "## Completed (2)\n\n### git-finalize [eval] — completed\n\n### bg_1 [bash] — completed\nLabel: build\n```\nbuilt\n\nCommand exited with code 0\n```")];
+  const together = derive([finalize, build, mixed]);
+  assert.deepEqual([commit(together)[0], must(stepOf(together, "b")).outcome], ["done", "passed"]);
+
+  // One notice for two commands: a heading may span lines, and lines about the length may follow the exit code.
+  const check = (id: string, job: string): FlowEntry => [call(id, "bash", { command: `bun test ${id}` }), result(id, "bash", { async: { state: "running", jobId: job, type: "bash" } }, false, `[backgrounded as ${job}, no deadline; result arrives as follow-up; never poll]`)];
+  const both = "2 background jobs have completed. Resume your work using the results below.\n\n── Job bun-test (bun test a\necho) ──\n3 pass\n\nCommand exited with code 0\nResult length: 31108 chars; full output at local://2.log\n\n── Job bun-test-2 (bun test b) ──\n1 fail\n\nCommand exited with code 1";
+  const flow = derive([check("a", "bun-test"), check("b", "bun-test-2")], [{ text: `<system-notice>\n${both}\n</system-notice>`, after: "b" }]);
+  assert.deepEqual([must(stepOf(flow, "a")).outcome, must(stepOf(flow, "b")).outcome], ["passed", "failed"]);
+  const single = (body: string) => must(stepOf(derive([check("a", "bun-test")], [{ text: text("Background job bun-test (bun test a) has completed.", body), after: "a" }]), "a")).outcome;
+  assert.equal(single("2 pass\n\nCommand exited with code 0"), "passed");
+  // An exit code quoted in the middle of the output is not the check's own.
+  assert.equal(single("Command exited with code 0\n1 fail\n[output truncated]"), "unobserved");
+});
+
 test("Task D: a run list proves the commit's CI only for a linked CI run that has completed", () => {
   const sha = (status: string, conclusion: string, headSha = SHA_C): FlowEntry => [
     bash("ci", `gh run list -R owner/CUELO-private --commit ${SHA_C} --workflow CI --json databaseId,status,conclusion,headSha`),

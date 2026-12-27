@@ -1165,20 +1165,25 @@ function readEvalCommit(block: ToolCallContent, result: ToolResultMessage | unde
 
 /**
  * 블록 밖에 기록되는 백그라운드 job 완료 통지(async-result custom 메시지)의 글과, 그 통지 바로 앞 도구 호출 id(앞에 없으면
- * null). 완료가 어느 호출 뒤에 기록됐는지는 그 자리로만 안다.
+ * null). 완료가 어느 호출 뒤에 기록됐는지는 그 자리로만 안다. `jobs`는 통지 details의 job 기록이다.
  */
 export interface JobNotice {
   text: string;
   after: string | null;
+  jobs?: unknown;
 }
 
-/** 백그라운드 job 하나의 완료 기록: job id, 그 job이 남긴 출력, 기록에 있으면 종료 코드. */
-interface JobCompletion { jobId: string; text: string; exitCode: number | null }
+/**
+ * 백그라운드 job 하나의 완료 기록: job id, 그 job이 남긴 출력, 기록에 있으면 종료 코드. `failed`는 도구가 오류로 끝난 것,
+ * `details`는 도구가 돌려준 결과 details(git_finalize의 `ok`, `commitSha`, `refused`)다.
+ */
+interface JobCompletion { jobId: string; text: string; exitCode: number | null; failed?: boolean; details?: object }
 
 /** 완료 기록으로 바꾼 결과(`resolveBackgroundResults`)의 details에 붙는 표시: 어느 job이, 어느 호출 뒤에 끝났다고 기록됐는지. */
 interface BackgroundJob { jobId: string; after: string }
 
-const JOB_ID = /^bg_\d+$/;
+/** 결과가 백그라운드 job으로 넘어갈 수 있는 도구. task는 빠진다: 발주 자체가 사건이고 에이전트의 완료는 따로 본다. */
+const JOB_TOOLS: ReadonlySet<string> = new Set(["bash", "eval", "git_finalize", "git_integrate"]);
 
 function readBackgroundJob(result: ToolResultMessage | undefined): BackgroundJob | null {
   const details = result?.details;
@@ -1187,70 +1192,88 @@ function readBackgroundJob(result: ToolResultMessage | undefined): BackgroundJob
   return typeof job.jobId === "string" && typeof job.after === "string" ? { jobId: job.jobId, after: job.after } : null;
 }
 
-/** 백그라운드로 넘어간 호출의 job id: 결과 details의 `async.jobId`, 없으면 「Backgrounded … as job bg_N」로 시작하는 결과 글. */
+/**
+ * 백그라운드로 넘어간 호출의 job id: 결과 details의 `async.jobId`, 게시 도구면 `stage: "pending"`과 함께 온 `jobId`, 둘 다 없으면
+ * 「Backgrounded … as job bg_N」로 시작하는 결과 글. id는 `bg_3`처럼 번호일 수도, `git-finalize-2`처럼 명령에서 딴 이름일 수도 있다.
+ */
 function launchedJob(result: ToolResultMessage): string | null {
   const details = result.details;
   const async: unknown = details && typeof details === "object" && "async" in details ? details.async : null;
-  if (async && typeof async === "object" && "jobId" in async && typeof async.jobId === "string" && JOB_ID.test(async.jobId)) return async.jobId;
+  if (async && typeof async === "object" && "jobId" in async && typeof async.jobId === "string" && async.jobId) return async.jobId;
+  if (details && typeof details === "object" && "stage" in details && details.stage === "pending" && "jobId" in details && typeof details.jobId === "string" && details.jobId) return details.jobId;
   const text = resultText(result).trimStart();
-  return text.startsWith("Backgrounded") ? /\bBackgrounded as job (bg_\d+)\b/.exec(text)?.[1] ?? null : null;
+  return text.startsWith("Backgrounded") ? /\bBackgrounded as job ([\w-]+)/.exec(text)?.[1] ?? null : null;
 }
 
-function completion(jobId: string, text: string): JobCompletion {
-  const footer = /Command exited with code (-?\d+)\s*$/.exec(text.trimEnd());
-  return { jobId, text, exitCode: footer ? Number(footer[1]) : null };
+/** `job`은 details의 job 기록이나 글 머리에 적힌 상태다. 종료 코드는 그 기록, 없으면 출력의 끝줄에서 읽는다. 하네스가 그 뒤에 붙인 길이와 시간 줄은 건너뛴다. */
+function completion(jobId: string, text: string, job: object = {}): JobCompletion {
+  const footer = /(?:^|\n)Command exited with code (-?\d+)(?:\n(?:Result length: .*|\[took .*\])?)*$/.exec(text.trimEnd());
+  const exitCode = "exitCode" in job && typeof job.exitCode === "number" ? job.exitCode : footer ? Number(footer[1]) : null;
+  const details = "toolResultDetails" in job && job.toolResultDetails && typeof job.toolResultDetails === "object" ? job.toolResultDetails : undefined;
+  return { jobId, text, exitCode, failed: "status" in job && job.status === "failed", details };
 }
 
-/** `wait` 결과의 끝난 job들: details.jobs에 출력이 실린 것, 없으면 글의 `### bg_N [bash] — completed` 절의 코드 블록. */
+/** `wait` 결과의 끝난 job들: details.jobs에 출력, 오류나 도구 결과가 실린 것, 거기에 아무것도 없으면 글의 `### bg_N [bash] — completed` 절의 코드 블록. */
 function readWaitCompletions(result: ToolResultMessage): JobCompletion[] {
   const details = result.details;
   const jobs: unknown = details && typeof details === "object" && "jobs" in details ? details.jobs : null;
+  // 기록에는 있지만 아무것도 실리지 않은 끝난 job. 이 job만 글에서 읽는다: 다른 job의 출력에도 같은 모양의 줄이 있을 수 있다.
+  const bare = new Set<string>();
   const recorded = (Array.isArray(jobs) ? jobs : []).flatMap((job: unknown): JobCompletion[] => {
-    if (!job || typeof job !== "object" || !("id" in job) || !("status" in job) || !("resultText" in job)) return [];
-    if (typeof job.id !== "string" || !JOB_ID.test(job.id) || (job.status !== "completed" && job.status !== "failed") || typeof job.resultText !== "string") return [];
-    const exitCode = "exitCode" in job && typeof job.exitCode === "number" ? job.exitCode : null;
-    return [{ ...completion(job.id, job.resultText), ...(exitCode === null ? {} : { exitCode }) }];
+    if (!job || typeof job !== "object" || !("id" in job) || !("status" in job)) return [];
+    if (typeof job.id !== "string" || (job.status !== "completed" && job.status !== "failed")) return [];
+    const text = "resultText" in job ? job.resultText : "errorText" in job ? job.errorText : undefined;
+    if (typeof text === "string") return [completion(job.id, text, job)];
+    if ("toolResultDetails" in job) return [completion(job.id, "", job)];
+    bare.add(job.id);
+    return [];
   });
-  if (recorded.length > 0) return recorded;
+  if (recorded.length > 0 && bare.size === 0) return recorded;
   const text = resultText(result);
-  const heads = [...text.matchAll(/^### (bg_\d+) \[\w+\] — (?:completed|failed)$/gm)];
-  return heads.map((head, index) => {
+  const heads = [...text.matchAll(/^### (\S+) \[\w+\] — (completed|failed)$/gm)];
+  const shown = heads.map((head, index) => {
     const start = (head.index ?? 0) + head[0].length;
     const section = text.slice(start, index + 1 < heads.length ? heads[index + 1].index : text.length);
     const open = section.indexOf("\n```\n");
     const close = section.lastIndexOf("\n```");
-    return completion(head[1], open >= 0 && close > open ? section.slice(open + 5, close) : "");
+    return completion(head[1], open >= 0 && close > open ? section.slice(open + 5, close) : "", { status: head[2] });
   });
+  return recorded.length > 0 ? [...recorded, ...shown.filter(({ jobId }) => bare.has(jobId))] : shown;
 }
 
-/** async-result 통지 글의 끝난 job들: 하나면 「Background job bg_N has completed…」 뒤, 여럿이면 `── Job bg_N (…) ──` 절마다. */
-function readNoticeCompletions(text: string): JobCompletion[] {
-  const body = text.replace(/^\s*<system-notice>\s*\n?/, "").replace(/\s*<\/system-notice>\s*$/, "");
-  const single = /^Background job (bg_\d+) has (?:completed|failed)\b[^\n]*(?:\n|$)/.exec(body);
-  if (single) return [completion(single[1], body.slice(single[0].length))];
-  const heads = [...body.matchAll(/^── Job (\S+) .*──$/gm)];
-  return heads.flatMap((head, index) => {
-    if (!JOB_ID.test(head[1])) return [];
+/**
+ * async-result 통지의 끝난 job들: 하나면 「Background job bg_N (…) has completed.」와 그다음 안내 줄 뒤, 여럿이면 `── Job bg_N (…) ──`
+ * 절마다. 괄호 안은 명령이라 여러 줄일 수 있다.
+ */
+function readNoticeCompletions(notice: JobNotice): JobCompletion[] {
+  const jobs: unknown[] = Array.isArray(notice.jobs) ? notice.jobs : [];
+  const recordOf = (id: string) => jobs.find((job): job is object => Boolean(job) && typeof job === "object" && "jobId" in (job as object) && (job as { jobId: unknown }).jobId === id);
+  const body = notice.text.replace(/^\s*<system-notice>\s*\n?/, "").replace(/\s*<\/system-notice>\s*$/, "");
+  const single = /^Background job (\S+)(?: \([\s\S]*?\))? has (completed|failed)\b[^\n]*(?:\n|$)(?:Resume your work[^\n]*(?:\n|$))?/.exec(body);
+  if (single) return [completion(single[1], body.slice(single[0].length), recordOf(single[1]) ?? { status: single[2] })];
+  const heads = [...body.matchAll(/^── Job (\S+) (?:\([\s\S]*?\) )?──$/gm)];
+  return heads.map((head, index) => {
     const start = (head.index ?? 0) + head[0].length;
-    return [completion(head[1], body.slice(start, index + 1 < heads.length ? heads[index + 1].index : body.length).replace(/^\n/, ""))];
+    return completion(head[1], body.slice(start, index + 1 < heads.length ? heads[index + 1].index : body.length).replace(/^\n/, ""), recordOf(head[1]));
   });
 }
 
 /** `read proc://bg_N`가 끝난 job을 보였으면(`1|bg_N [bash] — completed — …`) 줄 번호를 뗀 출력. */
 function readProcCompletion(block: ToolCallContent, result: ToolResultMessage): JobCompletion | null {
   const path = block.input.path;
-  const id = typeof path === "string" ? /^proc:\/\/(bg_\d+)$/.exec(path)?.[1] : undefined;
+  const id = typeof path === "string" ? /^proc:\/\/([\w-]+)$/.exec(path)?.[1] : undefined;
   if (!id) return null;
   const [head, ...lines] = resultText(result).split("\n");
-  if (!new RegExp(`^1\\|${id} \\[\\w+\\] — (?:completed|failed)\\b`).test(head)) return null;
-  return completion(id, lines.map((line) => line.replace(/^\d+\|/, "")).join("\n"));
+  const status = new RegExp(`^1\\|${id} \\[\\w+\\] — (completed|failed)\\b`).exec(head)?.[1];
+  return status ? completion(id, lines.map((line) => line.replace(/^\d+\|/, "")).join("\n"), { status }) : null;
 }
 
 /**
- * 턴의 도구 호출마다 판정에 쓸 결과. 백그라운드로 넘어간 bash·eval 호출은 그 뒤에 기록된 그 job의 첫 완료(`wait` 결과,
+ * 턴의 도구 호출마다 판정에 쓸 결과. 백그라운드로 넘어간 호출(`JOB_TOOLS`)은 그 뒤에 기록된 그 job의 첫 완료(`wait` 결과,
  * `read proc://bg_N`, async-result 통지)로 바꾼다 — 서버가 다시 떠 같은 id가 다시 쓰이면 새 실행이 그 뒤 완료를 받는다.
- * 완료 기록이 없는 백그라운드 호출은 결과가 없는 호출처럼 빠진다(진행 중 / 결과 미관측). job 상태 말(completed·failed)은
- * 판정에 쓰지 않는다 — 판정은 출력과 종료 코드로만 한다. 값에는 그 턴 호출의 결과만 있다.
+ * 완료 기록이 없는 백그라운드 호출은 결과가 없는 호출처럼 빠진다(진행 중 / 결과 미관측). bash의 job 상태 말(completed·failed)은
+ * 판정에 쓰지 않는다 — 판정은 출력과 종료 코드로만 한다. 종료 코드가 없는 다른 도구는 failed면 오류로 끝난 결과다.
+ * 값에는 그 턴 호출의 결과만 있다.
  */
 export function resolveBackgroundResults(
   blocks: readonly AssistantContentBlock[],
@@ -1258,7 +1281,7 @@ export function resolveBackgroundResults(
   notices: readonly JobNotice[] = [],
 ): Map<string, ToolResultMessage> {
   const resolved = new Map<string, ToolResultMessage>();
-  const waiting = new Map<string, { toolCallId: string; result: ToolResultMessage }>();
+  const waiting = new Map<string, { block: ToolCallContent; result: ToolResultMessage }>();
   const noticesAfter = new Map<string, JobNotice[]>();
   for (const notice of notices) {
     if (notice.after !== null) noticesAfter.set(notice.after, [...(noticesAfter.get(notice.after) ?? []), notice]);
@@ -1268,11 +1291,11 @@ export function resolveBackgroundResults(
       const launch = waiting.get(done.jobId);
       if (!launch) continue;
       waiting.delete(done.jobId);
-      resolved.set(launch.toolCallId, {
+      resolved.set(launch.block.toolCallId, {
         ...launch.result,
-        isError: false,
+        isError: launch.block.toolName !== "bash" && done.failed === true,
         content: [{ type: "text", text: done.text }],
-        details: { ...(done.exitCode === null ? {} : { exitCode: done.exitCode }), backgroundJob: { jobId: done.jobId, after } },
+        details: { ...done.details, ...(done.exitCode === null ? {} : { exitCode: done.exitCode }), backgroundJob: { jobId: done.jobId, after } },
       });
     }
   };
@@ -1280,14 +1303,14 @@ export function resolveBackgroundResults(
     if (!block || block.type !== "toolCall") continue;
     const result = toolResults.get(block.toolCallId);
     if (result) {
-      const job = block.toolName === "bash" || block.toolName === "eval" ? launchedJob(result) : null;
-      if (job) waiting.set(job, { toolCallId: block.toolCallId, result });
+      const job = JOB_TOOLS.has(block.toolName) ? launchedJob(result) : null;
+      if (job) waiting.set(job, { block, result });
       else resolved.set(block.toolCallId, result);
       if (block.toolName === "wait") settle(readWaitCompletions(result), block.toolCallId);
       const proc = block.toolName === "read" ? readProcCompletion(block, result) : null;
       if (proc) settle([proc], block.toolCallId);
     }
-    for (const notice of noticesAfter.get(block.toolCallId) ?? []) settle(readNoticeCompletions(notice.text), block.toolCallId);
+    for (const notice of noticesAfter.get(block.toolCallId) ?? []) settle(readNoticeCompletions(notice), block.toolCallId);
   }
   return resolved;
 }

@@ -90,7 +90,8 @@ export function collectJobNotices(messages: readonly AgentMessage[], from: numbe
       const text = typeof message.content === "string"
         ? message.content
         : message.content.map((block) => (block.type === "text" ? block.text : "")).join("\n");
-      notices.push({ text, after });
+      const { details } = message;
+      notices.push({ text, after, ...(details && typeof details === "object" && "jobs" in details ? { jobs: details.jobs } : {}) });
     }
   }
   return notices;
