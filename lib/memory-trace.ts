@@ -42,10 +42,12 @@ const CUSTOM_PREFIX = '{"type":"custom"';
 const MESSAGE_PREFIX = '{"type":"message"';
 const SESSION_PREFIX = '{"type":"session"';
 /** 이 보기가 읽는 custom·custom_message 종류. 나머지 custom 줄은 파싱하지 않는다. */
-const WANTED_CUSTOM_RE = /"customType"\s*:\s*"(memory_recall|mnemopi-recall|jev-runtime-advisory|docmap-route|autolearn-saved)"/;
+const WANTED_CUSTOM_RE = /"customType"\s*:\s*"(memory_recall|mnemopi-recall|mnemopi-recall-gated|jev-runtime-advisory|docmap-route|autolearn-saved)"/;
 const ROLE_RE = /"role"\s*:\s*"(\w+)"/;
 const TOOL_CALL_ID_RE = /"toolCallId"\s*:\s*"([^"]+)"/;
 const TRACED_TOOL_RE = /"name"\s*:\s*"(?:read|write|recall|reflect|learn|retain)"/;
+/** 저장을 미뤘다는 결과 줄. 저장된 것으로 세지 않는다. */
+const QUEUED_RE = { learn: /^\s*Lesson queued/m, retain: /^\s*\d+ memor(?:y|ies) queued/m };
 
 interface Line {
   type?: unknown;
@@ -303,6 +305,11 @@ export class MemoryTraceBuilder {
         this.addRecall(entryId, at, ids.map((id) => ({ id, preview: "" })));
         return;
       }
+      case "mnemopi-recall-gated": {
+        const number = (value: unknown) => (typeof value === "number" ? value : null);
+        this.addRecall(entryId, at, [], { similarity: number(data?.dense), threshold: number(data?.gate) });
+        return;
+      }
       case "jev-runtime-advisory": {
         const parsed = parseJevAdvisory(contentText(record.content));
         if (parsed) this.add({ kind: "jev", entryId, at, ...parsed });
@@ -350,12 +357,30 @@ export class MemoryTraceBuilder {
       if (!call && line.includes('"toolCommands"')) {
         record ??= parse(line);
         const commands = toolCommandDispatches(String(record?.message?.toolName ?? ""), record?.message);
-        for (const { tool, args, mode, exitCode } of commands) {
-          if (mode !== "execute" || exitCode !== 0 || (tool !== "recall" && tool !== "reflect")) continue;
-          this.explicit(
-            typeof record?.id === "string" ? record.id : "", time(record?.timestamp),
-            commands.length === 1 ? callId : null, tool, firstString(args ?? {}, ["query", "question", "q"]),
-          );
+        const entryId = typeof record?.id === "string" ? record.id : "";
+        const at = time(record?.timestamp);
+        for (const { tool, args = {}, inner, mode, exitCode } of commands) {
+          // 섞인 출력에서는 어느 명령의 글인지 가릴 수 없어 종료 코드와 명령 인자만 믿는다.
+          if (mode !== "execute" || exitCode !== 0) continue;
+          if (tool === "recall" || tool === "reflect") {
+            this.explicit(entryId, at, commands.length === 1 ? callId : null, tool, firstString(args, ["query", "question", "q"]));
+          } else if (tool === "session_recall") {
+            const hits = isRecord(inner) && typeof inner.hits === "number" ? inner.hits : null;
+            const query = firstString(args, ["query", "session_id"]);
+            this.add({ kind: "explicit-recall", entryId, at, target: tool, query: query ? clip(query, QUERY_PREVIEW_CHARS) : null, memories: [], hits });
+          } else if (tool === "memory_edit") {
+            const id = firstString(args, ["id"]);
+            const status = isRecord(inner) && typeof inner.status === "string" ? inner.status : null;
+            if (id && status !== "not_found") {
+              this.add({ kind: "memory-edit", entryId, at, op: firstString(args, ["op"]) ?? tool, memories: [{ id, preview: "" }], replacementId: firstString(args, ["replacement_id"]) });
+            }
+          } else if (tool === "learn" || tool === "retain") {
+            // 섞인 출력에서도 도구마다 문구가 달라, 미룬 쪽 도구의 저장만 뺀다.
+            if (QUEUED_RE[tool].test(contentText(record?.message?.content))) continue;
+            for (const text of savedTexts(tool, args)) {
+              if (text) this.add({ kind: "saved", entryId, at, source: tool, text: clip(text, SAVED_PREVIEW_CHARS) });
+            }
+          }
         }
         call = this.calls.get(callId);
       }
@@ -442,17 +467,12 @@ export class MemoryTraceBuilder {
           this.pend(callId, [step], { kind: "read", step });
         }
       } else if (name === "learn") {
-        const text = firstString(args, ["memory", "content", "text", "fact"]);
+        const [text] = savedTexts(name, args);
         if (!text) continue;
         const step: MemoryTraceSavedStep = { kind: "saved", entryId, at, source: name, text: clip(text, SAVED_PREVIEW_CHARS) };
         this.pend(callId, [step], { kind: "learn", step });
       } else if (name === "retain") {
-        // 코어 retain은 `items[].content`를 받는다. 항목 번호가 결과의 부분 저장 번호와 맞아야 하므로 빈 항목도 자리를 지킨다.
-        const items = Array.isArray(args.items) ? args.items : null;
-        const texts = items
-          ? items.map((item) => (isRecord(item) && typeof item.content === "string" && item.content.trim() ? item.content : null))
-          : [firstString(args, ["memory", "content", "text", "fact"])];
-        const steps = texts.map((text): MemoryTraceSavedStep | null => (text ? { kind: "saved", entryId, at, source: name, text: clip(text, SAVED_PREVIEW_CHARS) } : null));
+        const steps = savedTexts(name, args).map((text): MemoryTraceSavedStep | null => (text ? { kind: "saved", entryId, at, source: name, text: clip(text, SAVED_PREVIEW_CHARS) } : null));
         const present = steps.filter((step): step is MemoryTraceSavedStep => step !== null);
         if (present.length > 0) this.pend(callId, present, { kind: "retain", steps });
       }
@@ -475,23 +495,26 @@ export class MemoryTraceBuilder {
     if (request && callId) this.calls.set(callId, { kind: "explicit", step });
   }
 
-  private addRecall(entryId: string, at: number, memories: MemoryTraceMemoryRef[]): void {
+  private addRecall(entryId: string, at: number, memories: MemoryTraceMemoryRef[], withheld?: MemoryTraceRecallStep["withheld"]): void {
     for (const memory of memories) this.remember(memory);
     // 같은 회상이 `memory_recall`(글)과 `mnemopi-recall`(id)로 두 번 남는다. 요청 하나의 회상은 한 단계로 합친다.
     const target = this.pending ?? null;
     if (target) {
       mergeMemories(target.memories, memories);
+      if (withheld) target.withheld = withheld;
       return;
     }
-    this.pending = { kind: "recall", entryId, at, memories: [...memories] };
+    this.pending = { kind: "recall", entryId, at, memories: [...memories], ...(withheld && { withheld }) };
   }
 
   /** 모아 둔 회상을 진행 중인 요청에 붙인다. 요청이 아직 없으면 다음 사용자 메시지를 기다린다. */
   private flushPending(): void {
     if (!this.pending || !this.current) return;
     const existing = this.current.steps.find((step): step is MemoryTraceRecallStep => step.kind === "recall");
-    if (existing) mergeMemories(existing.memories, this.pending.memories);
-    else this.current.steps.push(this.pending);
+    if (existing) {
+      mergeMemories(existing.memories, this.pending.memories);
+      if (this.pending.withheld) existing.withheld = this.pending.withheld;
+    } else this.current.steps.push(this.pending);
     this.pending = null;
   }
 
@@ -563,6 +586,9 @@ export class MemoryTraceBuilder {
           case "saved":
             edge(req, node(savedNodeId(step.entryId, index), "memory", clip(step.text, 40), step.text), "saved");
             break;
+          case "memory-edit":
+            for (const memory of step.memories) edge(req, memoryNode(memory), "saved");
+            break;
           case "jev":
             break;
         }
@@ -593,6 +619,17 @@ function queryOf(content: unknown): string | null {
     // 평문 질의.
   }
   return content;
+}
+
+/**
+ * `learn`·`retain` 인자에 적힌 글. 코어 retain은 `items[].content`를 받는다. 항목 번호가 결과의 부분 저장
+ * 번호와 맞아야 하므로 빈 항목도 자리를 지킨다.
+ */
+function savedTexts(tool: "learn" | "retain", args: Record<string, unknown>): (string | null)[] {
+  if (tool === "retain" && Array.isArray(args.items)) {
+    return args.items.map((item) => (isRecord(item) && typeof item.content === "string" && item.content.trim() ? item.content : null));
+  }
+  return [firstString(args, ["memory", "content", "text", "fact"])];
 }
 
 /** 그래프 라벨용 짧은 경로: 상위 폴더 하나와 파일 이름. HANDOFF.md·main.md처럼 흔한 이름도 구별된다. */

@@ -1,7 +1,7 @@
 /**
  * 기억 추적 응답의 모양과 그래프 노드 id. 서버 모듈을 끌어오지 않아 화면 쪽도 그대로 가져다 쓴다.
  */
-export type MemoryTraceStepKind = "recall" | "jev" | "docmap" | "edit-lesson" | "explicit-recall" | "doc-read" | "saved";
+export type MemoryTraceStepKind = "recall" | "jev" | "docmap" | "edit-lesson" | "explicit-recall" | "doc-read" | "saved" | "memory-edit";
 
 export interface MemoryTraceMemoryRef {
   id: string;
@@ -19,6 +19,8 @@ interface StepBase {
 export interface MemoryTraceRecallStep extends StepBase {
   kind: "recall";
   memories: MemoryTraceMemoryRef[];
+  /** 찾은 기억이 요청과 멀어 자동으로 넣지 않았다. 유사도와 문턱은 기록에 있을 때만 숫자다. */
+  withheld?: { similarity: number | null; threshold: number | null };
 }
 
 export interface MemoryTraceJevBucket {
@@ -59,10 +61,12 @@ export interface MemoryTraceEditLessonStep extends StepBase {
 
 export interface MemoryTraceExplicitRecallStep extends StepBase {
   kind: "explicit-recall";
-  /** `xd://recall`, `xd://reflect`, `memory://<id>`, 또는 도구 이름(recall·reflect). */
+  /** `xd://recall`, `xd://reflect`, `memory://<id>`, 또는 도구 이름(recall·reflect·session_recall). */
   target: string;
   query: string | null;
   memories: MemoryTraceMemoryRef[];
+  /** 지난 대화 검색(session_recall)이 찾은 대화 수. 기억 검색에는 없고, 기록에 수가 없으면 null이다. */
+  hits?: number | null;
 }
 
 export interface MemoryTraceDocReadStep extends StepBase {
@@ -79,6 +83,15 @@ export interface MemoryTraceSavedStep extends StepBase {
   text: string;
 }
 
+/** 저장된 기억을 고치거나 무효로 하거나 지운 일. */
+export interface MemoryTraceMemoryEditStep extends StepBase {
+  kind: "memory-edit";
+  /** `memory_edit`의 op(update·forget·invalidate). */
+  op: string;
+  memories: MemoryTraceMemoryRef[];
+  replacementId: string | null;
+}
+
 export type MemoryTraceStep =
   | MemoryTraceRecallStep
   | MemoryTraceJevStep
@@ -86,7 +99,8 @@ export type MemoryTraceStep =
   | MemoryTraceEditLessonStep
   | MemoryTraceExplicitRecallStep
   | MemoryTraceDocReadStep
-  | MemoryTraceSavedStep;
+  | MemoryTraceSavedStep
+  | MemoryTraceMemoryEditStep;
 
 export interface MemoryTraceRequest {
   entryId: string;

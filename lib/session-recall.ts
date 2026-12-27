@@ -171,11 +171,16 @@ export function parseRecallRequest(raw: unknown, limits: SessionRecallLimits = S
   if (maskSecrets(trimmed).count > 0) {
     throw new SessionRecallError("query looks like a credential; search for the words around it instead.");
   }
-  const terms = [...new Set(trimmed.toLowerCase().split(/\s+/).filter(Boolean))];
+  const terms = [...new Set(trimmed.toLowerCase().split(/\s+/).filter(Boolean).map(withoutParticle))];
   if (terms.length > limits.maxQueryTerms) {
     throw new SessionRecallError(`query is limited to ${limits.maxQueryTerms} words.`);
   }
   return { mode: "search", terms, scope, includeArchived, offset: parsed.data.offset };
+}
+
+/** Matching is by substring, so `배포를` would miss `배포는`. Two syllables must remain, or a short noun ending in one is cut. */
+function withoutParticle(term: string): string {
+  return term.replace(/^(.*?[가-힣]{2})(?:에서|으로|에게|한테|부터|까지|을|를|은|는|이|가|의|에|로|과|와|도|만)$/, "$1");
 }
 
 // ---------------------------------------------------------------------------

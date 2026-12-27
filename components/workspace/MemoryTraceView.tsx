@@ -13,6 +13,7 @@ import {
   type MemoryTraceEdge,
   type MemoryTraceMemoryRef,
   type MemoryTraceNode,
+  type MemoryTraceRecallStep,
   type MemoryTraceRequest,
 } from "@/lib/memory-trace-types";
 import { PanelHeader } from "./PanelHeader";
@@ -102,13 +103,15 @@ interface RequestFlow {
   index: number;
   request: MemoryTraceRequest;
   recalled: MemoryTraceMemoryRef[];
-  explicit: { target: string; query: string | null; memories: MemoryTraceMemoryRef[] }[];
+  withheld: MemoryTraceRecallStep["withheld"];
+  explicit: { target: string; query: string | null; memories: MemoryTraceMemoryRef[]; hits?: number | null }[];
   verdicts: Map<string, { short: string; label: string }>;
   jev: { buckets: { label: string; shortLabel: string; ids: string[] }[]; unknown: number | null; unrelated: number | null }[];
   candidates: { path: string; status: string | null; map: string | null; scope: string | null; opened: boolean }[];
   docs: DocRead[];
   lessons: { file: string; memories: MemoryTraceMemoryRef[] }[];
   saved: { nodeId: string; source: "autolearn" | "learn" | "retain"; text: string }[];
+  edited: { op: string; memory: MemoryTraceMemoryRef; replacementId: string | null }[];
   counts: Record<Stage, number>;
   happened: Record<Stage, boolean>;
 }
@@ -118,6 +121,7 @@ function buildFlow(request: MemoryTraceRequest, index: number): RequestFlow {
     index,
     request,
     recalled: [],
+    withheld: undefined,
     explicit: [],
     verdicts: new Map(),
     jev: [],
@@ -125,6 +129,7 @@ function buildFlow(request: MemoryTraceRequest, index: number): RequestFlow {
     docs: [],
     lessons: [],
     saved: [],
+    edited: [],
     counts: { recall: 0, jev: 0, docmap: 0, docs: 0, lessons: 0, saved: 0 },
     happened: { recall: false, jev: false, docmap: false, docs: false, lessons: false, saved: false },
   };
@@ -133,6 +138,7 @@ function buildFlow(request: MemoryTraceRequest, index: number): RequestFlow {
   request.steps.forEach((step, stepIndex) => {
     switch (step.kind) {
       case "recall":
+        flow.withheld ??= step.withheld;
         for (const memory of step.memories) {
           if (recallIds.has(memory.id)) continue;
           recallIds.add(memory.id);
@@ -140,7 +146,7 @@ function buildFlow(request: MemoryTraceRequest, index: number): RequestFlow {
         }
         break;
       case "explicit-recall":
-        flow.explicit.push({ target: step.target, query: step.query, memories: step.memories });
+        flow.explicit.push({ target: step.target, query: step.query, memories: step.memories, hits: step.hits });
         for (const memory of step.memories) recallIds.add(memory.id);
         break;
       case "jev":
@@ -169,6 +175,9 @@ function buildFlow(request: MemoryTraceRequest, index: number): RequestFlow {
       case "saved":
         flow.saved.push({ nodeId: savedNodeId(step.entryId, stepIndex), source: step.source, text: step.text });
         break;
+      case "memory-edit":
+        for (const memory of step.memories) flow.edited.push({ op: step.op, memory, replacementId: step.replacementId });
+        break;
     }
   });
   flow.docs = [...docs.values()];
@@ -178,16 +187,16 @@ function buildFlow(request: MemoryTraceRequest, index: number): RequestFlow {
     docmap: flow.candidates.length,
     docs: flow.docs.length,
     lessons: flow.lessons.reduce((sum, item) => sum + item.memories.length, 0),
-    saved: flow.saved.length,
+    saved: flow.saved.length + flow.edited.length,
   };
   // 칸이 찼는지는 수가 아니라 그 단계가 있었는지로 본다. 결과 없는 회상·전부 무관인 JEV 대조도 보여야 한다.
   flow.happened = {
-    recall: flow.recalled.length > 0 || flow.explicit.length > 0,
+    recall: flow.recalled.length > 0 || flow.withheld !== undefined || flow.explicit.length > 0,
     jev: flow.jev.length > 0,
     docmap: flow.candidates.length > 0,
     docs: flow.docs.length > 0,
     lessons: flow.lessons.length > 0,
-    saved: flow.saved.length > 0,
+    saved: flow.saved.length > 0 || flow.edited.length > 0,
   };
   return flow;
 }
@@ -200,7 +209,7 @@ function stageOfNode(flow: RequestFlow, nodeId: string): Stage | null {
   if (flow.lessons.some((item) => fileNodeId(item.file) === nodeId || docNodeId(item.file) === nodeId || memoryIn(item.memories))) return "lessons";
   if (flow.docs.some((doc) => docNodeId(doc.path) === nodeId)) return "docs";
   if (flow.candidates.some((item) => docNodeId(item.path) === nodeId)) return "docmap";
-  if (flow.saved.some((item) => item.nodeId === nodeId)) return "saved";
+  if (flow.saved.some((item) => item.nodeId === nodeId) || memoryIn(flow.edited.map((item) => item.memory))) return "saved";
   if ([...flow.verdicts.keys()].some((id) => memoryNodeId(id) === nodeId)) return "jev";
   return null;
 }
@@ -499,6 +508,15 @@ function StageDetail({ flow, stage, focusNode }: { flow: RequestFlow; stage: Sta
               </ul>
             </div>
           )}
+          {flow.recalled.length === 0 && flow.withheld && (
+            <div className={styles.group}>
+              <h4 className={styles.groupTitle}>{t("memoryTrace.autoRecall")}</h4>
+              <p className={styles.itemMeta}>
+                {t("memoryTrace.withheld")}
+                {flow.withheld.similarity !== null && flow.withheld.threshold !== null && ` ${t("memoryTrace.withheldScore", { similarity: flow.withheld.similarity.toFixed(3), threshold: flow.withheld.threshold.toFixed(3) })}`}
+              </p>
+            </div>
+          )}
           {flow.explicit.map((item, index) => (
             <div className={styles.group} key={`${item.target}-${index}`}>
               <h4 className={styles.groupTitle}>
@@ -506,7 +524,9 @@ function StageDetail({ flow, stage, focusNode }: { flow: RequestFlow; stage: Sta
                 <code className={styles.groupCode}>{item.target}</code>
               </h4>
               {item.query && <p className={styles.query}>{t("memoryTrace.query")} · {item.query}</p>}
-              {item.memories.length === 0 ? (
+              {item.hits !== undefined ? (
+                <p className={styles.itemMeta}>{item.hits === null ? t("memoryTrace.sessionRead") : t("memoryTrace.sessionHits", { count: item.hits })}</p>
+              ) : item.memories.length === 0 ? (
                 <p className={styles.itemMeta}>{t("memoryTrace.noResults")}</p>
               ) : (
                 <ul className={styles.items}>
@@ -611,6 +631,16 @@ function StageDetail({ flow, stage, focusNode }: { flow: RequestFlow; stage: Sta
                 <Badge size="medium" variant="weak" tone="neutral">{item.source === "autolearn" ? t("memoryTrace.savedAuto") : item.source}</Badge>
               </div>
               <p className={styles.itemText}>{plainText(item.text)}</p>
+            </li>
+          ))}
+          {flow.edited.map((item, index) => (
+            <li key={`${item.memory.id}-${index}`} className={styles.item} data-node={memoryNodeId(item.memory.id)} data-focused={focusNode === memoryNodeId(item.memory.id) ? "true" : undefined}>
+              <div className={styles.itemHead}>
+                <Badge size="medium" variant="weak" tone="neutral">{t(item.op === "forget" ? "memoryTrace.editForget" : item.op === "invalidate" ? "memoryTrace.editInvalidate" : "memoryTrace.editUpdate")}</Badge>
+                <code className={styles.memoryId}>{item.memory.id}</code>
+              </div>
+              {item.memory.preview && <p className={styles.itemText}>{plainText(item.memory.preview)}</p>}
+              {item.replacementId && <p className={styles.itemMeta}>{t("memoryTrace.replacedBy", { id: item.replacementId })}</p>}
             </li>
           ))}
         </ul>
