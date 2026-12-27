@@ -162,6 +162,7 @@
         "install.test.mjs",
         "instrumentation.ts",
         "lib/",
+        "native/",
         "next.config.ts",
         "package.json",
         "postcss.config.mjs",
