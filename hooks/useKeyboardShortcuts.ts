@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useLayoutEffect } from "react";
 import { WORKSPACE_VIEW_IDS, type WorkspaceViewId } from "@/lib/workspace-layout";
+import { escape_action, workspace_shortcut } from "@/lib/native/navigation.rules";
 
 // ChatWindow registers the current run's abort action here. AppShell gets the
 // first chance to dismiss its own transient layer before abort is considered.
@@ -65,6 +66,26 @@ export interface UseGlobalKeyboardShortcutsOptions {
   enabled?: boolean;
 }
 
+// Action ordinals are shared with navigation.rn. Keep DOM access and handler
+// availability local: an unavailable command must not swallow the keystroke.
+enum Shortcut { None, Palette, Navigator, Resources, View, Cycle, Dock, Session, NewSession }
+
+function fallbackShortcut(event: KeyboardEvent, key: string, cycle: number, dock: boolean, enabled: boolean, captured: boolean) {
+  if (!enabled || captured) return Shortcut.None;
+  if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+    if (event.shiftKey) return cycle ? Shortcut.Cycle : Shortcut.None;
+    if (key === "k") return Shortcut.Palette;
+    if (key === "b") return Shortcut.Navigator;
+    if (key === "u") return Shortcut.Resources;
+    if (/^[1-7]$/.test(key)) return Shortcut.View;
+  } else if (event.altKey && !event.metaKey) {
+    if (event.ctrlKey) return key === "n" ? Shortcut.NewSession : Shortcut.None;
+    if (dock && !event.shiftKey) return Shortcut.Dock;
+    if (event.key === "ArrowUp" || event.key === "ArrowDown") return Shortcut.Session;
+  }
+  return Shortcut.None;
+}
+
 export function handleGlobalKeyboardShortcut(
   event: KeyboardEvent,
   options: UseGlobalKeyboardShortcutsOptions,
@@ -79,87 +100,81 @@ export function handleGlobalKeyboardShortcut(
   ) {
     return false;
   }
+  if (event.key !== "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey) return false;
   const target = event.target;
   const targetElement = typeof Element !== "undefined" && target instanceof Element ? target : null;
-  const editable = Boolean(targetElement?.closest("input, textarea, select, [contenteditable='true']"));
+  const editable = () => Boolean(targetElement?.closest("input, textarea, select, [contenteditable='true']"));
 
   if (event.key === "Escape") {
-    if (targetElement?.closest(ESCAPE_LAYER_SELECTOR)) return false;
-    if (options.onEscape?.()) {
+    const layer = Boolean(targetElement?.closest(ESCAPE_LAYER_SELECTOR));
+    const editing = editable();
+    const dismissed = !layer && Boolean(options.onEscape?.());
+    const dialog = Boolean(targetElement?.closest(DIALOG_SELECTOR));
+    const action = escape_action(+layer, +dismissed, +editing, +dialog, Number(!!globalAbortHandler))
+      ?? (layer ? 0 : dismissed ? 1 : editing || dialog || !globalAbortHandler ? 0 : 2);
+    if (action === 1) {
       event.preventDefault();
       event.stopPropagation();
       return true;
     }
-    if (editable || targetElement?.closest(DIALOG_SELECTOR) || !globalAbortHandler) return false;
+    if (action !== 2 || !globalAbortHandler) return false;
     event.preventDefault();
     globalAbortHandler();
     return true;
   }
 
-  if (targetElement?.closest(KEY_CAPTURE_SELECTOR)) return false;
-  if (options.enabled === false) return false;
+  const captured = Boolean(targetElement?.closest(KEY_CAPTURE_SELECTOR));
+  const enabled = options.enabled !== false;
   const key = event.key.toLowerCase();
-  const primary = (event.ctrlKey || event.metaKey) && !event.altKey;
-  if (primary && !event.shiftKey && key === "k") {
-    if (!options.onToggleCommandPalette) return false;
+  const code = event.key === "ArrowUp" ? 128 : event.key === "ArrowDown" ? 129
+    : key.length === 1 && key.charCodeAt(0) < 128 ? key.charCodeAt(0) : 0;
+  const modifiers = (event.ctrlKey ? 1 : 0) | (event.metaKey ? 2 : 0) | (event.shiftKey ? 4 : 0) | (event.altKey ? 8 : 0);
+  const cycle = event.code === "Period" ? 1 : event.code === "Comma" ? -1 : 0;
+  let dock: (() => void) | undefined;
+  if (options.dockActions && modifiers === 8 && !event.getModifierState?.("AltGraph")
+    && !targetElement?.closest(`${DIALOG_SELECTOR}, ${ESCAPE_LAYER_SELECTOR}`)
+    && (!editable() || targetElement?.closest("[data-chat-composer]"))) {
+    // Option may produce a symbol or a dead key. Only use physical codes for
+    // uncomposed Korean keys; otherwise respect the character being typed.
+    const korean = /^[ㄱ-ㅎㅏ-ㅣ]$/.test(key);
+    const shortcut = DOCK_SHORTCUTS.find((entry) => korean
+      ? event.code === `Key${entry.key}` : key === entry.key.toLowerCase());
+    dock = shortcut && options.dockActions[shortcut.action];
+  }
+  const action = workspace_shortcut(code, modifiers, cycle, Number(!!dock), +enabled, +captured)
+    ?? fallbackShortcut(event, key, cycle, !!dock, enabled, captured);
+  const toggle = action === Shortcut.Palette ? options.onToggleCommandPalette
+    : action === Shortcut.Navigator ? options.onToggleNavigator
+    : action === Shortcut.Resources ? options.onToggleResources : undefined;
+  if (toggle) {
     event.preventDefault();
-    options.onToggleCommandPalette();
+    toggle.call(options);
     return true;
   }
-  if (primary && !event.shiftKey && key === "b") {
-    if (!options.onToggleNavigator) return false;
-    event.preventDefault();
-    options.onToggleNavigator();
-    return true;
-  }
-  if (primary && !event.shiftKey && key === "u") {
-    if (!options.onToggleResources) return false;
-    event.preventDefault();
-    options.onToggleResources();
-    return true;
-  }
-
-  // Chrome/Edge reserve Ctrl+1..4 for browser tabs. Keep these as best-effort
-  // aliases only; the auxiliary panel's tabs and the non-reserved cycle action
-  // below are the reliable paths.
-  if (primary && !event.shiftKey && /^[1-7]$/.test(key)) {
-    if (!options.onSelectView) return false;
+  // Chrome/Edge reserve Ctrl+1..4 for browser tabs. Keep these as best-effort aliases.
+  if (action === Shortcut.View && options.onSelectView) {
     const view = WORKSPACE_VIEW_IDS[Number(key) - 1];
     if (!view) return false;
     event.preventDefault();
     options.onSelectView(view);
     return true;
   }
-  if (primary && event.shiftKey && (event.code === "Period" || event.code === "Comma")) {
-    if (!options.onCycleView) return false;
+  if (action === Shortcut.Cycle && cycle && options.onCycleView) {
     event.preventDefault();
-    options.onCycleView(event.code === "Period" ? 1 : -1);
+    options.onCycleView(cycle);
     return true;
   }
-  if (
-    options.dockActions && event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
-    && !event.getModifierState?.("AltGraph") && !targetElement?.closest(`${DIALOG_SELECTOR}, ${ESCAPE_LAYER_SELECTOR}`)
-    && (!editable || targetElement?.closest("[data-chat-composer]"))
-  ) {
-    // Option may produce a symbol or a dead key. Only use physical codes for
-    // uncomposed Korean keys; otherwise respect the character being typed.
-    const shortcut = DOCK_SHORTCUTS.find((entry) => /^[ㄱ-ㅎㅏ-ㅣ]$/.test(key)
-      ? event.code === `Key${entry.key}` : key === entry.key.toLowerCase());
-    const action = shortcut && options.dockActions[shortcut.action];
-    if (action) {
-      event.preventDefault();
-      if (!event.repeat) action();
-      return true;
-    }
+  if (action === Shortcut.Dock && dock) {
+    event.preventDefault();
+    if (!event.repeat) dock();
+    return true;
   }
-  if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
-    if (!options.onNavigateSession) return false;
+  if (action === Shortcut.Session && options.onNavigateSession) {
     event.preventDefault();
     options.onNavigateSession(event.key === "ArrowUp" ? -1 : 1);
     return true;
   }
-  if (event.ctrlKey && event.altKey && !event.metaKey && key === "n") {
-    if (!options.activeCwd || !options.onNewSession) return false;
+  if (action === Shortcut.NewSession && options.activeCwd && options.onNewSession) {
     event.preventDefault();
     options.onNewSession(options.activeCwd);
     return true;

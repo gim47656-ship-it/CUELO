@@ -1,6 +1,7 @@
 import { hostInfo, maintenanceState, PROTOCOL_VERSION, serverVersion, type HostInfo, type MaintenanceState } from "./client-contract";
 import { liveSessionStates, type LiveSessionState } from "./inbox";
 import { subscribeUpdateMaintenance } from "./maintenance-heartbeat";
+import { sessionChanges } from "./native/runs.rules";
 import { subscribeRunningChange } from "./rpc/registry";
 import { createSseStream } from "./rpc/sse";
 
@@ -33,10 +34,14 @@ export interface SessionChangedEvent extends LiveSessionIds {
 const IDLE: LiveSessionState = { running: false, pendingUiCount: 0 };
 
 function changeKinds(before: LiveSessionState, after: LiveSessionState): SessionChangeKind[] {
+  const flags = sessionChanges(+before.running, +after.running, before.pendingUiCount, after.pendingUiCount)
+    ?? ((before.running === after.running ? 0 : after.running ? 1 : 8)
+      | (before.pendingUiCount === after.pendingUiCount ? 0 : after.pendingUiCount > 0 ? 2 : 4));
   const kinds: SessionChangeKind[] = [];
-  if (!before.running && after.running) kinds.push("started");
-  if (before.pendingUiCount !== after.pendingUiCount) kinds.push(after.pendingUiCount > 0 ? "waiting" : "waiting_cleared");
-  if (before.running && !after.running) kinds.push("stopped");
+  if (flags & 1) kinds.push("started");
+  if (flags & 2) kinds.push("waiting");
+  if (flags & 4) kinds.push("waiting_cleared");
+  if (flags & 8) kinds.push("stopped");
   return kinds;
 }
 

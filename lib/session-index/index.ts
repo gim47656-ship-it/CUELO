@@ -18,6 +18,8 @@ import { Database, SQLiteError } from "bun:sqlite";
 import { closeSync, fstatSync, openSync, readSync, statSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import { setImmediate as yieldEventLoop } from "node:timers/promises";
+import { isUtf8 } from "node:buffer";
+import { ingestPlan } from "../native/records";
 import { projectLine } from "./project";
 
 const INDEX_VERSION = 6;
@@ -40,7 +42,20 @@ const isBusy = (error: unknown): error is SQLiteError => error instanceof SQLite
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** Projected entries of the lines in `bytes` (split as in the module comment), skipping lines the scan would skip. */
-function* projectLines(bytes: Buffer): Generator<unknown> {
+function* projectLines(bytes: Buffer, plan: Uint32Array | null = null): Generator<unknown> {
+  if (plan) {
+    for (let i = 1; i < plan.length; i += 5) {
+      const start = plan[i], end = plan[i + 1], raw = plan[i + 2], stop = plan[i + 3];
+      // Lossy decoding changes raw byte counts and fingerprints. Only skip
+      // a payload when the original bytes are well-formed UTF-8.
+      const entry = raw && isUtf8(bytes.subarray(start, end))
+        ? projectLine(bytes.toString("utf8", start, raw) + "null" + bytes.toString("utf8", stop, end),
+          { raw: bytes.subarray(raw, stop), chars: plan[i + 4] })
+        : projectLine(decoder.decode(bytes.subarray(start, end)));
+      if (entry !== undefined) yield entry;
+    }
+    return;
+  }
   let lf = -2;
   let cr = -2;
   for (let start = 0; start <= bytes.length; ) {
@@ -75,8 +90,9 @@ function* readDirect(path: string): Generator<unknown> {
       }
       position += n;
       const bytes = Buffer.concat([carry, chunk.subarray(0, n)]);
-      const cut = lineEnd(bytes);
-      yield* projectLines(bytes.subarray(0, cut));
+      const plan = ingestPlan(bytes);
+      const cut = plan?.[0] ?? lineEnd(bytes);
+      yield* projectLines(bytes.subarray(0, cut), plan);
       carry = bytes.subarray(cut);
     }
   } finally {
@@ -236,17 +252,19 @@ export function openSessionIndex(path = ":memory:"): SessionIndex {
         }
 
         let bytes = read(offset, Math.min(CHUNK_BYTES, st.size - offset));
-        let cut = lineEnd(bytes);
+        let plan = ingestPlan(bytes);
+        let cut = plan?.[0] ?? lineEnd(bytes);
         // A line longer than a chunk: keep reading until it ends or the file does.
         while (cut === 0 && offset + bytes.length < st.size) {
           const more = read(offset + bytes.length, Math.min(CHUNK_BYTES, st.size - offset - bytes.length));
           if (!more.length) break;
           bytes = Buffer.concat([bytes, more]);
           // Measured on the joined bytes: a U+2028/U+2029 may straddle the two reads.
-          cut = lineEnd(bytes);
+          plan = ingestPlan(bytes);
+          cut = plan?.[0] ?? lineEnd(bytes);
         }
         const done = !failure && offset + bytes.length >= st.size;
-        const complete = Array.from(projectLines(bytes.subarray(0, cut)), (entry) => JSON.stringify(entry));
+        const complete = Array.from(projectLines(bytes.subarray(0, cut), plan), (entry) => JSON.stringify(entry));
         const provisional = done ? Array.from(projectLines(bytes.subarray(cut)), (entry) => JSON.stringify(entry)) : [];
         const next = extendPrefix(prefix, bytes.subarray(0, cut));
         const from = lines;

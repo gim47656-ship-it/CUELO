@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect } from "react";
+import { scrollFollow } from "@/lib/native/render";
 import { PROGRAMMATIC_SCROLL_IGNORE_MS, USER_SCROLL_INTENT_MS, AUTO_FOLLOW_BOTTOM_THRESHOLD_PX, SCROLL_KEYS } from "./helpers";
 import type { SessionStateApi } from "./useSessionState";
 import type { SessionLoadingApi } from "./useSessionLoading";
@@ -94,15 +95,10 @@ export function useAutoFollow(ctx: SessionStateApi & SessionLoadingApi & Session
     // streaming chunk, so during a stream it is always open. Honour a scroll
     // the user actually drove (wheel/touch/pointer/keys) regardless of it,
     // otherwise following could never be paused mid-turn.
-    const userDriven = Date.now() <= userScrollIntentUntilRef.current;
-    if (!userDriven && Date.now() < ignoreProgrammaticScrollUntilRef.current) return;
-    if (distanceFromBottom <= AUTO_FOLLOW_BOTTOM_THRESHOLD_PX) {
-      setAutoFollow(true);
-      return;
-    }
-    if (userDriven) {
-      setAutoFollow(false);
-    }
+    const now = Date.now();
+    const follow = scrollFollow(distanceFromBottom, AUTO_FOLLOW_BOTTOM_THRESHOLD_PX,
+      now <= userScrollIntentUntilRef.current, now < ignoreProgrammaticScrollUntilRef.current);
+    if (follow !== 0) setAutoFollow(follow > 0);
   }, [setAutoFollow, agentRunningRef, bashRunningRef, ignoreProgrammaticScrollUntilRef, middleScrollRef, scrollContainerRef, userScrollIntentUntilRef]);
 
   return {

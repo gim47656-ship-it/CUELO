@@ -13,7 +13,10 @@ try {
   ], { cwd: import.meta.dirname, stdio: "inherit" });
   const wasm = readFileSync(path);
   const source = `// Generated with rustc 1.100.0 by bun native/transcript-scan/generate.mjs\nexport const scanWasm = "${wasm.toString("base64")}";\n`;
-  writeFileSync(new URL("../../lib/transcript-scan/wasm.ts", import.meta.url), source);
+  const target = new URL("../../lib/transcript-scan/wasm.ts", import.meta.url);
+  if (process.argv.includes("--check")) {
+    if (readFileSync(target, "utf8") !== source) throw new Error("Stale transcript scanner");
+  } else writeFileSync(target, source);
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

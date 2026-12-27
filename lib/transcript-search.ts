@@ -3,6 +3,7 @@ import { collectBranchPath, collectDisplayEntries, type DisplayLink } from "./se
 import { OPENAI_PERSISTENT_HEADER, stripSuperModeHeader, SUPER_MODE_MARKER, superModeTask } from "./harness-contracts/super-mode";
 import { fileVersion } from "./session-response-cache";
 import { SearchRecords } from "./transcript-scan";
+import { assignScopes, selectHits, type Scope } from "./native/records";
 
 /**
  * Bounded full-text search over saved session transcripts.
@@ -98,11 +99,15 @@ export function searchableText({ role, text }: { role: "user" | "assistant"; tex
 
 /** A single-line excerpt around the first case-insensitive match. */
 export function buildSnippet(text: string, needle: string): { snippet: string; matchStart: number } | null {
-  return snippetFor(text, needle.toLowerCase(), needle.length);
+  return snippetFor(flatten(text), needle.toLowerCase(), needle.length);
 }
 
-function snippetFor(text: string, folded: string, length: number): { snippet: string; matchStart: number } | null {
-  const flat = text.replace(/\s+/g, " ").trim();
+// A single ASCII space is already flat. Avoid rebuilding plain prose.
+function flatten(text: string): string {
+  return (/[^\S ]|  /.test(text) ? text.replace(/\s+/g, " ") : text).trim();
+}
+
+function snippetFor(flat: string, folded: string, length: number): { snippet: string; matchStart: number } | null {
   const at = flat.toLowerCase().indexOf(folded);
   if (at < 0) return null;
   const start = Math.max(0, at - SNIPPET_BEFORE);
@@ -124,7 +129,6 @@ interface FileScan {
 const CACHE_CHARS = 2 * 1024 * 1024;
 const CACHE_FILES = 256;
 const DEADLINE_CHECK_RECORDS = 256;
-type Scope = "current" | "hidden" | "other";
 type SearchLine = Pick<TranscriptSearchHit, "entryId" | "role" | "timestamp"> & { text: string; scope: Scope };
 type Projection = { version: string; rows: SearchLine[]; size: number };
 type Admission = { files: number; chars: number };
@@ -152,15 +156,15 @@ function remember(path: string, view: Projection, remaining: Admission) {
   }
 }
 
-type Link = DisplayLink & { activeLeafId?: string | null; scope: Scope };
+type Link = DisplayLink & { activeLeafId?: string | null; scope: Scope; ordinal: number };
 
 /** The tree link of one record; null for the session header and damaged lines. */
-function linkOf(entry: unknown, onText: (row: SearchLine) => void): Link | null {
+function linkOf(entry: unknown, ordinal: number, onText: (row: SearchLine) => void): Link | null {
   if (!entry || typeof entry !== "object" || !("type" in entry) || !("id" in entry)) return null;
   const { type, id } = entry;
   if (typeof type !== "string" || type === "session" || typeof id !== "string") return null;
   const parentId = "parentId" in entry && typeof entry.parentId === "string" ? entry.parentId : null;
-  const link: Link = { type, id, parentId, scope: "other" };
+  const link: Link = { type, id, parentId, scope: "other", ordinal };
   if ("firstKeptEntryId" in entry && typeof entry.firstKeptEntryId === "string") link.firstKeptEntryId = entry.firstKeptEntryId;
   if ("activeLeafId" in entry && (entry.activeLeafId === null || typeof entry.activeLeafId === "string")) {
     link.activeLeafId = entry.activeLeafId;
@@ -185,6 +189,7 @@ function linkOf(entry: unknown, onText: (row: SearchLine) => void): Link | null 
 function branchScopes(links: Link[]) {
   const byId = new Map<string, Link>();
   for (const link of links) byId.set(link.id, link);
+  if (assignScopes(links, byId)) return byId;
   const branch = collectBranchPath(links, byId, links.at(-1)?.activeLeafId);
   const { displayed, hidden } = collectDisplayEntries(branch);
   // The branch contains the indexed links themselves. Reuse that index
@@ -217,13 +222,25 @@ async function scanFile(
     if (now() >= deadline) return unchecked;
     const current: TranscriptSearchHit[] = [], other: TranscriptSearchHit[] = [];
     let compactedHits = 0;
-    for (let i = 0; i < matches.length; i++) {
-      if (i % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline) return unchecked;
-      const { scope, ...hit } = matches[i];
+    const retain = (index: number) => {
+      const { scope, ...hit } = matches[index];
       if (scope === "hidden") compactedHits++;
       else {
         const list = scope === "current" ? current : other;
         if (list.length < limits.maxHitsPerSession) list.push(hit);
+      }
+    };
+    // Materialize only selected hits. Neither the clock nor any other caller
+    // can run with a live Wasm buffer. A later batch may supersede side hits.
+    for (let start = 0; start < matches.length; start += DEADLINE_CHECK_RECORDS) {
+      if (now() >= deadline) return unchecked;
+      const end = Math.min(start + DEADLINE_CHECK_RECORDS, matches.length);
+      const selected = selectHits(matches, start, end, limits.maxHitsPerSession);
+      if (selected) {
+        compactedHits += selected[0];
+        for (let i = 1; i < selected.length; i++) retain(start + selected[i]);
+      } else {
+        for (let i = start; i < end; i++) retain(i);
       }
     }
     return { hits: current.length ? current : other, stoppedBy, compactedHits };
@@ -254,11 +271,14 @@ async function scanFile(
     let size = session.path.length;
     const capacity = admission.files ? admission.chars : 0;
     const capture = (row: SearchLine) => {
+      // Budget by the stored speech, not by its whitespace-normalized form.
+      if (size <= capacity) {
+        size += 96 + row.text.length + row.entryId.length + (row.timestamp?.length ?? 0);
+        if (size <= capacity) rows.push(row);
+        else rows.length = 0;
+      }
+      row.text = flatten(row.text);
       match(row);
-      if (size > capacity) return;
-      size += 96 + row.text.length + row.entryId.length + (row.timestamp?.length ?? 0);
-      if (size <= capacity) rows.push(row);
-      else rows.length = 0;
     };
     const buffer = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, limits.maxBytes - result.scannedBytes));
     const records = new SearchRecords();
@@ -266,7 +286,7 @@ async function scanFile(
     let position = 0;
     const expired = () => lines++ % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline;
     const visit = (entry: unknown) => {
-      const link = linkOf(entry, capture);
+      const link = linkOf(entry, links.length, capture);
       if (link) links.push(link);
     };
     for (;;) {

@@ -1,6 +1,7 @@
 import { countToolCallBlocks, createToolImageCollector, getAssistantErrorMessage, isRecoveredAssistantError, splitAssistantBlockRuns, type DisplayOptions } from "./message-display";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, CustomMessage } from "./types";
 import { isAttachedReplyTranslation } from "./reply-translation";
+import { nativeTranscript } from "./native/render";
 
 export interface ProcessEntry {
   idx: number;
@@ -77,9 +78,12 @@ function isConversationCustomMessage(message: AgentMessage): boolean {
 export const USER_INPUT_TRANSLATION_CUSTOM_TYPE = "user-input-translation";
 const USER_INPUT_TRANSLATION_PREAMBLE = "[interpreter] ";
 
+function isInputTranslation(message: AgentMessage): message is CustomMessage & { customType: typeof USER_INPUT_TRANSLATION_CUSTOM_TYPE } {
+  return message.role === "custom" && message.customType === USER_INPUT_TRANSLATION_CUSTOM_TYPE;
+}
+
 function userInputTranslationTarget(messages: readonly AgentMessage[], idx: number): number {
-  const message = messages[idx];
-  if (message?.role !== "custom" || (message as CustomMessage).customType !== USER_INPUT_TRANSLATION_CUSTOM_TYPE) return -1;
+  if (!isInputTranslation(messages[idx])) return -1;
   for (let j = idx - 1; j >= 0; j--) if (messages[j].role === "user") return j;
   return -1;
 }
@@ -97,6 +101,13 @@ function isUnlistedMessage(messages: readonly AgentMessage[], idx: number): bool
     || (message.role === "custom" && (message as CustomMessage).customType === TIME_MATTERS_CUSTOM_TYPE);
 }
 
+function customRole(message: CustomMessage) {
+  if (isGroupAnchor(message)) return "compaction";
+  if (isConversationCustomMessage(message)) return "command";
+  if (isInputTranslation(message)) return "translation";
+  return isAttachedReplyTranslation(message) || message.customType === TIME_MATTERS_CUSTOM_TYPE ? "hidden" : "work";
+}
+
 /** 통역 본문: "[interpreter] " 머리말 줄과 빈 줄을 뗀 영어. 형식이 다르면 숨기지 않고 전체를 둔다. */
 export function userInputTranslationText(message: CustomMessage): string {
   const content = typeof message.content === "string"
@@ -110,9 +121,11 @@ export function userInputTranslationText(message: CustomMessage): string {
 /** 사용자 메시지 인덱스 → 그 말풍선 아래 접어 둘 영어 통역. 한 메시지에 여럿이면 나중 것. */
 export function collectUserInputTranslations(messages: readonly AgentMessage[]): Map<number, string> {
   const translations = new Map<number, string>();
+  let target = -1;
   for (let idx = 0; idx < messages.length; idx++) {
-    const target = userInputTranslationTarget(messages, idx);
-    if (target >= 0) translations.set(target, userInputTranslationText(messages[idx] as CustomMessage));
+    const message = messages[idx];
+    if (message.role === "user") target = idx;
+    else if (target >= 0 && isInputTranslation(message)) translations.set(target, userInputTranslationText(message));
   }
   return translations;
 }
@@ -300,6 +313,9 @@ export function buildTranscriptRenderPlan(
   messages: AgentMessage[],
   options: TranscriptPlanOptions = {},
 ): TranscriptRenderItem[] {
+  const rendered = nativeTranscript(messages, null, options, customRole);
+  if (rendered) return rendered.plan;
+
   let lastAnchorIdx = -1;
   for (let idx = messages.length - 1; idx >= 0; idx--) {
     if (isGroupAnchor(messages[idx])) { lastAnchorIdx = idx; break; }
@@ -361,6 +377,9 @@ export function partitionTranscriptPlan(
   plan: TranscriptRenderItem[],
   options: DisplayOptions = {},
 ): PartitionedTranscript {
+  const rendered = nativeTranscript(messages, plan, options, customRole);
+  if (rendered) return { main: rendered.main, process: rendered.process };
+
   const main: ConversationRenderItem[] = [];
   const process: ProcessTurnGroup[] = [];
   let anchorIdx = -1;

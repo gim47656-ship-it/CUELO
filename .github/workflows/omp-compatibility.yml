@@ -1,0 +1,93 @@
+name: OMP upgrade compatibility
+
+# Run on main with the full SHA of a CUELO revision carrying the proposed
+# core pin, tree digests and lockfile. No publishing, deployments or model calls.
+on:
+  pull_request:
+    paths:
+      - package.json
+      - bun.lock
+      - bin/prepare-runtime.js
+      - bin/core-fork-tree.js
+      - lib/omp-compatibility.test.mjs
+      - native/**
+      - lib/native/**
+      - .github/workflows/omp-compatibility.yml
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: CUELO commit with the candidate OMP pin (40 lowercase hex characters)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: Installed core (${{ matrix.track }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        track: [current, candidate]
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      # Hold the application and test suite fixed. Only the installed dependency
+      # set varies, so tests introduced in a PR can run against the base core.
+      REVISION: ${{ github.event_name == 'pull_request' && github.sha || inputs.candidate }}
+      BASE_REVISION: ${{ github.event.pull_request.base.sha || github.sha }}
+      RUSTUP_TOOLCHAIN: "1.100.0"
+    steps:
+      - name: Require an immutable revision
+        run: '[[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$BASE_REVISION" =~ ^[0-9a-f]{40}$ ]]'
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.REVISION }}
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/doc/
+            !/Tools/*/doc/
+      - name: Read the current release dependency pins
+        if: matrix.track == 'current'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BASE_REVISION }}
+          path: .current-pins
+          persist-credentials: false
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /package.json
+            /bun.lock
+      - name: Apply the current release dependency set to the same app
+        if: matrix.track == 'current'
+        run: |
+          test "$(git -C .current-pins rev-parse HEAD)" = "$BASE_REVISION"
+          cp .current-pins/package.json .current-pins/bun.lock .
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.4"
+      - name: Rebuild candidate Rust and Rune modules before exercising the SDK
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          bash native/verify.sh
+      - name: Verify locked fork, commit and package trees
+        run: |
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          bun install --frozen-lockfile --ignore-scripts --backend=copyfile
+          node bin/prepare-runtime.js --source
+          node -p 'const { coreVersion, coreFork } = require("./package.json").cueloBuild; [coreVersion, coreFork.tag, coreFork.commit].join(" ")'
+      - name: Verify real SDK sessions and installed client protocol
+        run: |
+          test -s lib/omp-compatibility.test.mjs
+          bun test ./lib/omp-compatibility.test.mjs ./lib/client-contract.test.ts ./lib/goal-mode.test.mjs ./lib/rpc/events.test.ts ./lib/native/records.test.ts
+          bun run typecheck

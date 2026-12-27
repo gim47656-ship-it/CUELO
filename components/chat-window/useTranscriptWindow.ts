@@ -4,7 +4,8 @@ import type { AgentMessage } from "@/lib/types";
 import type { ConversationRenderItem } from "@/lib/transcript-plan";
 import { buildChatSearchIndex } from "@/lib/chat-search";
 import type { useAgentSession } from "@/hooks/useAgentSession";
-import { captureScrollDistance, getVisibleRenderWindow, loadEarlier, loadLater, restoreScrollTop, TAIL_WINDOW, windowAround, type RenderWindow } from "@/lib/chat-lazy-load";
+import { captureScrollDistance, restoreScrollTop, TAIL_WINDOW, type RenderWindow } from "@/lib/chat-lazy-load";
+import { moveWindow, visibleWindow } from "@/lib/native/render";
 
 const EMPTY_SEARCH_INDEX: readonly string[] = [];
 
@@ -31,7 +32,7 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
   // upward as the reader scrolls to the top. A jump detaches it around an older
   // item; new messages then wait below until the reader returns to the latest.
   const [renderWindow, setRenderWindow] = useState<RenderWindow>(TAIL_WINDOW);
-  const { startIndex, endIndex, hasLater } = getVisibleRenderWindow(main.length, renderWindow);
+  const { startIndex, endIndex, hasLater } = visibleWindow(main.length, renderWindow);
   const detached = renderWindow.end !== null && hasLater;
   const mainLengthRef = useRef(main.length);
   mainLengthRef.current = main.length;
@@ -55,7 +56,7 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
         if (entries[0]?.isIntersecting && sentinel.isConnected) {
           // Save distance from top before prepending to restore scroll later
           prevScrollDistanceRef.current = captureScrollDistance(container.scrollHeight, container.scrollTop);
-          setRenderWindow((current) => loadEarlier(current));
+          setRenderWindow((current) => moveWindow(current, mainLengthRef.current, "earlier"));
         }
       },
       { root: container, rootMargin: "320px 0px 0px" }
@@ -81,7 +82,7 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
     if (!sentinel || !container) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries[0]?.isIntersecting && sentinel.isConnected) setRenderWindow((current) => loadLater(mainLengthRef.current, current));
+        if (entries[0]?.isIntersecting && sentinel.isConnected) setRenderWindow((current) => moveWindow(current, mainLengthRef.current, "later"));
       },
       { root: container, rootMargin: "0px 0px 320px" },
     );
@@ -97,7 +98,7 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
     pauseAutoFollow();
     pendingJumpRef.current = item;
     setFlashItem(null);
-    setRenderWindow((current) => windowAround(mainLengthRef.current, item, current));
+    setRenderWindow((current) => moveWindow(current, mainLengthRef.current, item));
     setJumpTick((tick) => tick + 1);
   }, [pauseAutoFollow]);
   useLayoutEffect(() => {
@@ -168,7 +169,7 @@ export function useTranscriptWindow({ main, messages, entryIds, loading, session
   );
   const revealSearchItem = useCallback((item: number) => {
     pauseAutoFollow();
-    setRenderWindow((current) => windowAround(mainLengthRef.current, item, current));
+    setRenderWindow((current) => moveWindow(current, mainLengthRef.current, item));
   }, [pauseAutoFollow]);
   const closeSearch = useCallback(() => setSearchOpen(false), []);
   useEffect(() => {

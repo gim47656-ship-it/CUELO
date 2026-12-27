@@ -1,5 +1,6 @@
 import { sendFcmWakes, type WakeKind } from "./fcm-push";
 import { watchSessionChanges, type SessionChange } from "./global-events";
+import { wakeOutcome } from "./native/runs.rules";
 import { processGlobal } from "./process-globals";
 import { getRpcSession } from "./rpc/registry";
 import { pendingNotice } from "./session-policy";
@@ -81,17 +82,22 @@ export function startPushWakes(
     Object.assign(wake, { ended: null, reported: new Set(questions), sentAt: Date.now(), sending });
     const settle = (sent: boolean) => {
       if (sent) for (const id of questions) wake.delivered.add(id);
-      if (wake.sending !== sending) return;
+      const current = wake.sending === sending;
+      const cancelled = sending.cancel.signal.aborted;
+      const changed = wake.changes !== changes;
+      const outcome = wakeOutcome(+current, +sent, +cancelled, +changed)
+        ?? (!current ? 0 : sent ? 1 : cancelled ? 2 : changed ? 3 : 4);
+      if (outcome === 0) return;
       wake.sending = undefined;
       // An aborted wake is about something the session has left behind.
-      if (sent || sending.cancel.signal.aborted) {
-        if (sent) wake.failures = 0;
+      if (outcome === 1 || outcome === 2) {
+        if (outcome === 1) wake.failures = 0;
         return schedule(sessionId, wake);
       }
       wake.reported = wake.reported.intersection(wake.delivered);
       if (kind !== "waiting") wake.ended ??= kind;
       // A change that arrived meanwhile is reason enough to send again at the usual pace.
-      if (wake.changes !== changes) return schedule(sessionId, wake);
+      if (outcome === 3) return schedule(sessionId, wake);
       const wait = retryMs[wake.failures++];
       if (wait !== undefined) schedule(sessionId, wake, wait);
     };

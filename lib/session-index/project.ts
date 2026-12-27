@@ -69,7 +69,9 @@ function projectDetails(m: Obj, details: Obj): Obj | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
-function projectMessage(m: Obj, line: string): Obj {
+type OmittedResult = { raw: Buffer; chars: number };
+
+function projectMessage(m: Obj, line: string, omitted?: OmittedResult): Obj {
   const out: Obj = {};
   copy(m, out, MESSAGE_KEYS);
   if (m.role === "toolResult" && isObject(m.details)) {
@@ -82,12 +84,12 @@ function projectMessage(m: Obj, line: string): Obj {
   const resultText = m.role === "toolResult" && (failed || RESULT_TEXT_TOOLS.has(m.toolName as string));
   // Every tool result keeps its text length only, so the scan can sum tool output without storing it.
   if (m.role === "toolResult") {
-    out.contentChars = typeof content === "string" ? content.length
+    out.contentChars = omitted ? omitted.chars : typeof content === "string" ? content.length
       : Array.isArray(content) ? content.reduce<number>((n, b) => n + (isObject(b) && typeof b.text === "string" ? b.text.length : 0), 0) : 0;
   }
   if (m.role === "toolResult" && !failed && m.toolName === "read") {
     // Size and fingerprint of the stored JSON value text, not of a re-serialised value (escapes and spacing count).
-    const text = rawMember(line, ["message", "content"]);
+    const text = omitted?.raw ?? rawMember(line, ["message", "content"]);
     out.contentBytes = Buffer.byteLength(text);
     out.contentHash = Bun.hash(text).toString(16);
   }
@@ -106,7 +108,7 @@ function projectMessage(m: Obj, line: string): Obj {
 }
 
 /** One JSONL line -> what the upkeep scan reads from it, or undefined when the scan would skip it. */
-export function projectLine(line: string): unknown {
+export function projectLine(line: string, omitted?: OmittedResult): unknown {
   let entry: unknown;
   try {
     entry = JSON.parse(line);
@@ -131,7 +133,7 @@ export function projectLine(line: string): unknown {
     if (typeof block === "string" && block) out.blockDigest = Bun.SHA256.hash(block, "hex");
     if (e.type === "session_init" && e.agent === "maker") out.makerModel = typeof e.resolvedModel === "string" ? e.resolvedModel : "";
   }
-  if (isObject(message)) out.message = projectMessage(message, line);
+  if (isObject(message)) out.message = projectMessage(message, line, omitted);
   return out;
 }
 

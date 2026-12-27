@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { setMaxListeners } from "node:events";
 import { createRequire } from "node:module";
-import { appendFileSync, constants, closeSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, constants, closeSync, copyFileSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, readdirSync, renameSync, rmSync, statSync, statfsSync, symlinkSync, writeFileSync } from "node:fs";
 import { availableParallelism, constants as osConstants, homedir, tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -568,8 +568,23 @@ function exportIgnored(names, tree, git) {
   return ignored;
 }
 
-// publish-public.yml "Build public tree" + "Refuse personal-looking strings": the same file selection,
-// scanned on the staged blobs (git archive of the index tree, as the workflow archives HEAD) with the staged .publicignore.
+// Run the mirror's denylist and personal-string checks against staged public files.
+// Never echo patterns, matched lines or git diagnostics containing private values.
+function checkPublicPatterns(exported, env, patterns) {
+  const rules = patterns.split(/\r?\n/).filter(line => !/^\s*(#|$)/.test(line));
+  if (!rules.length) throw new Error("public-scan tool error: empty .publicdeny");
+  const result = spawnSync("git", ["-c", "core.excludesFile=/dev/null", "grep", "--untracked", "--exclude-standard", "-IilzE", "-f", "-"], {
+    cwd: exported, env, input: rules.join("\n") + "\n", encoding: "utf8",
+  });
+  if (result.error || (result.status !== 0 && result.status !== 1)) {
+    throw new Error("public-scan tool error: git grep failed for .publicdeny");
+  }
+  if (result.status === 0) {
+    const paths = result.stdout.split("\0").filter(Boolean).map(name => JSON.stringify(name));
+    throw new Error(`public content scan: .publicdeny matched ${paths.join(", ")}`);
+  }
+}
+
 // The mirror has no .publicignore in its index and already is the published tree.
 async function runPublicScan(env, signal) {
   try {
@@ -582,9 +597,10 @@ async function runPublicScan(env, signal) {
 
 async function scanPublished(env, signal) {
   // Names stay bytes: git archive keeps non-UTF-8 file names as they are.
+  const gitEnv = { ...env, GIT_OPTIONAL_LOCKS: "0" };
   const git = (...args) => {
     const options = typeof args.at(-1) === "object" && !Array.isArray(args.at(-1)) ? args.pop() : {};
-    return execFileSync("git", args, { cwd: root, env, maxBuffer: 256 * 1024 * 1024, ...options });
+    return execFileSync("git", args, { cwd: root, env: gitEnv, maxBuffer: 256 * 1024 * 1024, ...options });
   };
   const split = (buffer) => buffer.toString("latin1").split("\0").filter(Boolean);
   if (!split(git("ls-files", "-z", "--", ".publicignore")).length) {
@@ -596,15 +612,36 @@ async function scanPublished(env, signal) {
     console.log("skipped: .publicignore absent (public mirror)");
     return;
   }
-  const indexTree = git("write-tree").toString("utf8").trim();
   const scratch = mkdtempSync(join(env.RUNNER_TEMP || tmpdir(), "cuelo-public-scan-"));
-  const ignoreFile = join(scratch, "publicignore");
-  writeFileSync(ignoreFile, git("show", ":.publicignore"));
-  const hidden = new Set(split(git("ls-files", "-z", "-ci", `--exclude-from=${ignoreFile}`)));
-  // `<mode> <type> <sha>\t<path>`; gitlinks (160000) are submodule pointers, which the mirror receives as an empty directory at most.
-  const published = split(git("ls-tree", "-r", "-z", indexTree)).filter((entry) => !entry.startsWith("160000 "))
-    .map((entry) => entry.slice(entry.indexOf("\t") + 1)).filter((path) => !hidden.has(path));
   try {
+    // Even write-tree can change the index cache. A copy preserves sparse
+    // entries, uninitialized submodules and intent-to-add without writing it.
+    const gitPath = name => git("rev-parse", "--path-format=absolute", "--git-path", name).toString("utf8").trimEnd();
+    const index = join(scratch, "index");
+    copyFileSync(gitPath("index"), index);
+    gitEnv.GIT_INDEX_FILE = index;
+    if (process.env.OMP_FINALIZE_RUN_ID) {
+      // The finalizer checks the candidate checkout before staging. Keep its
+      // new objects in scratch, using the checkout's existing blobs read-only.
+      gitEnv.GIT_ALTERNATE_OBJECT_DIRECTORIES = [JSON.stringify(gitPath("objects")), env.GIT_ALTERNATE_OBJECT_DIRECTORIES].filter(Boolean).join(delimiter);
+      gitEnv.GIT_OBJECT_DIRECTORY = join(scratch, "objects");
+      mkdirSync(gitEnv.GIT_OBJECT_DIRECTORY);
+      const assumed = split(git("ls-files", "-vz")).filter(s => /^[a-z] /.test(s)).map(s => s.slice(2));
+      if (assumed.length) {
+        git("update-index", "--no-assume-unchanged", "-z", "--stdin", { input: Buffer.from(assumed.join("\0") + "\0", "latin1") });
+      }
+      git("-c", "core.excludesFile=/dev/null", "add", "-A", "--", ".");
+      // Include untracked files hidden only by .git/info/exclude, not by the tree.
+      const extra = git("ls-files", "-z", "--others", "--exclude-per-directory=.gitignore");
+      if (extra.length) git("update-index", "--add", "-z", "--stdin", { input: extra });
+    }
+    const indexTree = git("write-tree").toString("utf8").trim();
+    const ignoreFile = join(scratch, "publicignore");
+    writeFileSync(ignoreFile, git("show", `${indexTree}:.publicignore`));
+    const hidden = new Set(split(git("ls-files", "-z", "-ci", `--exclude-from=${ignoreFile}`)));
+    // Gitlinks are submodule pointers, which the mirror receives as an empty directory at most.
+    const published = split(git("ls-tree", "-r", "-z", indexTree)).filter((entry) => !entry.startsWith("160000 "))
+      .map((entry) => entry.slice(entry.indexOf("\t") + 1)).filter((path) => !hidden.has(path));
     // Scan exactly what git archive ships: export-ignore attributes drop paths from the archive, as in the publish workflow.
     const archive = join(scratch, "index.tar");
     const exported = join(scratch, "tree");
@@ -616,7 +653,7 @@ async function scanPublished(env, signal) {
     };
     const out = openSync(archive, "w");
     try {
-      await tool("git", ["archive", "--format=tar", indexTree], { stdio: ["ignore", out, "inherit"] });
+      await tool("git", ["archive", "--format=tar", indexTree], { env: gitEnv, stdio: ["ignore", out, "inherit"] });
     } finally { closeSync(out); }
     const inArchive = new Set(archiveNames(execFileSync("tar", ["-tf", archive, "--quoting-style=escape"], { env, maxBuffer: 256 * 1024 * 1024 }).toString("latin1")));
     const missing = published.filter((path) => !inArchive.has(path));
@@ -633,6 +670,7 @@ async function scanPublished(env, signal) {
     const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !/^(?:GIT_|XDG_CONFIG_HOME$)/i.test(name)));
     Object.assign(clean, { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" });
     execFileSync("git", ["init", "-q", "--template="], { cwd: exported, env: clean });
+    checkPublicPatterns(exported, clean, git("show", `${indexTree}:.publicdeny`).toString("utf8"));
     const kept = new Set(split(execFileSync("git", ["ls-files", "-z", "--others", "--exclude-per-directory=.gitignore"], { cwd: exported, env: clean, maxBuffer: 256 * 1024 * 1024 })));
     const scanned = extracted.filter((path) => kept.has(path));
     // NUL-separated end to end: names with newlines, spaces, dashes or non-ASCII bytes stay intact.

@@ -422,7 +422,8 @@ test("public-scan, run for real in a scratch repository, refuses a staged person
       mkdirSync(join(dir, rel, ".."), { recursive: true });
       writeFileSync(join(dir, rel), readFileSync(new URL(`../${rel}`, import.meta.url)));
     }
-    writeFileSync(join(dir, ".publicignore"), "/doc/\n");
+    writeFileSync(join(dir, ".publicignore"), "/doc/\n/.publicdeny\n");
+    writeFileSync(join(dir, ".publicdeny"), "^private-fixture$\n");
     mkdirSync(join(dir, ".github/workflows"), { recursive: true });
     writeFileSync(join(dir, ".github/workflows/publish-public.yml"), "");
     mkdirSync(join(dir, "lib"));

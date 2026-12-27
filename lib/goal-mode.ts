@@ -2,6 +2,7 @@ import type { GoalModeState } from "@oh-my-pi/pi-coding-agent/goals/state";
 import { cfgGoalContinuationModes, cfgGoalEnabled } from "@oh-my-pi/pi-coding-agent/goals/settings";
 import type { Goal } from "@oh-my-pi/pi-coding-agent/tools/details/goal";
 import type { GoalModeSession, GoalStatusInfo } from "./omp-types";
+import { continuationEvent } from "./native/runs.rules";
 
 export type { GoalStatusInfo } from "./omp-types";
 
@@ -286,15 +287,31 @@ export class GoalModeController {
     this.#cancelContinuation();
   }
 
+  #advanceTurn(event: 0 | 1 | 2): void {
+    const flags = continuationEvent(event, +this.#suppressNextContinuation, +this.#turnHadToolCalls, +this.#continuationInFlight);
+    if (flags !== null) {
+      this.#suppressNextContinuation = !!(flags & 1);
+      this.#turnHadToolCalls = !!(flags & 2);
+      this.#continuationInFlight = !!(flags & 4);
+    } else if (event === 0) {
+      this.#turnHadToolCalls = false;
+    } else if (event === 1) {
+      this.#turnHadToolCalls = true;
+      if (!this.#continuationInFlight) this.#suppressNextContinuation = false;
+    } else if (this.#continuationInFlight) {
+      this.#suppressNextContinuation = !this.#turnHadToolCalls;
+      this.#continuationInFlight = false;
+    }
+  }
+
   async handleSessionEvent(event: { type: string; [key: string]: unknown }): Promise<void> {
     switch (event.type) {
       case "agent_start":
-        this.#turnHadToolCalls = false;
+        this.#advanceTurn(0);
         this.#cancelContinuation();
         return;
       case "tool_execution_start":
-        this.#turnHadToolCalls = true;
-        if (!this.#continuationInFlight) this.#suppressNextContinuation = false;
+        this.#advanceTurn(1);
         return;
       case "goal_updated": {
         const state = event.state as GoalModeState | undefined;
@@ -315,12 +332,8 @@ export class GoalModeController {
         return;
       }
       case "agent_end": {
-        if (this.#continuationInFlight) {
-          // A continuation that produced no tool calls is the agent saying it
-          // has nothing left to do; another identical nudge would just loop.
-          this.#suppressNextContinuation = !this.#turnHadToolCalls;
-          this.#continuationInFlight = false;
-        }
+        // Repeating a continuation that produced no tool calls would loop.
+        this.#advanceTurn(2);
         if (this.#session.getGoalModeState?.()?.mode === "exiting") {
           await this.#exit({ reason: "completed" });
           return;

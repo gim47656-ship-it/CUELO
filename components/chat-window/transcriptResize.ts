@@ -1,3 +1,5 @@
+import { followResize } from "@/lib/native/render";
+
 type Transcript = Pick<HTMLElement, "clientHeight" | "clientWidth" | "scrollHeight" | "scrollTop">;
 
 /** Keep a pinned transcript pinned, even if its content and viewport resize together. */
@@ -23,10 +25,7 @@ export function trackTranscriptBottom(container: Transcript) {
     // Native anchoring can move the viewport past its old limit when cards
     // expand above it. A width change can also clamp it to an intermediate
     // layout. In both cases the old position alone no longer tells us intent.
-    const movedByLayout = previousWidth !== null &&
-      (container.clientWidth !== previousWidth || container.scrollTop > previousMax);
-    const follow = movedByLayout ? pinned : Math.abs(container.scrollTop - previousMax) <= 1;
-    if (follow && Math.abs(container.scrollTop - max) > 1) {
+    if (followResize(container.scrollTop, max, previousMax, container.clientWidth, previousWidth, pinned)) {
       container.scrollTop = max;
     }
     previousWidth = container.clientWidth;

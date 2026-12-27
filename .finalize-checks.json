@@ -109,6 +109,7 @@
         "install.test.mjs",
         "instrumentation.ts",
         "lib/",
+        "native/",
         "next.config.ts",
         "package.json",
         "!version-only:package.json",

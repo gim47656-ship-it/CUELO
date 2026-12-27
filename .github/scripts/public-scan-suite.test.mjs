@@ -2,7 +2,7 @@
 // .publicignore, and tell a public mirror (no .publicignore in the index) from a private checkout that lost it.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -19,6 +19,9 @@ const env = {
 const BAD = `const p = '${["", "home", "u", "x"].join("/")}';\n`;
 
 function repo(files) {
+  if (".publicignore" in files) {
+    files = { ".publicdeny": "^private-fixture$\n", ...files, ".publicignore": files[".publicignore"] + "/.publicdeny\n" };
+  }
   const dir = mkdtempSync(join(tmpdir(), "public-scan-suite-"));
   for (const rel of ["bin/ci-local.mjs", ".github/scripts/public-content-scan.py"]) {
     mkdirSync(dirname(join(dir, rel)), { recursive: true });
@@ -45,6 +48,111 @@ test("a staged personal path is refused even when the working copy is clean; sta
     assert.match(refused.out, /lib\/a\.txt:1: user folder in a path/);
     r.git("add", "lib/a.txt");
     assert.equal(r.scan().code, 0);
+  } finally { r.done(); }
+});
+
+test("the staged denylist checks generated public strings without printing a match or a rule", () => {
+  const r = repo({
+    ".publicignore": "/doc/\n", ".publicdeny": "# comment\n\nfixture[A-Z]{4}\n",
+    "lib/bytes.ts": 'export const bytes = "fixtureabcd";\n',
+    "doc/notes.md": "fixtureabcd\n", ".gitignore": "/local.txt\n", "local.txt": "fixtureabcd\n",
+  });
+  try {
+    r.write(".publicdeny", "^other$\n");
+    r.write("lib/bytes.ts", "clean\n");
+    const home = join(r.dir, "test-home");
+    mkdirSync(join(home, ".config/git"), { recursive: true });
+    writeFileSync(join(home, ".config/git/ignore"), "lib/bytes.ts\n");
+    const refused = r.scan({ HOME: home });
+    assert.equal(refused.code, 1);
+    assert.match(refused.out, /\.publicdeny matched "lib\/bytes\.ts"/);
+    assert.doesNotMatch(refused.out, /fixture|notes\.md|local\.txt/i);
+    r.git("add", "lib/bytes.ts");
+    assert.equal(r.scan().code, 0);
+    r.write(".publicdeny", "invalid[private\n");
+    r.git("add", ".publicdeny");
+    const invalid = r.scan();
+    assert.equal(invalid.code, 1);
+    assert.match(invalid.out, /public-scan tool error/);
+    assert.doesNotMatch(invalid.out, /invalid\[private/);
+  } finally { r.done(); }
+});
+
+test("finalize scans the proposed checkout, including new files, without staging it in the shared index", () => {
+  const r = repo({
+    ".publicignore": "/doc/\n", ".publicdeny": "fixture[A-Z]{4}\n",
+    "lib/bytes.ts": "fixtureabcd\n",
+  });
+  try {
+    const finalize = { OMP_FINALIZE_RUN_ID: "publication-candidate" };
+    const index = () => readFileSync(join(r.dir, ".git/index"));
+    const staged = index();
+    r.write("lib/bytes.ts", "clean\n");
+    assert.equal(r.scan(finalize).code, 0);
+    assert.deepEqual(index(), staged);
+    r.write("lib/new.ts", "fixturexyzq\n");
+    r.write(".git/info/exclude", "/lib/new.ts\n");
+    const refused = r.scan(finalize);
+    assert.equal(refused.code, 1);
+    assert.match(refused.out, /\.publicdeny matched "lib\/new\.ts"/);
+    assert.doesNotMatch(refused.out, /lib\/bytes\.ts/);
+    assert.deepEqual(index(), staged);
+    r.git("add", "-N", "-f", "lib/new.ts");
+    const home = join(r.dir, "test-home");
+    r.write("test-home/.config/git/ignore", "lib/new.ts\n");
+    const intent = index();
+    const excluded = r.scan({ ...finalize, HOME: home, XDG_CONFIG_HOME: "" });
+    assert.equal(excluded.code, 1);
+    assert.match(excluded.out, /\.publicdeny matched "lib\/new\.ts"/);
+    assert.deepEqual(index(), intent);
+    assert.match(r.scan().out, /\.publicdeny matched "lib\/bytes\.ts"/);
+    assert.deepEqual(index(), intent);
+  } finally { r.done(); }
+});
+
+test("finalize checks changed bytes even if the checkout marks a path assume-unchanged", () => {
+  const r = repo({ ".publicignore": "/doc/\n", ".publicdeny": "fixture[A-Z]{4}\n", "lib/bytes.ts": "clean\n" });
+  try {
+    r.git("update-index", "--assume-unchanged", "lib/bytes.ts");
+    r.write("lib/bytes.ts", "fixtureabcd\n");
+    const result = r.scan({ OMP_FINALIZE_RUN_ID: "publication-candidate" });
+    assert.equal(result.code, 1);
+    assert.match(result.out, /\.publicdeny matched "lib\/bytes\.ts"/);
+    assert.equal(r.scan().code, 0);
+  } finally { r.done(); }
+});
+
+test("finalize handles file-to-directory and directory-to-symlink replacements", () => {
+  const r = repo({
+    ".publicignore": "/doc/\n", "lib/foo": BAD, "lib/dir/a.ts": BAD, "lib/target/a.ts": "clean\n",
+  });
+  try {
+    rmSync(join(r.dir, "lib/foo"));
+    r.write("lib/foo/index.ts", "clean\n");
+    rmSync(join(r.dir, "lib/dir"), { recursive: true });
+    symlinkSync("target", join(r.dir, "lib/dir"), "dir");
+    const finalize = { OMP_FINALIZE_RUN_ID: "publication-candidate" };
+    const clean = r.scan(finalize);
+    assert.equal(clean.code, 0, clean.out);
+    r.write("lib/foo/index.ts", BAD);
+    assert.match(r.scan(finalize).out, /lib\/foo\/index\.ts:1: user folder in a path/);
+  } finally { r.done(); }
+});
+
+test("finalize retains absent sparse files and skips an uninitialized gitlink directory", () => {
+  const r = repo({ ".publicignore": "/doc/\n", "lib/sparse.ts": BAD });
+  try {
+    r.git("update-index", "--add", "--cacheinfo", "160000,0123456789012345678901234567890123456789,vendor/sub");
+    mkdirSync(join(r.dir, "vendor/sub"), { recursive: true });
+    r.git("update-index", "--skip-worktree", "lib/sparse.ts");
+    rmSync(join(r.dir, "lib/sparse.ts"));
+    const finalize = { OMP_FINALIZE_RUN_ID: "publication-candidate" };
+    const refused = r.scan(finalize);
+    assert.equal(refused.code, 1);
+    assert.match(refused.out, /lib\/sparse\.ts:1: user folder in a path/);
+    r.write(".publicignore", "/.publicdeny\n/lib/sparse.ts\n");
+    const clean = r.scan(finalize);
+    assert.equal(clean.code, 0, clean.out);
   } finally { r.done(); }
 });
 

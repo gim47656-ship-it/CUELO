@@ -78,6 +78,25 @@ jobs:
           CI_SUMMARY_TITLE: Select app jobs
         run: node .github/scripts/ci-summary.mjs
 
+  native:
+    name: Rebuild Rust kernels and verify Rune rules
+    if: github.repository == 'gim47656-ship-it/CUELO'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install pinned Rust and Wasm target
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - name: Compare generated modules with source and VM results
+        run: bash native/verify.sh
+
   verify-linux:
     name: Verify ${{ matrix.task }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }} (Linux)
     # The app tests ran after typecheck and lint in one serial bun process: 4.3 minutes, against 3 for the

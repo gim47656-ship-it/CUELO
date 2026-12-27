@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { TranscriptSearchHit, TranscriptSearchResult } from "@/lib/transcript-search";
 import { WorkbenchIcon } from "@/components/workspace/WorkbenchIcon";
 import type { SessionInfo } from "@/lib/types";
+import { palette_target } from "@/lib/native/navigation.rules";
 
 type SearchResponse = TranscriptSearchResult & { query: string; sessions: Record<string, SessionInfo> };
 
@@ -19,6 +20,13 @@ const TRANSCRIPT_SEARCH_MIN_QUERY = 2;
 function sessionTitle(session: SessionInfo | undefined): string {
   if (!session) return "";
   return session.name?.trim() || session.firstMessage?.trim() || session.id;
+}
+
+function fallbackTarget(key: number, position: number, count: number, composing: boolean) {
+  if (position < 0 && composing) return 0;
+  if (key === 3) return position < 0 && count ? -1 : 0;
+  if (key === 2 && position < 0) return 0;
+  return count ? Math.max(1, Math.min(count, position + (key === 1 ? 2 : 0))) : -2;
 }
 
 /**
@@ -59,20 +67,25 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
     };
   }, [trimmed]);
 
-  const focusResult = (position: number) => {
-    const buttons = listRef.current?.querySelectorAll<HTMLButtonElement>("button");
-    if (!buttons || buttons.length === 0) return;
-    buttons[Math.max(0, Math.min(buttons.length - 1, position))]?.focus();
-  };
-
-  const onResultKeyDown = (event: KeyboardEvent<HTMLButtonElement>, position: number) => {
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      focusResult(position + (event.key === "ArrowDown" ? 1 : -1));
+  const data = state.kind === "done" ? state.data : null;
+  const onSearchKeyDown = (event: KeyboardEvent, position: number) => {
+    const key = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? 2 : event.key === "Enter" ? 3 : 0;
+    if (!key) return;
+    const count = data?.hits.length ?? 0;
+    const composing = event.nativeEvent.isComposing;
+    const target = palette_target(key, position, count, Number(composing))
+      ?? fallbackTarget(key, position, count, composing);
+    if (!target) return;
+    event.preventDefault();
+    if (target > 0) {
+      listRef.current?.querySelectorAll<HTMLButtonElement>("button")[target - 1]?.focus();
+    } else if (target === -1 && data) {
+      const hit = data.hits[0];
+      const session = data.sessions[hit.sessionId];
+      if (session) onPick(session, hit, data.query);
     }
   };
 
-  const data = state.kind === "done" ? state.data : null;
   const truncationNote = data?.truncated
     ? t(`palette.searchTruncated.${data.truncated}`, { scanned: data.scannedSessions, total: data.totalSessions })
     : null;
@@ -85,18 +98,7 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing) return;
-            if (event.key === "ArrowDown") {
-              event.preventDefault();
-              focusResult(0);
-            } else if (event.key === "Enter" && data && data.hits.length > 0) {
-              event.preventDefault();
-              const hit = data.hits[0];
-              const session = data.sessions[hit.sessionId];
-              if (session) onPick(session, hit, data.query);
-            }
-          }}
+          onKeyDown={(event) => onSearchKeyDown(event, -1)}
           placeholder={t("palette.searchPlaceholder")}
           aria-label={t("palette.searchPlaceholder")}
           autoComplete="off"
@@ -127,7 +129,7 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
                     type="button"
                     disabled={!session}
                     onClick={() => session && onPick(session, hit, data.query)}
-                    onKeyDown={(event) => onResultKeyDown(event, position)}
+                    onKeyDown={(event) => onSearchKeyDown(event, position)}
                   >
                     <span className="palette-search-title">
                       <span>{sessionTitle(session)}</span>
