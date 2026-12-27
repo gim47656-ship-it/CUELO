@@ -1,6 +1,6 @@
 {
   "name": "cuelo",
-  "version": "0.10.707",
+  "version": "0.10.708",
   "description": "CUELO — open-source AI coding agent workspace and harness for omp (oh-my-pi)",
   "homepage": "https://github.com/gim47656-ship-it/CUELO#readme",
   "repository": {
@@ -32,17 +32,17 @@
   "license": "MIT",
   "cueloBuild": {
     "distribution": "cuelo",
-    "coreVersion": "19.8.14",
+    "coreVersion": "19.8.15",
     "coreFork": {
-      "tag": "v19.8.14-cuelo.2",
-      "commit": "ad0b1b0d732986d5bfe917409bd8d7f3e45bcf32",
+      "tag": "v19.8.15-cuelo.1",
+      "commit": "bcfbfcd85a186466d5926db48cfc5ecc61ecd930",
       "trees": {
-        "pi-utils": { "digest": "sha256:c146e77d567a8d25b83d03310943ae224b546607ad2dd82252aad6925e838339", "files": 336 },
-        "pi-catalog": { "digest": "sha256:dba7e0c6d8339573d69d171001074e6a4b199f73a5052b5b8ed4ea9b4ab07c8e", "files": 524 },
-        "pi-ai": { "digest": "sha256:f09f447957a7103ca07e6d3fc64a2b2e3a30c62ca6e22125d493b4ab579aa868", "files": 948 },
-        "pi-mnemopi": { "digest": "sha256:68648756ddb04b1759081ebc309dc7591c3af63e808d7e20a0a8455b3a97c828", "files": 108 },
-        "pi-agent-core": { "digest": "sha256:e43e93d5f23451e12f68f7c365272bd6defd8854e4017ae91d43ba2c54cf1297", "files": 98 },
-        "pi-coding-agent": { "digest": "sha256:2e7fcc0d8c05d1511f9f29da23b1e0584eedf36fa19692851e94bae269460d92", "files": 5778 }
+        "pi-utils": { "digest": "sha256:19188e9f37abbcbf5781a19393358099454784943c956057aef4d0b417b720d6", "files": 338 },
+        "pi-catalog": { "digest": "sha256:c94f8424d92ed18cf5fe75049ec3f57228ef9be9740ee7e3aa9b2aa538292837", "files": 524 },
+        "pi-ai": { "digest": "sha256:f79d43ed232fa274b28ed3b9331bdc5863338938d58f5c3f9fe2fa7f54533ba0", "files": 950 },
+        "pi-mnemopi": { "digest": "sha256:e834ce048e7e1f469c470fb7eca9aa95e15d413ecc64fa636a777b3bd34b556b", "files": 108 },
+        "pi-agent-core": { "digest": "sha256:e30c1ada620e06b1f5acfdd6e2d104c1ba3e35f1a0a7363dee30374be8fa7904", "files": 98 },
+        "pi-coding-agent": { "digest": "sha256:48367ad87ae53dc9e60b7c3a89e084861bf1603ba5b3479f66a2b25fcaacef0f", "files": 5798 }
       }
     }
   },
@@ -116,13 +116,13 @@
   },
   "dependencies": {
     "@lobehub/icons": "^5.16.0",
-    "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-agent-core-19.8.14.tgz",
-    "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-ai-19.8.14.tgz",
-    "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-catalog-19.8.14.tgz",
-    "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-coding-agent-19.8.14.tgz",
-    "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-mnemopi-19.8.14.tgz",
-    "@oh-my-pi/pi-tui": "19.8.14",
-    "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-utils-19.8.14.tgz",
+    "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-agent-core-19.8.15.tgz",
+    "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-ai-19.8.15.tgz",
+    "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-catalog-19.8.15.tgz",
+    "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-coding-agent-19.8.15.tgz",
+    "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-mnemopi-19.8.15.tgz",
+    "@oh-my-pi/pi-tui": "19.8.15",
+    "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-utils-19.8.15.tgz",
     "@sapphi-red/web-noise-suppressor": "^0.4.1",
     "@seed-design/css": "2.8.0",
     "@seed-design/react": "2.4.1",
@@ -153,12 +153,12 @@
     "onnxruntime-node": "1.21.0"
   },
   "overrides": {
-    "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-agent-core-19.8.14.tgz",
-    "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-ai-19.8.14.tgz",
-    "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-catalog-19.8.14.tgz",
-    "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-coding-agent-19.8.14.tgz",
-    "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-mnemopi-19.8.14.tgz",
-    "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.14-cuelo.2/oh-my-pi-pi-utils-19.8.14.tgz"
+    "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-agent-core-19.8.15.tgz",
+    "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-ai-19.8.15.tgz",
+    "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-catalog-19.8.15.tgz",
+    "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-coding-agent-19.8.15.tgz",
+    "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-mnemopi-19.8.15.tgz",
+    "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-utils-19.8.15.tgz"
   },
   "patchedDependencies": {
     "typescript-language-server@6.0.1": "bin/patches/typescript-language-server-6.0.1.patch"

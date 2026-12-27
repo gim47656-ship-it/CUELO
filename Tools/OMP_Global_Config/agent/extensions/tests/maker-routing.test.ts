@@ -6,6 +6,7 @@ import { loadExtensionFromFactory, loadExtensions } from "@oh-my-pi/pi-coding-ag
 import { ExtensionRunner } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/runner";
 import { SessionManager } from "@oh-my-pi/pi-coding-agent/session/session-manager";
 import { loadLegacyPiModule } from "@oh-my-pi/pi-coding-agent/extensibility/plugins/legacy-pi-compat";
+import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import policy from "../../rules/harness-policy.json";
 import { expensiveMakerOverflow, registerMakerRouting } from "../lib/maker-routing";
 
@@ -225,7 +226,8 @@ describe("task candidate and reservation admission", () => {
 test.each([true, false])("SDK: task reaches ownership and model admission directly (routing first: %s)", async (routingFirst) => {
   const dir = mkdtempSync(join(tmpdir(), "task-admission-"));
   try {
-    const { eventBus, runtime } = await loadExtensions([], dir);
+    const eventBus = new EventBus();
+    const { runtime } = await loadExtensions([], dir, eventBus);
     // Static imports collapse the two graphs and hide broken handoffs in the CLI.
     const { createMakerRuntime } = await loadLegacyPiModule(join(import.meta.dir, "../maker-runtime.ts")) as typeof import("../maker-runtime");
     const { createCommandGuard } = await loadLegacyPiModule(join(import.meta.dir, "../command-guard/index.ts")) as typeof import("../command-guard");
