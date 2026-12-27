@@ -43,7 +43,7 @@ import { notifySessionWorktreeClosed } from "../session-worktree/runtime";
 import { isRetiredModel } from "../harness-contracts/retired-providers.mjs";
 import { EXTENSION_UI_ACTIVITY, selectRequestOptions, timedOutAskResult, CUSTOM_UI_KEYBINDINGS } from "./extension-ui";
 import type { PendingUiResponse, ActiveCustomUi, ExtensionUiRequestBody, ExtensionBindingOptions } from "./extension-ui";
-import { RUNNING_STATE_EVENT_TYPES, IDLE_RESET_EVENT_TYPES, isRunFailure } from "./events";
+import { RUNNING_STATE_EVENT_TYPES, IDLE_RESET_EVENT_TYPES, runEndingOf } from "./events";
 import type { AgentEvent, EventListener, SessionSnapshotEvent, EventSubscriptionOptions } from "./events";
 import { HANDOFF_ALLOWED_COMMAND_TYPES, CLOSING_REJECTED_COMMAND_TYPES, UPDATE_TURN_COMMAND_TYPES, assertUpdateTurnAdmission, MODEL_MUTATION_COMMAND_TYPES, resolveForkEntryId, getAvailableSlashCommands } from "./commands";
 import type { ForkBranchEntry } from "./commands";
@@ -125,11 +125,13 @@ export class AgentSessionWrapper {
   private extensionStatuses = new Map<string, string>();
   private extensionWidgets = new Map<string, ExtensionWidgetItem>();
   private promptRunning = false;
-  /**
-   * 수락했지만 아직 SDK `input` hook을 기다리는 genuine 프롬프트 수. 그 사이에도 세션은 실행
-   * 중이어야 idle 전용 삭제·idle 종료가 받은 입력을 버리지 않는다(#42). 겹칠 수 있어 개수로 센다.
-   */
+  // Input hooks can overlap. The first to open a turn invalidates its peers, even if
+  // that turn ends before they return. A stop also invalidates pending queued inputs.
   private pendingInputAdmissions = 0;
+  private promptGeneration = 0;
+  private abortGeneration = 0;
+  // A failed preparation may settle before its peers. A dispatch or stop supersedes it.
+  private rejectedInputEpoch?: number;
   private pendingSdkSubmissions = 0;
   /** 진행 중인 모델 mutation 수. 평범한 변경끼리는 겹칠 수 있으므로 개수로 센다. */
   private modelMutations = 0;
@@ -336,17 +338,12 @@ export class AgentSessionWrapper {
   }
 
   get isPromptRunning(): boolean {
-    return this.promptRunning;
+    return this.promptRunning || this.pendingInputAdmissions > 0;
   }
 
   isRunning(): boolean {
     return this._alive && (
-      this.promptRunning
-      || this.pendingInputAdmissions > 0
-      || this.handoffRunning
-      || this.inner.isStreaming
-      || this.inner.isRunActive
-      || this.inner.isCompacting
+      this.turnActive
       || this.inner.isBashRunning
       || this.subagents.getSubagents().length > 0
     );
@@ -531,10 +528,7 @@ export class AgentSessionWrapper {
   }
 
   private shouldWaitForExtensions(type: string): boolean {
-    return type === "prompt"
-      || type === "steer"
-      || type === "follow_up"
-      || type === "handoff"
+    return type === "handoff"
       || type === "get_work_card"
       || type === "continue_work"
       || type === "get_commands"
@@ -579,7 +573,7 @@ export class AgentSessionWrapper {
     if (!this.goalModeController) {
       this.goalModeController = new GoalModeController(this.inner, {
         restoredToolSelection: this.stopResumeToolReplay !== undefined,
-        isBusy: () => this.promptRunning
+        isBusy: () => this.isPromptRunning
           || this.handoffRunning
           || this.inner.isStreaming
           || this.inner.isCompacting
@@ -750,23 +744,28 @@ export class AgentSessionWrapper {
     for (const listener of this.listeners.slice()) {
       try { listener(event); } catch (error) { console.error("[pi-web] event listener failed", error); }
     }
-    if (isRunFailure(event)) {
-      this.runEnding = "failed";
-      notifySessionFailed(this.sessionId);
-    }
+    const ending = runEndingOf(event);
+    // What already cut the run short stands: the user's stop can leave the transcript of a failed run, and a failed run can end aborted.
+    if (!ending || (event.type === "agent_end" && this.runEnding)) return;
+    this.runEnding = ending;
+    if (ending === "failed") notifySessionFailed(this.sessionId);
   }
 
   private resetIdleTimer(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    this.idleTimer = setTimeout(() => {
-      if (this.keepAliveListeners.size > 0 || this.isRunning() || this.pendingUiResponses.size > 0) {
-        this.resetIdleTimer();
-        return;
-      }
-      void this.shutdown("idle").catch((error) => {
-        console.error("[pi-web] failed to shut down idle session:", error instanceof Error ? error.message : error);
-      });
-    }, 10 * 60 * 1000);
+    this.idleTimer = setTimeout(() => this.expireIfIdle(), 10 * 60 * 1000);
+  }
+
+  private expireIfIdle(): void {
+    if (this.keepAliveListeners.size > 0 || this.isRunning() || this.pendingUiResponses.size > 0) {
+      return this.resetIdleTimer();
+    }
+    // queuedMessageCount also includes hidden advisor cards. Keep only user input alive.
+    const { steering, followUp } = this.inner.getQueuedMessages();
+    if (steering.length || followUp.length) return this.resetIdleTimer();
+    void this.shutdown("idle").catch((error) => {
+      console.error("[cuelo] failed to shut down idle session:", error);
+    });
   }
 
   private persistBashOnlySession(): void {
@@ -917,24 +916,164 @@ export class AgentSessionWrapper {
     return effortScope.run(new WeakRef(this.inner), () => this.dispatchCommand(command, internalPrompt));
   }
 
-  private async dispatchCommand(command: Record<string, unknown>, internalPrompt: boolean): Promise<unknown> {
-    this.resetIdleTimer();
-    const type = command.type as string;
-    if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
+  private assertCommandAvailable(type: string): void {
     if (UPDATE_TURN_COMMAND_TYPES[type] === true) assertUpdateTurnAdmission(this.sessionId);
-    if (this.restrictTools !== undefined &&
-      (type === "execute_slash_command" || (type === "bash" && !this.restrictTools.includes("bash")))) {
-      throw new Error("Command is unavailable in this restricted session");
-    }
-    // 확장 바인딩을 기다리는 동안 삭제가 예약될 수 있으므로 그 await 뒤에서 판정한다.
-    // 여기를 통과한 prompt는 동기적으로 실행 중이 된다(genuine 입력은 input hook 동안
-    // pendingInputAdmissions로, 그 뒤 promptRunning으로). 반대로 예약이 먼저 잡혔다면
-    // 이 명령이 작업을 시작하는 일은 없다.
     if (this.refusesNewWork && CLOSING_REJECTED_COMMAND_TYPES[type] === true) {
       throw new Error("Session is closing");
     }
     if (this.handoffRunning && HANDOFF_ALLOWED_COMMAND_TYPES[type] !== true) {
       throw new Error("Cannot modify the session while a handoff is in progress");
+    }
+  }
+
+  private async dispatchInput(
+    type: "prompt" | "steer" | "follow_up",
+    command: Record<string, unknown>,
+    internalPrompt: boolean,
+  ): Promise<null> {
+    const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
+    const main = type === "prompt" && !streamingBehavior;
+    const generation = this.promptGeneration;
+    const abort = this.abortGeneration;
+    // A scheduled wake has no input hook and must not jump ahead of a user waiting in one.
+    const lateWake = internalPrompt && this.pendingInputAdmissions > 0;
+    const checkAdmission = () => {
+      if (abort !== this.abortGeneration) throw new Error("Input cancelled before dispatch");
+      if (!this._alive) throw new Error("Session is closing");
+      this.assertCommandAvailable(type);
+      if (type !== "prompt") return;
+      if (main && (this.promptRunning || lateWake || generation !== this.promptGeneration)) {
+        throw new Error("Cannot send another prompt while the session is busy");
+      }
+      if (!internalPrompt && this.presetMutation) throw new Error("Cannot send a prompt while a Main preset is being applied");
+      if (this.inner.isBashRunning) throw new Error("Cannot send a prompt while a shell command is running");
+    };
+    checkAdmission();
+    const imageError = validateAgentImages(command.images);
+    if (imageError) throw new Error(imageError);
+    let images = command.images as OmpImageContent[] | undefined;
+    let message = command.message as string;
+    let promptRun: Promise<unknown>;
+    if (main) {
+      this.runEnding = null;
+      this.pendingInputAdmissions++;
+    }
+    try {
+      if (main) notifyRunningChange();
+      await this.waitForExtensionsBound();
+      checkAdmission();
+      this.syncPlanModeFromSession();
+      if (images?.length && companyModeOn()) {
+        images = await prepareCompanyImages(images);
+        checkAdmission();
+      }
+      if (type === "steer") {
+        recordSteeringReceived(this.sessionId, "steer", message);
+        await this.inner.steer(message, images?.length ? images : undefined);
+        return null;
+      }
+      if (type === "follow_up") {
+        await this.inner.followUp(message, images?.length ? images : undefined);
+        return null;
+      }
+
+      this.goalMode.onUserPrompt();
+      const genuine = isGenuineUserRequest(internalPrompt, streamingBehavior);
+      if (genuine) {
+        const applied = await this.emitGenuineUserInput(message, images);
+        if (applied === null) return null;
+        ({ text: message, images } = applied);
+        if (!message && !images?.length) return null;
+        checkAdmission();
+        if (message.startsWith(SUPER_MODE_MARKER)) focusSuperModeRecall(this.inner);
+      }
+
+      const skill = resolveRpcSkillInvocation(this.inner, message);
+      if (skill) {
+        const build = this.inner.buildUserSkillPrompt(skill.skill, skill);
+        const dispatch = (built: Awaited<typeof build>) => {
+          checkAdmission();
+          return this.inner.promptCustomMessage({
+            customType: SKILL_PROMPT_MESSAGE_TYPE,
+            content: images?.length ? [{ type: "text" as const, text: built.message }, ...images] : built.message,
+            display: true,
+            details: built.details,
+            attribution: "user",
+          }, { ...(streamingBehavior ? { streamingBehavior } : {}), queueChipText: message });
+        };
+        // Queued skill failures use the existing prompt_error channel. A main prompt
+        // is not accepted by the HTTP caller until its preparation has succeeded.
+        promptRun = main ? dispatch(await build) : build.then(dispatch);
+      } else {
+        promptRun = this.inner.prompt(message, {
+          ...(images?.length ? { images } : {}),
+          ...(streamingBehavior ? { streamingBehavior } : {}),
+          ...(genuine && this.inner.model?.provider === "openai-codex" && this.inner.model.id === "gpt-6.3-astra" &&
+            requestsCodexPersistent(command.message as string) && requestsCodexPersistent(message)
+            ? { codexPersistent: true } : {}),
+          userInitiated: true,
+        });
+      }
+      if (main) {
+        this.promptGeneration++;
+        this.promptRunning = true;
+        this.rejectedInputEpoch = undefined;
+      }
+    } catch (error) {
+      if (main && generation === this.promptGeneration && abort === this.abortGeneration) {
+        this.rejectedInputEpoch = abort;
+      }
+      throw error;
+    } finally {
+      if (main) {
+        this.pendingInputAdmissions--;
+        if (!this.isPromptRunning) {
+          // The HTTP rejection already reports the error to the sender. Notify
+          // once, only if no peer actually ran and no stop superseded the failure.
+          const rejected = this.rejectedInputEpoch === this.abortGeneration;
+          this.rejectedInputEpoch = undefined;
+          if (rejected && !this.runEnding && !this.isRunning()) {
+            this.runEnding = "failed";
+            notifySessionFailed(this.sessionId);
+          }
+          notifyRunningChange();
+        }
+      }
+    }
+    notifyRunningChange();
+    const finish = () => {
+      if (main) this.promptRunning = false;
+      this.resetIdleTimer();
+    };
+    promptRun.then(() => {
+      finish();
+      if (main) this.emit({ type: "prompt_done" });
+      notifyRunningChange();
+    }, (error) => {
+      finish();
+      invalidateSessionListCache();
+      this.emit({
+        type: "prompt_error",
+        errorMessage: error instanceof Error ? error.message : String(error),
+        runContinues: !main && this.isRunning(),
+      });
+      if (main) this.emit({ type: "prompt_done" });
+      notifyRunningChange();
+    });
+    return null;
+  }
+
+  private async dispatchCommand(command: Record<string, unknown>, internalPrompt: boolean): Promise<unknown> {
+    this.resetIdleTimer();
+    const type = command.type as string;
+    if (type === "prompt" || type === "steer" || type === "follow_up") {
+      return this.dispatchInput(type, command, internalPrompt);
+    }
+    if (this.shouldWaitForExtensions(type)) await this.waitForExtensionsBound();
+    this.assertCommandAvailable(type);
+    if (this.restrictTools !== undefined &&
+      (type === "execute_slash_command" || (type === "bash" && !this.restrictTools.includes("bash")))) {
+      throw new Error("Command is unavailable in this restricted session");
     }
     // 프리셋 transaction은 모델·계정·thinking을 한 동작으로 바꾼다. 그 사이(또는 그 앞)에
     // 다른 model/thinking 변경이 끼어들면 복원이 그 성공을 덮을 수 있으므로, 프리셋이 낀
@@ -944,120 +1083,11 @@ export class AgentSessionWrapper {
     if (MODEL_MUTATION_COMMAND_TYPES[type] === true && (this.presetMutation || (presetRequest && this.modelMutations > 0))) {
       throw new Error("Cannot change the model while another model change is in progress");
     }
-    // 프리셋 transaction 동안의 프롬프트만 막는다. continuation 같은 내부 프롬프트와
-    // steer·follow_up·abort는 진행 중인 턴의 semantics를 그대로 유지한다.
-    if (type === "prompt" && !internalPrompt && this.presetMutation) {
-      throw new Error("Cannot send a prompt while a Main preset is being applied");
-    }
-
-    if (type === "prompt" || type === "steer" || type === "follow_up") {
-      this.syncPlanModeFromSession();
-    }
-
-    if (type === "prompt" || type === "steer" || type === "follow_up") {
-      const imageError = validateAgentImages(command.images);
-      if (imageError) throw new Error(imageError);
-      const images = command.images as OmpImageContent[] | undefined;
-      if (images?.length && companyModeOn()) {
-        command = { ...command, images: await prepareCompanyImages(images) };
-        if (this.refusesNewWork || !this._alive) throw new Error("Session is closing");
-      }
-    }
-
-    if (type === "bash" || type === "compact" || type === "handoff" || type === "continue_work"
-      || (type === "prompt" && !command.streamingBehavior)) this.runEnding = null;
+    if (type === "bash" || type === "compact" || type === "handoff" || type === "continue_work") this.runEnding = null;
 
     switch (type) {
-      case "prompt": {
-        if (this.inner.isBashRunning) {
-          throw new Error("Cannot send a prompt while a shell command is running");
-        }
-        // A turn the operator asked for means the next continuation is wanted,
-        // and supersedes one already scheduled.
-        this.goalMode.onUserPrompt();
-        // Fire and forget — events come via subscribe
-        let promptMessage = command.message as string;
-        let promptImages = command.images as OmpImageContent[] | undefined;
-        const streamingBehavior = command.streamingBehavior as "steer" | "followUp" | undefined;
-        // genuine 사용자 요청일 때만 SDK `input` 이벤트(요청 단위 guard 리셋)를 발화한다.
-        // 내부 지시문과 실행 중 턴에 큐잉되는 steer/follow_up 입력은 새 요청이 아니다.
-        const genuine = isGenuineUserRequest(internalPrompt, streamingBehavior);
-        // hook을 기다리는 동안에도 실행 중으로 센다. 해제는 모델 턴 없이 끝나는 분기이거나
-        // promptRunning을 세우는 같은 동기 구간이라 그 사이에 idle로 보이는 틈이 없다.
-        if (genuine) {
-          this.pendingInputAdmissions += 1;
-          notifyRunningChange();
-        }
-        let promptRun: Promise<unknown>;
-        try {
-          if (genuine) {
-            // 요청 경계를 세우기 전에 SDK의 `input` 이벤트를 실제로 전달한다. 요청 단위
-            // 상태(예: command-guard의 task budget)를 이 요청에서 리셋하는 유일한 지원
-            // 경로이고, 대화형 호스트와 같은 계약(변환/handled)을 그대로 따른다.
-            const applied = await this.emitGenuineUserInput(promptMessage, promptImages);
-            if (applied === null) return null;
-            promptMessage = applied.text;
-            promptImages = applied.images;
-            if (!promptMessage && !promptImages?.length) return null;
-            // 강제 삭제·종료는 실행 중인 세션도 기다리지 않으므로, hook 사이에 닫힘이
-            // 잡혔거나 세션이 끝났으면 늦은 모델 턴을 열지 않는다.
-            if (this.refusesNewWork || !this._alive) throw new Error("Session is closing");
-            assertUpdateTurnAdmission(this.sessionId);
-            if (promptMessage.startsWith(SUPER_MODE_MARKER)) focusSuperModeRecall(this.inner);
-          }
-          const skill = resolveRpcSkillInvocation(this.inner, promptMessage);
-          promptRun = skill
-            ? this.inner.buildUserSkillPrompt(skill.skill, skill).then((built) => {
-                assertUpdateTurnAdmission(this.sessionId);
-                return this.inner.promptCustomMessage({
-                  customType: SKILL_PROMPT_MESSAGE_TYPE,
-                  content: promptImages?.length
-                    ? [{ type: "text" as const, text: built.message }, ...promptImages]
-                    : built.message,
-                  display: true,
-                  details: built.details,
-                  attribution: "user",
-                }, { ...(streamingBehavior ? { streamingBehavior } : {}), queueChipText: promptMessage });
-              })
-            : this.inner.prompt(promptMessage, {
-                ...(promptImages?.length ? { images: promptImages } : {}),
-                ...(streamingBehavior ? { streamingBehavior } : {}),
-                ...(genuine && this.inner.model?.provider === "openai-codex" && this.inner.model.id === "gpt-6.3-astra" &&
-                  requestsCodexPersistent(command.message as string) && requestsCodexPersistent(promptMessage)
-                  ? { codexPersistent: true } : {}),
-                userInitiated: true,
-              });
-          if (!streamingBehavior) this.promptRunning = true;
-        } finally {
-          if (genuine) {
-            this.pendingInputAdmissions -= 1;
-            if (!this.promptRunning) notifyRunningChange();
-          }
-        }
-        notifyRunningChange();
-        const finish = () => {
-          if (!streamingBehavior) this.promptRunning = false;
-          this.resetIdleTimer();
-        };
-        promptRun.then(() => {
-          finish();
-          if (!streamingBehavior) this.emit({ type: "prompt_done" });
-          notifyRunningChange();
-        }, (error) => {
-          finish();
-          invalidateSessionListCache();
-          this.emit({
-            type: "prompt_error",
-            errorMessage: error instanceof Error ? error.message : String(error),
-            runContinues: Boolean(streamingBehavior) && this.isRunning(),
-          });
-          if (!streamingBehavior) this.emit({ type: "prompt_done" });
-          notifyRunningChange();
-        });
-        return null;
-      }
-
       case "abort":
+        this.abortGeneration++;
         this.goalMode.onAbort();
         if (this.isRunning()) this.runEnding = "stopped";
         // Without this reason the core treats the stop as internal, and a notice or background result
@@ -1076,7 +1106,7 @@ export class AgentSessionWrapper {
           sessionId: this.inner.sessionId,
           sessionFile: this.inner.sessionFile ?? "",
           isStreaming: this.inner.isStreaming,
-          isPromptRunning: this.promptRunning,
+          isPromptRunning: this.isPromptRunning,
           isBashRunning: this.inner.isBashRunning,
           isCompacting: this.inner.isCompacting,
           // The tool calls the SDK is executing now (it adds them at tool_execution_start and drops them at the
@@ -1316,7 +1346,7 @@ export class AgentSessionWrapper {
 
       case "handoff": {
         // Keep the web RPC exclusive while the SDK commits its in-place handoff.
-        if (this.handoffRunning || this.promptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
+        if (this.handoffRunning || this.isPromptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
           throw new Error("Cannot hand off while the session is busy");
         }
         const customInstructions = command.customInstructions as string | undefined;
@@ -1442,19 +1472,6 @@ export class AgentSessionWrapper {
         if (typeof command.message !== "string") throw new Error("message must be a string");
         if (queue !== "steering" && queue !== "followUp") throw new Error('queue must be "steering" or "followUp"');
         return { removed: this.inner.removeQueuedMessage(command.message, queue) };
-      }
-
-      case "steer": {
-        const steerImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
-        recordSteeringReceived(this.sessionId, "steer", command.message);
-        await this.inner.steer(command.message as string, steerImages?.length ? steerImages : undefined);
-        return null;
-      }
-
-      case "follow_up": {
-        const followImages = command.images as Array<{ type: "image"; data: string; mimeType: string }> | undefined;
-        await this.inner.followUp(command.message as string, followImages?.length ? followImages : undefined);
-        return null;
       }
 
       case "get_tools": {
@@ -1588,7 +1605,7 @@ export class AgentSessionWrapper {
       }
 
       case "bash": {
-        if (this.promptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
+        if (this.isPromptRunning || this.inner.isStreaming || this.inner.isCompacting || this.inner.isBashRunning) {
           throw new Error("Cannot run a shell command while the session is busy");
         }
         const execution = this.inner.executeBash(
@@ -1752,7 +1769,7 @@ export class AgentSessionWrapper {
   }
 
   private get turnActive(): boolean {
-    return this.promptRunning || this.pendingInputAdmissions > 0 || this.handoffRunning
+    return this.isPromptRunning || this.handoffRunning
       || this.inner.isStreaming || this.inner.isRunActive || this.inner.isCompacting;
   }
 

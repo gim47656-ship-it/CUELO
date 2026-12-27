@@ -16,8 +16,13 @@ import type { OpenFileHandler } from "@/lib/file-links";
  * 한 답이 도구 호출로 나뉘어 말풍선이 여럿이 돼도 번역은 그 답 전체에 하나다. 번역은 첫 텍스트 블록을
  * 가진 말풍선이 그리고, 번역이 된 답의 나머지 말풍선은 영어 텍스트를 다시 보이지 않는다.
  */
-function answerRunMessage(message: AssistantMessage, blocks: AssistantContentBlock[]): AssistantMessage {
+function answerRunMessage(message: AssistantMessage, blocks: AssistantContentBlock[], lastRun: boolean): AssistantMessage {
   const run = withAssistantBlocks(message, blocks);
+  // A message split around tool calls has one ending, after its final answer block.
+  if (!lastRun) {
+    run.stopReason = undefined;
+    run.errorMessage = undefined;
+  }
   if (!message.replyTranslation) return run;
   const firstText = message.content.find((block) => block.type === "text");
   if (firstText && blocks.includes(firstText)) return run;
@@ -219,7 +224,7 @@ export const HistoricalTranscript = memo(function HistoricalTranscript({
           <Fragment key={`answer-${item.idx}-${item.runIndex}`}>
             {holder(position, renderMessage(item.idx, {
               keyPrefix: `answer-${item.runIndex}`,
-              messageOverride: answerRunMessage(messages[item.idx] as AssistantMessage, item.blocks),
+              messageOverride: answerRunMessage(messages[item.idx] as AssistantMessage, item.blocks, next?.idx !== item.idx),
               writtenFiles,
               turnSummary,
             }))}

@@ -12,7 +12,7 @@ import { AgentRegistry } from "@oh-my-pi/pi-coding-agent/registry/agent-registry
 import { EventBus } from "@oh-my-pi/pi-coding-agent/utils/event-bus";
 import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "@oh-my-pi/pi-coding-agent/task/types";
 import { GET } from "../app/api/agent/[id]/events/route";
-import { GET as getAgentState } from "../app/api/agent/[id]/route";
+import { GET as getAgentState, POST as postAgentCommand } from "../app/api/agent/[id]/route";
 import { prepareSuperModeSubmission } from "../components/chat-input/super-mode";
 import type { ExtensionAskDialogQuestion } from "./types";
 import { updateUnansweredQuestions } from "./unanswered-questions";
@@ -1334,6 +1334,202 @@ function makeGatedInputSession(t: TestContext, sessionId: string) {
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+test("a rejected input hook wakes as an error only if no real turn took over", async (t) => {
+  const { wrapper, inputs, prompts } = makeGatedInputSession(t, "hook-outcome");
+  const wakes: string[] = [];
+  const events: string[] = [];
+  wrapper.onEvent(event => events.push(event.type));
+  const stop = startPushWakes({ settleMs: 1, intervalMs: 0, send: async (_, kind) => { wakes.push(kind); } });
+  t.after(stop);
+  const send = (message: string) => wrapper.send({ type: "prompt", message });
+  const reject = async (request: Promise<unknown>, index: number) => {
+    inputs[index].gate.reject(new Error("rejected in input"));
+    await assert.rejects(request, /rejected in input/);
+    await delay(15);
+    return wakes.splice(0);
+  };
+
+  const standalone = send("request");
+  await settle();
+  assert.deepEqual(await reject(standalone, 0), ["error"]);
+  assert.equal(wrapper.runEnding, "failed");
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(events, []); // The HTTP rejection already carries the error.
+
+  const cancelled = send("stopped");
+  await settle();
+  await wrapper.send({ type: "abort" });
+  assert.deepEqual(await reject(cancelled, 1), []);
+  assert.equal(wrapper.runEnding, "stopped");
+
+  const slow = send("slow hook");
+  const winner = send("won");
+  await settle();
+  inputs[3].gate.resolve(undefined);
+  await winner;
+  await settle();
+  assert.deepEqual(await reject(slow, 2), ["finished"]);
+  assert.equal(wrapper.runEnding, null);
+  assert.deepEqual(prompts, ["won"]);
+  assert.deepEqual(events, ["prompt_done"]);
+
+  const stale = send("still preparing");
+  await settle();
+  await wrapper.send({ type: "abort" });
+  const failedRetry = send("retry rejected");
+  await settle();
+  assert.deepEqual(await reject(failedRetry, 5), []);
+  inputs[4].gate.resolve(undefined);
+  await assert.rejects(stale, /cancelled before dispatch/);
+  await delay(15);
+  assert.deepEqual(wakes.splice(0), ["error"]);
+
+  const failedFirst = send("rejected first");
+  const valid = send("still valid");
+  await settle();
+  assert.deepEqual(await reject(failedFirst, 6), []);
+  inputs[7].gate.resolve(undefined);
+  await valid;
+  await delay(15);
+  assert.deepEqual(wakes, ["finished"]);
+  assert.equal(wrapper.runEnding, null);
+  assert.deepEqual(prompts, ["won", "still valid"]);
+  assert.deepEqual(events, ["prompt_done", "prompt_done"]);
+});
+
+test("stop during an input hook refuses the HTTP prompt and leaves the next send usable", async (t) => {
+  const id = "stopped-input";
+  const { wrapper, prompts, inputs } = makeGatedInputSession(t, id);
+  const events: string[] = [];
+  wrapper.onEvent(event => events.push(event.type));
+  const pending = postAgentCommand(new Request(`http://127.0.0.1:30141/api/agent/${id}`, {
+    method: "POST",
+    headers: { host: "127.0.0.1:30141", "content-type": "application/json" },
+    body: JSON.stringify({ type: "prompt", message: "stop this" }),
+  }), { params: Promise.resolve({ id }) });
+  await settle();
+  assert.equal(inputs[0].text, "stop this");
+  assert.equal(wrapper.isRunning(), true);
+  assert.equal(wrapper.isPromptRunning, true);
+  assert.equal((await getState(wrapper)).isPromptRunning, true);
+  for (const type of ["handoff", "bash"]) await assert.rejects(wrapper.send({ type }), /session is busy/);
+  await assert.rejects(wrapper.sendInternalPrompt("wake while preparing"), /session is busy/);
+  await wrapper.send({ type: "abort" });
+  inputs[0].gate.resolve({ text: "transformed" });
+  const response = await pending;
+  assert.equal(response.ok, false);
+  assert.deepEqual(await response.json(), { error: "Input cancelled before dispatch", code: "prompt_rejected", accepted: false });
+  assert.equal(wrapper.runEnding, "stopped");
+  assert.equal(wrapper.isRunning(), false);
+  assert.equal((await getState(wrapper)).isPromptRunning, false);
+  assert.deepEqual(prompts, []);
+  assert.deepEqual(events, []);
+
+  const next = wrapper.send({ type: "prompt", message: "new request" });
+  await settle();
+  inputs[1].gate.resolve(undefined);
+  await next;
+  assert.deepEqual(prompts, ["new request"]);
+  assert.deepEqual(events, ["prompt_done"]);
+  assert.equal(wrapper.runEnding, null);
+  assert.equal(wrapper.isSafelyIdle(), true);
+});
+
+test("only one competing input reaches the SDK, even if a slower hook outlives that turn", async (t) => {
+  const { wrapper, inputs, prompts } = makeGatedInputSession(t, "competing-inputs");
+  const turn = Promise.withResolvers<boolean>();
+  wrapper.inner.prompt = (message) => {
+    prompts.push(message);
+    return turn.promise;
+  };
+  const send = (message: string) => wrapper.send({ type: "prompt", message });
+  const slow = send("slow hook");
+  const winner = send("ready first");
+  const late = send("last hook");
+  await settle();
+  inputs[1].gate.resolve(undefined);
+  await winner;
+  inputs[0].gate.resolve(undefined);
+  await assert.rejects(slow, /session is busy/);
+  await assert.rejects(send("while running"), /session is busy/);
+  await assert.rejects(wrapper.sendInternalPrompt("late resume"), /session is busy/);
+  assert.equal(inputs.length, 3);
+  assert.equal((await getState(wrapper)).isPromptRunning, true);
+  turn.resolve(true);
+  await settle();
+  inputs[2].gate.resolve(undefined);
+  await assert.rejects(late, /session is busy/);
+  assert.deepEqual(prompts, ["ready first"]);
+  assert.equal(wrapper.isRunning(), false);
+  assert.equal((await getState(wrapper)).isPromptRunning, false);
+
+  const resume = Promise.withResolvers<boolean>();
+  wrapper.inner.prompt = () => resume.promise;
+  await wrapper.sendInternalPrompt("resume");
+  await assert.rejects(send("during resume"), /session is busy/);
+  assert.equal(wrapper.isPromptRunning, true);
+  resume.reject(new Error("resume failed"));
+  await settle();
+  assert.equal(wrapper.isSafelyIdle(), true);
+});
+
+test("stopping a skill while it is being built opens no late custom turn", async (t) => {
+  const building = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let calls = 0;
+  const wrapper = new AgentSessionWrapper(makeInner({
+    sessionManager: { getEntries: () => [] },
+    skillsSettings: { enableSkillCommands: true },
+    skills: [{
+      name: "slash-fixture", description: "Focused test skill",
+      filePath: fileURLToPath(new URL("./fixtures/slash-skill/SKILL.md", import.meta.url)),
+      baseDir: fileURLToPath(new URL("./fixtures/slash-skill/", import.meta.url)),
+    }],
+    buildUserSkillPrompt: async (skill: SkillArg, input: SkillInput) => {
+      building.resolve();
+      await release.promise;
+      return buildSkillPromptMessage(skill, input, "user");
+    },
+    promptCustomMessage: async () => { calls++; return true; },
+  }), makeEventBus());
+  t.after(() => wrapper.destroy("stopped-skill"));
+  const command = { type: "prompt", message: "/skill:slash-fixture verify" };
+  const pending = wrapper.send(command);
+  await building.promise;
+  assert.equal(wrapper.isPromptRunning, true);
+  await wrapper.send({ type: "abort" });
+  release.resolve();
+  await assert.rejects(pending, /cancelled before dispatch/);
+  assert.equal(calls, 0);
+  assert.equal(wrapper.isRunning(), false);
+  await wrapper.send(command);
+  assert.equal(calls, 1);
+});
+
+test("idle expiry keeps stopped user queues, but not hidden SDK notices", async (t) => {
+  const queue = { steering: [] as string[], followUp: [] as string[] };
+  const wrapper = new AgentSessionWrapper(makeInner({
+    queuedMessageCount: 1,
+    getQueuedMessages: () => queue,
+    sessionManager: { getEntries: () => [] },
+  }), makeEventBus());
+  t.after(() => wrapper.destroy("idle-queue"));
+  await wrapper.send({ type: "abort" });
+  for (const key of ["steering", "followUp"] as const) {
+    queue[key].push(`saved ${key}`);
+    assert.equal(wrapper.isRunning(), false);
+    assert.equal(wrapper.isSafelyIdle(), false);
+    wrapper["expireIfIdle"]();
+    await settle();
+    assert.equal(wrapper.isAlive(), true);
+    assert.deepEqual((await getState(wrapper)).queuedMessages, queue);
+    queue[key].pop();
+  }
+  wrapper["expireIfIdle"]();
+  await settle();
+  assert.equal(wrapper.isAlive(), false);
+});
 
 test("an accepted prompt still in its input hook counts as running, so idle-only deletion cannot take it", async (t) => {
   const { wrapper, prompts, inputs } = makeGatedInputSession(t, "admitted-session");

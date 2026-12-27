@@ -1,4 +1,6 @@
-import type { AgentMessage, AssistantMessage } from "./types";
+import type { AgentMessage as SdkMessage } from "@oh-my-pi/pi-agent-core";
+import type { AgentMessage } from "./types";
+import { answerOutcome } from "./run-outcome";
 
 /**
  * Whether a saved transcript stops in the middle of a run: the agent was cut
@@ -14,17 +16,20 @@ import type { AgentMessage, AssistantMessage } from "./types";
  * A run the user stopped ends with `stopReason: "aborted"` and is not
  * interrupted; an `error` or `length` stop is a finished (failed) turn.
  */
-export function isRunInterrupted(messages: readonly AgentMessage[]): boolean {
+export function isRunInterrupted(messages: readonly (AgentMessage | SdkMessage)[]): boolean {
+  let trailingResult = false;
   for (let idx = messages.length - 1; idx >= 0; idx--) {
     const message = messages[idx];
-    // Walking back, a tool result is met before the call it answers.
-    if (message.role === "user" || message.role === "toolResult") return true;
+    if (message.role === "user") return true;
+    // The SDK can add placeholder results *after* an aborted or failed answer.
+    // Their presence is not evidence that those tools should run again.
+    if (message.role === "toolResult") {
+      trailingResult = true;
+      continue;
+    }
     if (message.role !== "assistant") continue;
-    const assistant = message as AssistantMessage;
-    if (!assistant.stopReason) return true;
-    // 사용자 취소(aborted)와 실패한 턴(error·length)은 끝난 턴이다. 도구 호출이 남아 있어도 이어 갈 중단이 아니다.
-    if (assistant.stopReason === "aborted" || assistant.stopReason === "error" || assistant.stopReason === "length") return false;
-    return assistant.content.some((block) => block.type === "toolCall");
+    const outcome = answerOutcome(message);
+    return outcome === "unknown" || (trailingResult && outcome === "completed");
   }
-  return false;
+  return trailingResult;
 }

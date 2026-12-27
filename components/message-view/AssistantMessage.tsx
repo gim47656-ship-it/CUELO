@@ -61,7 +61,7 @@ export function AssistantMessageView({
     .map((block, originalIndex) => ({ block, originalIndex }))
     .filter(({ block }) => !isHiddenAssistantBlock(block, { isStreaming, hideThinking: hideThinkingBlock })), [message.content, isStreaming, hideThinkingBlock]);
   const blocks = useMemo(() => blockItems.map(({ block }) => block), [blockItems]);
-  const providerError = getAssistantErrorMessage(message, { isStreaming });
+  const providerError = getAssistantErrorMessage(message, { isStreaming }, t);
   const [hovered, setHovered] = useState(false);
   const [copied, setCopied] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
@@ -256,7 +256,7 @@ export function AssistantMessageView({
             overflowWrap: "anywhere",
           }}
         >
-          Error: {providerError}
+          {message.stopReason === "length" ? providerError : `Error: ${providerError}`}
         </div>
       )}
 

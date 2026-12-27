@@ -2,6 +2,7 @@
  * 업데이트 drain이 세션을 멈출 때 새 서버로 넘기는 상태. 대기열과 목표 이어 가기는 wrapper 메모리에만 있어, 기록하지 않으면
  * 서버 교체와 함께 사라진다. `pending-resume.json`에 세션별로 적고, 재개가 새 wrapper에 되돌린 뒤 재개 prompt를 보낸다.
  */
+import { isDeepStrictEqual } from "node:util";
 import type { AgentMessage } from "@oh-my-pi/pi-agent-core";
 import { isDisplayableQueuedMessage, isHiddenUserCompanion } from "@oh-my-pi/pi-coding-agent/session/queued-messages";
 
@@ -44,6 +45,27 @@ export function captureQueue(agent: DrainQueueAgent): DrainState {
 
 export function isEmptyDrainState(state: DrainState): boolean {
   return !state.steering && !state.followUp && !state.goal;
+}
+
+/** The previous process may have delivered part of the queue before it could clear
+ * the recovery file. Match each recorded submission once, never by text alone. */
+export function undeliveredQueue(state: DrainState, messages: readonly AgentMessage[]): DrainState {
+  const used = new Set<number>();
+  const missing = (queued: AgentMessage) => {
+    if (!("timestamp" in queued) || !("content" in queued)) return true;
+    const index = messages.findLastIndex((message, i) =>
+      message.role === queued.role && "timestamp" in message && message.timestamp === queued.timestamp
+      && !used.has(i) && "content" in message
+      && (queued.role !== "custom" || (message.role === "custom" && queued.customType === message.customType))
+      && (queued.role !== "user" || (message.role === "user" && !!queued.steering === !!message.steering))
+      && isDeepStrictEqual(message.content, queued.content));
+    if (index < 0) return true;
+    used.add(index);
+    return false;
+  };
+  const steering = state.steering?.filter(missing);
+  const followUp = state.followUp?.filter(missing);
+  return { ...(steering?.length ? { steering } : {}), ...(followUp?.length ? { followUp } : {}) };
 }
 
 function parseMessages(value: unknown): AgentMessage[] | undefined {

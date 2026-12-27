@@ -1,8 +1,9 @@
 import { useCallback, useEffect } from "react";
 import { UPDATE_WAKE_EVENT } from "@/lib/update-maintenance-client";
+import { answerOutcome } from "@/lib/run-outcome";
 import { mergeSubagentSnapshots } from "@/lib/subagent-snapshots";
 import type { AgentEvent, AgentStateResponse, AgentCompletionResult, EventStreamConnectionStatus, EventStreamConnectionResult } from "./types";
-import { normalizeQueuedMessages, adoptServerCompaction, completionOutcomeFor, lastTranscriptMessage, PROMPT_SETTLE_INITIAL_DELAY_MS, PROMPT_SETTLE_POLL_MS, PROMPT_SETTLE_MAX_MS, EVENT_STREAM_IDLE_GRACE_MS, AGENT_STATE_RECONCILE_MS, CONTEXT_USAGE_REFRESH_MS, BASH_STATE_RECONCILE_MS, EVENT_STREAM_CONNECT_TIMEOUT_MS, EventStreamConnectionError, delay, releaseToolProgress, registerRestoredToolProgress } from "./helpers";
+import { normalizeQueuedMessages, adoptServerCompaction, lastTranscriptMessage, PROMPT_SETTLE_INITIAL_DELAY_MS, PROMPT_SETTLE_POLL_MS, PROMPT_SETTLE_MAX_MS, EVENT_STREAM_IDLE_GRACE_MS, AGENT_STATE_RECONCILE_MS, CONTEXT_USAGE_REFRESH_MS, BASH_STATE_RECONCILE_MS, EVENT_STREAM_CONNECT_TIMEOUT_MS, EventStreamConnectionError, delay, releaseToolProgress, registerRestoredToolProgress } from "./helpers";
 import { snapshotMessageKey } from "./session-snapshot";
 import type { SessionStateApi } from "./useSessionState";
 import type { SessionLoadingApi } from "./useSessionLoading";
@@ -180,23 +181,26 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     // 마지막 응답의 message_end를 못 받은 턴(스트림 재연결·스냅샷 병합·재개 발화)은 여기서 "unknown"이라
     // 완료를 알 수 없었다. 이 run이 남긴 마지막 응답이 끝을 알고 있으면 그것으로 판정한다.
     // run 시작 때 이미 기록돼 있던 응답(응답 없이 끝난 명령 앞의 지난 턴)은 이 run의 결과가 아니다.
+    // 응답 뒤의 도구 결과와 알림은 건너뛰고, 아직 답을 못 받은 사용자 글에서 멈춘다.
     if (outcome === "unknown") {
-      const last = lastTranscriptMessage(messagesRef.current, entryIdsRef.current);
-      const message = last?.message;
       const baseline = completionBaselineRef.current;
-      const fromThisRun = last !== null && (
-        baseline === null
-        || (last.entryId !== null && baseline.entryId !== null
-          ? last.entryId !== baseline.entryId
-          : snapshotMessageKey(last.message) !== baseline.key)
-      );
-      if (fromThisRun && message?.role === "assistant" && message.stopReason) {
-        outcome = completionOutcomeFor(message);
-        assistant ??= {
-          provider: message.provider,
-          ...(message.model ? { model: message.model } : {}),
-          ...(message.credentialId !== undefined ? { credentialId: message.credentialId } : {}),
-        };
+      for (let idx = messagesRef.current.length - 1; idx >= 0; idx--) {
+        const message = messagesRef.current[idx];
+        const entryId = entryIdsRef.current[idx] ?? null;
+        if (message.role === "user") break;
+        if (baseline && (entryId !== null && baseline.entryId !== null
+          ? entryId === baseline.entryId
+          : snapshotMessageKey(message) === baseline.key)) break;
+        if (message.role !== "assistant") continue;
+        outcome = answerOutcome(message);
+        if (outcome !== "unknown") {
+          assistant = {
+            provider: message.provider,
+            ...(message.model ? { model: message.model } : {}),
+            ...(message.credentialId !== undefined ? { credentialId: message.credentialId } : {}),
+          };
+        }
+        break;
       }
     }
     return {
@@ -211,22 +215,24 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
   }, [completionAssistantRef, completionBaselineRef, completionOutcomeRef, entryIdsRef, messagesRef, sessionIdRef]);
 
   /**
-   * 턴 종료를 한 번 알린다. 판정이 아직 "unknown"이고 방금 세션 재로드를 요청했으면, 그 재로드가
-   * 끝난 뒤 기록된 마지막 응답으로 다시 판정한다 — 재로드 전의 화면에는 message_end를 놓친 응답이
-   * 아직 없다. 그사이 세션이 바뀌었거나 새 run이 시작됐으면 처음 판정을 그대로 알린다.
+   * 턴 종료를 한 번 알린다. 이벤트로 받은 판정이 없고 방금 세션 재로드를 요청했으면, 그 재로드가
+   * 끝난 뒤 기록된 마지막 응답으로 판정한다 — 재로드 전의 화면에는 놓친 응답이 없어 그 앞의 응답이
+   * 마지막으로 보일 수 있다. 재로드가 실패했거나 그사이 세션이 바뀌었거나 새 run이 시작됐으면 화면의
+   * 응답이 마지막인지 확인하지 못했으므로 완료로 알리지 않는다.
    */
   const notifyAgentEnd = useCallback((reload?: Promise<unknown>) => {
     const result = readCompletionResult();
-    if (result.outcome !== "unknown" || !reload) {
+    if (completionOutcomeRef.current !== "unknown" || !reload) {
       onAgentEnd?.(result);
       return;
     }
+    const unconfirmed: AgentCompletionResult = result.outcome === "completed" ? { ...result, outcome: "unknown" } : result;
     const generation = completionGenerationRef.current;
     void reload.catch(() => undefined).then(() => {
       const current = sessionIdRef.current === result.sessionId && completionGenerationRef.current === generation;
-      onAgentEnd?.(current ? readCompletionResult() : result);
+      onAgentEnd?.(current && !transcriptMissedRef.current ? readCompletionResult() : unconfirmed);
     });
-  }, [onAgentEnd, readCompletionResult, completionGenerationRef, sessionIdRef]);
+  }, [onAgentEnd, readCompletionResult, completionGenerationRef, completionOutcomeRef, sessionIdRef, transcriptMissedRef]);
 
   const notifyPromptStage = useCallback((runId: number, reload?: Promise<unknown>) => {
     if (notifiedPromptRunIdRef.current === runId) return false;
@@ -327,8 +333,9 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     // Bail out before loadSession too: a stale finish for a previous run
     // must not overwrite the messages of the run currently streaming.
     if (promptRunIdRef.current !== runId) return;
+    const reload = sid ? loadSession(sid) : undefined;
     try {
-      if (sid) await loadSession(sid);
+      await reload;
     } finally {
       if (promptRunIdRef.current !== runId) return;
       const promptWasPending = rpcPromptPendingRef.current;
@@ -336,15 +343,17 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       rpcPromptPendingRef.current = false;
       sdkAgentActiveRef.current = false;
       optimisticUserMessageKeyRef.current = null;
+      // 끝 이벤트를 놓쳤으니 마지막으로 받은 완료 뒤에 응답이 더 있었을 수 있다. 방금 읽은 기록으로 판정한다.
+      if (completionOutcomeRef.current === "completed") completionOutcomeRef.current = "unknown";
       const wasRunning = settleUiStage();
       if (promptWasPending) {
-        notifyPromptStage(runId);
+        notifyPromptStage(runId, reload);
       } else if (agentWasActive && wasRunning) {
-        notifyAgentEnd();
+        notifyAgentEnd(reload);
       }
       if (sid) scheduleEventStreamClose(sid);
     }
-  }, [loadSession, notifyAgentEnd, notifyPromptStage, scheduleEventStreamClose, settleUiStage, optimisticUserMessageKeyRef, promptRunIdRef, rpcPromptPendingRef, sdkAgentActiveRef, sessionIdRef]);
+  }, [loadSession, notifyAgentEnd, notifyPromptStage, scheduleEventStreamClose, settleUiStage, completionOutcomeRef, optimisticUserMessageKeyRef, promptRunIdRef, rpcPromptPendingRef, sdkAgentActiveRef, sessionIdRef]);
 
   const waitForPromptSettlement = useCallback(async (sid: string, runId?: number) => {
     await delay(PROMPT_SETTLE_INITIAL_DELAY_MS);

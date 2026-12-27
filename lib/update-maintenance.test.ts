@@ -1166,7 +1166,7 @@ test("첫 탭의 세션 재기동이 늦어도 두 번째 복귀 탭은 그 발�
       locks.set(WAKE_SESSION, start.promise);
       const lockRead = whenStartLockRead(locks);
 
-      const first = wakeApi().wakeUpdateInitiatorSession({ requestId, stageHash, clientId: "client_wake_first_tab_000", sessionId: WAKE_SESSION });
+      const first = wakeApi().wakeUpdateInitiatorSession({ requestId, stageHash, clientId: "client_wake_first_tab_000", sessionId: OTHER_SESSION });
       let runningWhenSecondAnswered = null;
       const second = wakeApi().wakeUpdateInitiatorSession({ requestId, stageHash, clientId: "client_wake_second_tab_00", sessionId: WAKE_SESSION })
         .then((decision) => {
@@ -1310,6 +1310,28 @@ test("새 서버가 뜬 뒤 사용자가 먼저 말했거나 중단 재개가 �
       });
     });
   }
+});
+
+test("a delayed returning tab does not start another run after the user has already finished one on the new server", { skip: WAKE_MODULE_SKIP }, async () => {
+  await withExternalRoot(async (root) => {
+    const requestId = "da".repeat(16);
+    const stageHash = "db".repeat(32);
+    const { transactionReceiptPath, deployment } = await setupCompletedDeployment(root, { requestId, stageHash, initiatorSessionId: WAKE_SESSION });
+    await completeDeployment(transactionReceiptPath, requestId, stageHash, deployment);
+    await withFakeWakeRuntime(root, async ({ sessions }) => {
+      const session = fakeWakeSession();
+      sessions.set(WAKE_SESSION, session);
+      const timestamp = new Date().toISOString();
+      await writeFile(join(root, "wake-session.jsonl"), [
+        { type: "session", version: 3, id: WAKE_SESSION, timestamp, cwd: root },
+        { type: "message", id: "aaaa0001", parentId: null, timestamp, message: { role: "user", content: "continue manually", timestamp: Date.parse(timestamp) } },
+        { type: "message", id: "aaaa0002", parentId: "aaaa0001", timestamp, message: { role: "assistant", content: [], stopReason: "stop", timestamp: Date.parse(timestamp) } },
+      ].map((entry) => JSON.stringify(entry)).join("\n") + "\n", "utf8");
+      const result = await wakeApi().wakeUpdateInitiatorSession({ requestId, stageHash, sessionId: WAKE_SESSION, clientId: "late_after_manual_turn" });
+      assert.deepEqual(result, { wake: false, reason: "user-already-active" });
+      assert.deepEqual(session.sent, []);
+    });
+  });
 });
 
 test("서버 대체 Wake는 배포 신원이 없는 재시작과 다른 배포의 drain 중에는 깨우지 않고, 반납된 claim만 있으면 깨운다", { skip: WAKE_MODULE_SKIP }, async () => {

@@ -437,6 +437,7 @@ export const enLocale = {
     "chat.recallTitle": "Remove all queued messages and put them back into the input box for editing",
     "chat.queueRemove": "Cancel this queued message only",
     "chat.retrying": "Retrying ({attempt}/{max})…",
+    "chat.responseCutShort": "The response reached its length limit. Ask to continue from where it stopped.",
     "chat.recoveredError": "This attempt failed and was retried automatically.",
     "chat.recoveredErrorDetail": "Show error",
     "chat.loadingCommands": "Loading commands...",

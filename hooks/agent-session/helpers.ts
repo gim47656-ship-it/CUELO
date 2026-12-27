@@ -2,7 +2,7 @@ import type { AgentMessage } from "@/lib/types";
 import type { TodoPhase } from "@/lib/todo-state";
 import { clearToolProgress, toolProgressKey } from "@/hooks/useToolProgress";
 import { isLocalCommandEntryId } from "@/lib/transcript-plan";
-import type { StreamingState, StreamAction, CompactCommandResult, AgentStateResponse, QueuedMessages, FastModeState, CompactionClock, NoticeItem, NoticeState, NoticeAction, CompactResultInfo, AgentCompletionOutcome, EventStreamConnectionStatus, AttachedImage } from "./types";
+import type { StreamingState, StreamAction, CompactCommandResult, AgentStateResponse, QueuedMessages, FastModeState, CompactionClock, NoticeItem, NoticeState, NoticeAction, CompactResultInfo, EventStreamConnectionStatus, AttachedImage } from "./types";
 
 export function streamReducer(state: StreamingState, action: StreamAction): StreamingState {
   switch (action.type) {
@@ -64,13 +64,6 @@ export function sameTodoPhases(left: TodoPhase[], right: TodoPhase[]): boolean {
     }
   }
   return true;
-}
-
-/** 끝난 assistant 메시지 하나가 알려 주는 턴 결과. */
-export function completionOutcomeFor(message: { stopReason?: string; errorMessage?: string }): AgentCompletionOutcome {
-  if (message.stopReason === "aborted") return "aborted";
-  if (message.stopReason === "error" || message.errorMessage) return "failed";
-  return message.stopReason ? "completed" : "unknown";
 }
 
 /** 탭 로컬 명령 결과를 건너뛴 마지막 기록 메시지와 그 id. 라이브로 붙어 아직 id가 없으면 null이다. */

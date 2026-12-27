@@ -210,6 +210,36 @@ test("a running session with a queue, a goal, a dialog, an inbox form and backgr
   expect(seen.split(pixel)).toHaveLength(2);
 }, { timeout: 30_000 });
 
+test("a newer user turn stopped before the resume tick stays stopped, with the unsent queue available", async () => {
+  const server = await openServer();
+  const { session, realSessionId: sessionId } = await startNewRpcSession(undefined, server.cwd);
+  const first = longTurn(session);
+  await session.send({ type: "goal", args: "previous work" });
+  await session.send({ type: "prompt", message: "start the task" });
+  await first.running;
+  agentOf(session).followUp(user("keep for later", true));
+  const ack = await server.interrupt([sessionId], 60_000);
+  expect(ack.aborted).toEqual([sessionId]);
+  const file = session.sessionFile;
+  await session.shutdown("test");
+  globalThis.__ompSessions!.clear();
+  globalThis.__cueloUpdateTurnFence = undefined;
+  server.write("interrupts/pending-resume.json", { ...server.pending(), writerPid: 1 });
+  server.write(`results/${requestId}.json`, { status: "succeeded" });
+
+  const { session: next } = await startRpcSession(sessionId, file, undefined);
+  const manual = longTurn(next);
+  await next.send({ type: "prompt", message: "a different request before automatic recovery" });
+  await manual.running;
+  await next.send({ type: "abort" });
+  await until(() => !next.isRunning());
+  expect(await resumeInterruptedSessions()).toEqual([]);
+  expect(manual.requests).toHaveLength(1);
+  expect(next.inner.getGoalModeState?.()?.goal.status).toBe("paused");
+  expect(texts(agentOf(next).peekFollowUpQueue())).toEqual(["keep for later+image"]);
+  expect(server.hasPending()).toBe(false);
+}, { timeout: 30_000 });
+
 const restartCase = "a new drain supersedes an earlier abrupt stop and a refused goal restore remains retryable across restart";
 test(restartCase, async () => {
   const restart = process.env.CUELO_DRAIN_READER;

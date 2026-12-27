@@ -40,15 +40,15 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { isUserAuthoredQueuedMessage } from "@oh-my-pi/pi-coding-agent/session/queued-messages";
 import { getDialogRpcSessionIds, getDrainableRpcSessionIds, getRpcSession, startRpcSession } from "./rpc-manager";
-import { isEmptyDrainState, parseDrainState, type DrainState } from "./rpc/drain";
+import { isEmptyDrainState, parseDrainState, undeliveredQueue, type DrainState } from "./rpc/drain";
 import { buildSessionContext, getSessionEntries, resolveSessionPath } from "./session-reader";
 import { isRunInterrupted } from "./run-interruption";
-import { restoreReleasedChildren } from "./subagent-revive";
-import type { AgentMessage } from "./types";
 import { fenceTurnsForUpdateDrain, getFailedUpdateForInterrupt, getUpdateTurnAdmissionBlock, isUpdateInterruptClosed, markPriorGenerationConsumed, markRuntimeActivityServer, readPriorGenerationActivity, type PriorGenerationActivity, type ProcessIdentity } from "./update-maintenance";
 import { ABRUPT_RESUME_MESSAGE, INTERRUPT_RESUME_MESSAGE, UPDATE_FAILED_RESUME_MESSAGE } from "./harness-notices";
 import { notifyUpdateFailureToInitiator, SERVER_FAILURE_CLIENT_ID, wakeInitiatorWithoutReturningTab } from "./update-wake";
+import { restoreReleasedChildren } from "./subagent-revive";
 
 const POLL_MS = 1000;
 // 초기 재개 지연이자 재시도 최소 간격이다. 재시도 간격을 새로 만들지 않으려고 같은 값을 쓴다.
@@ -434,6 +434,10 @@ async function runResumePass(): Promise<string[]> {
   // 2026-10-25: drain 시간 초과로 배포가 실패하자, abort된 세션의 목록을 쓴 서버가 살아남아 아무도 그 세션을 깨우지 않았다.
   const failedUpdate = snapshot.writerPid === process.pid ? getFailedUpdateForInterrupt(snapshot.requestId) : null;
   if (snapshot.writerPid === process.pid && !failedUpdate) return [];
+  // The ack is the fixed point at which the old server stopped its turns.
+  // pending.updatedAtUtc moves on every partial save and failed retry.
+  const ack = snapshot.requestId && readJson(join(interruptsRoot(), `${snapshot.requestId}.ack.json`));
+  const stoppedAt = ack && ack.id === snapshot.requestId ? Date.parse(String(ack.atUtc)) : NaN;
   const generation = snapshot.requestId ?? `pid:${snapshot.writerPid}`;
   if (generation !== resumedGeneration) {
     resumedGeneration = generation;
@@ -478,8 +482,19 @@ async function runResumePass(): Promise<string[]> {
       if (session) {
         // 시한까지 돌아오지 않은 abort가 아직 도는 중이다. 지금 깨우면 그 abort가 끊으므로 다음 시도로 미룬다.
         if (session.drainAbortPending) throw new Error("the update's abort has not finished yet");
-        restoreQueueOnce(session, state);
-        if (state?.goal) {
+        const messages = session.inner.messages;
+        const newerInput = Number.isFinite(stoppedAt) && messages.some((message) =>
+          message.timestamp > stoppedAt && isUserAuthoredQueuedMessage(message));
+        restoreQueueOnce(session, newerInput && state ? undeliveredQueue(state, messages) : state);
+        // A manual turn or a previous recovery already took over. Never resurrect
+        // its old goal or send a prompt after the user stopped or finished it.
+        // A second crash with a genuinely unfinished turn still needs recovery.
+        if (newerInput && (session.isRunning() || !isRunInterrupted(messages))) {
+          resumedHere.add(sessionId);
+          commit();
+          continue;
+        }
+        if (state?.goal && !newerInput) {
           await session.resumeDrainedGoal();
           // 계획 검토 중처럼 /goal resume이 예외 없이 거절되기도 한다. 끝나거나 지운 목표와 달리 일시 정지된 목표는 다시 시도한다.
           if (session.inner.getGoalModeState?.()?.goal.status === "paused") throw new Error("drained goal is still paused after resume");
@@ -511,7 +526,7 @@ async function runResumePass(): Promise<string[]> {
       const abrupt = snapshot.abruptSessionIds?.includes(sessionId) === true;
       // 갑작스러운 종료 복구는 prompt 직전에 한 번 더 본다. 그 사이 사용자가 직접 이어 갔고 이미 끝났으면
       // 같은 작업에 재개 prompt를 또 넣지 않는다(기록이 더는 중단 상태가 아니다).
-      if (abrupt && !isRunInterrupted(session.inner.messages as unknown as AgentMessage[])) {
+      if (abrupt && !isRunInterrupted(session.inner.messages)) {
         resumedHere.add(sessionId);
         commit();
         continue;

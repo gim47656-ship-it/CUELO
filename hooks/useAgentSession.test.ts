@@ -1455,6 +1455,76 @@ test("message_end를 놓친 턴은 재로드된 이 run의 응답으로 한 번�
     assert.ok(hook.notices.some((notice) => notice.message === "input rejected"), "오류 알림은 항상 보인다");
     renderer.unmount();
   }
+
+  // 9) 화면의 응답 뒤에 놓친 것이 있을 수 있는데 서버 기록을 확인하지 못하면 완료로 알리지 않는다. 한 번은 알린다.
+  const NOT_CONFIRMED = [{ ...MIO_DONE, outcome: "unknown" }];
+  for (const blocked of ["재로드 실패", "상태 조회 뒤 재로드 실패", "새 run 시작", "세션 전환"]) {
+    await adoptAndStreamWithoutEnd(running({ isStreaming: true, isPromptRunning: true }));
+    openMainStream().emit({ type: "message_end", message: finalReply });
+    openMainStream().emit({ type: "connected", sessionId: SESSION });
+    server.state = { running: false };
+    server.failReload = blocked.endsWith("재로드 실패");
+    if (!server.failReload) server.gate = new Promise((resolve) => { release = resolve; });
+    if (blocked.startsWith("상태 조회")) window.dispatchEvent(new CustomEvent("cuelo:connection-restored", { detail: {} }));
+    else for (const type of ["agent_end", "agent_settled", "prompt_done"]) openMainStream().emit({ type });
+    await settle();
+    if (blocked === "새 run 시작") openMainStream().emit({ type: "agent_start" });
+    if (blocked === "세션 전환") {
+      props = fixtureOptions({ ...props, session: { id: OTHER_SESSION, name: "Other", cwd: "/tmp" }, initialData: sessionData(OTHER_SESSION, []) });
+      renderer.rerender();
+    }
+    await settle();
+    if (server.gate) release();
+    server.gate = null;
+    await settle();
+    server.failReload = false;
+    assert.deepEqual(completions, NOT_CONFIRMED, blocked);
+    renderer.unmount();
+  }
+
+  // 10) 이벤트로 받은 마지막 응답이 run의 끝이 아니거나 잘렸으면 완료로 알리지 않는다. `events`는 받은 것, `saved`는 서버 기록이다.
+  const cutReply: AgentMessage = { ...finalReply, stopReason: "length" };
+  const failedReply: AgentMessage = { ...finalReply, content: [], stopReason: "error", errorMessage: "overloaded" };
+  const abortedReply: AgentMessage = { ...finalReply, stopReason: "aborted" };
+  const followUp: AgentMessage = { role: "user", content: "이것도 해 줘", timestamp: 5 };
+  const secondReply: AgentMessage = { ...finalReply, content: [{ type: "text", text: "그것도 했어요." }], timestamp: 6 };
+  const notice: AgentMessage = { role: "custom", customType: "autolearn-saved", content: "saved", display: true, timestamp: 7 };
+  const said = (message: AgentMessage): AgentEventInput => ({ type: "message_end", message });
+  const streaming: AgentEventInput = { type: "message_update", message: { ...finalReply, stopReason: undefined } };
+  const reconnected: AgentEventInput = { type: "connected", sessionId: SESSION };
+  const base = [user, toolTurn, toolResult];
+  const cases: [string, AgentEventInput[], AgentMessage[], string][] = [
+    ["정상 종료", [said(finalReply)], [...base, finalReply], "completed"],
+    ["잘린 응답", [said(cutReply)], [...base, cutReply], "failed"],
+    ["잘린 응답의 message_end 유실", [], [...base, cutReply], "failed"],
+    ["오류", [said(failedReply)], [...base, failedReply], "failed"],
+    ["사용자 중지", [said(abortedReply)], [...base, abortedReply], "aborted"],
+    ["도구 요청만 받고 뒤의 정상 응답 유실", [said(toolTurn), said(toolResult)], [...base, toolTurn, toolResult, finalReply], "completed"],
+    ["도구 요청만 받고 뒤의 실패 유실", [said(toolTurn), said(toolResult)], [...base, toolTurn, toolResult, cutReply], "failed"],
+    ["도구 결과에서 끊긴 run", [said(toolTurn), said(toolResult)], [...base, toolTurn, toolResult], "unknown"],
+    ["도구 단계의 확장 오류", [said(toolTurn), { type: "extension_error", error: "hook broke" }], [...base, toolTurn, toolResult, finalReply], "completed"],
+    ["재시도 응답의 끝 유실", [said(failedReply), streaming], [...base, finalReply], "completed"],
+    ["답한 뒤 넣은 글이 답을 못 받음", [said(finalReply), said(followUp)], [...base, finalReply, followUp], "unknown"],
+    ["답한 뒤 넣은 글의 실패 유실", [said(finalReply), said(followUp)], [...base, finalReply, followUp, cutReply], "failed"],
+    ["재연결 사이 뒤 응답의 실패 유실", [said(finalReply), reconnected], [...base, finalReply, followUp, cutReply], "failed"],
+    ["재연결 사이 새 응답 없음", [said(finalReply), reconnected], [...base, finalReply, notice], "completed"],
+    ["마지막 응답 뒤의 알림", [], [...base, finalReply, notice], "completed"],
+    ["이어진 두 응답", [said(finalReply), said(followUp), said(secondReply)], [...base, finalReply, followUp, secondReply], "completed"],
+  ];
+  for (const [name, events, saved, outcome] of cases) {
+    // prompt_done을 받는 길과, 끝 이벤트를 모두 놓쳐 상태 조회로 끝을 아는 길.
+    for (const ending of ["events", "poll"]) {
+      await adoptAndStreamWithoutEnd(running({ isStreaming: true, isPromptRunning: true }));
+      for (const event of events) openMainStream().emit(event);
+      server.transcript = saved;
+      server.state = { running: false };
+      if (ending === "events") for (const type of ["agent_end", "agent_settled", "prompt_done"]) openMainStream().emit({ type });
+      else window.dispatchEvent(new CustomEvent("cuelo:connection-restored", { detail: {} }));
+      await settle();
+      assert.deepEqual(completions.map((completion) => (completion as { outcome: string }).outcome), [outcome], `${name} (${ending})`);
+      renderer.unmount();
+    }
+  }
 });
 
 // 새 세션(session=null)에서 실제 훅을 렌더하고 fetch/EventSource만 대역으로 쓴다. provider·서버 호출 없음.

@@ -670,7 +670,7 @@ const CASES: Record<string, (mod: typeof import("./update-interrupt")) => Promis
 
   "직전 서버 세대 영수증의 running 중 기록이 끊긴 세션만 복구 대기열에 올리고 영수증을 소비한다": async (mod) => {
     const origin = "http://127.0.0.1:30141";
-    const [cut, finished, userStopped, failed, waiting] = [SID(31), SID(32), SID(33), SID(34), SID(35)];
+    const [cut, finished, userStopped, failed, waiting, truncated] = [SID(31), SID(32), SID(33), SID(34), SID(35), SID(36)];
     const user = { role: "user", content: "q" };
     const assistant = (stopReason: string) => ({ role: "assistant", content: [{ type: "text", text: "x" }], stopReason });
     control.transcripts.set(cut, [user]);
@@ -678,11 +678,15 @@ const CASES: Record<string, (mod: typeof import("./update-interrupt")) => Promis
     control.transcripts.set(userStopped, [user, assistant("aborted")]);
     control.transcripts.set(failed, [user, assistant("error")]);
     control.transcripts.set(waiting, [user]);
-    writeActivity(4242, { origin, startedAtMs: 1_000, running: [cut, finished, userStopped, failed, waiting], waiting: [waiting] });
+    control.transcripts.set(truncated, [
+      user, { ...assistant("length"), content: [{ type: "toolCall", toolCallId: "a" }] },
+      { role: "toolResult", toolCallId: "a", isError: true, content: [] },
+    ]);
+    writeActivity(4242, { origin, startedAtMs: 1_000, running: [cut, finished, userStopped, failed, waiting, truncated], waiting: [waiting] });
 
     const result = await mod.recoverAbruptStop({ origin, probe: dead });
     expect(result.queued).toEqual([cut]);
-    expect(result.skipped.sort()).toEqual([finished, userStopped, failed, waiting].sort());
+    expect(result.skipped.sort()).toEqual([finished, userStopped, failed, waiting, truncated].sort());
     const pending = readPendingFile();
     expect(pending?.sessionIds).toEqual([cut]);
     expect(pending?.abruptSessionIds).toEqual([cut]);
@@ -800,6 +804,29 @@ const CASES: Record<string, (mod: typeof import("./update-interrupt")) => Promis
 
     expect(await mod.resumeInterruptedSessions()).toEqual([]);
     expect(control.prompts).toEqual([]);
+    expect(readPendingFile()).toBeNull();
+  },
+
+  "복구 결과 저장 전에 재시작해도 이미 전달한 지시와 완료한 작업을 다시 넣지 않는다": async (mod) => {
+    const requestId = "4".repeat(32);
+    const sid = SID(170);
+    seedPending([sid], { requestId: `update-${requestId}` });
+    seedUpdate(requestId, { aborted: [sid] });
+    const delivered = { role: "user" as const, content: "same text", timestamp: 10 };
+    const next = { ...delivered, timestamp: 11 };
+    const different = { ...delivered, content: "same time, different message" };
+    writeFileSync(pendingPath(), JSON.stringify({
+      ...readPendingFile(), drain: { [sid]: { goal: true, followUp: [delivered, next, different] } },
+    }));
+    control.transcripts.set(sid, [
+      { role: "user", content: "resumed", timestamp: Date.now() + 1 },
+      delivered,
+      { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] },
+    ]);
+    expect(await mod.resumeInterruptedSessions()).toEqual([]);
+    expect(control.states.get(sid)?.followUp).toEqual([next, different]);
+    expect(control.goalResumes).toEqual([]);
+    expect(control.fullPrompts).toEqual([]);
     expect(readPendingFile()).toBeNull();
   },
 

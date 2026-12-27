@@ -62,6 +62,14 @@ test("renders partial assistant content before the provider error", () => {
   assert.match(html, /Error: Connection closed/);
 });
 
+test("a length cutoff keeps partial text and warns even when no text arrived; a stop is not an error", () => {
+  const message = { role: "assistant", provider: "local", model: "test", stopReason: "length" } as const;
+  const partial = renderMessage({ ...message, content: [{ type: "text", text: "Unfinished" }] });
+  assert.match(partial, /Unfinished[\s\S]*role="alert"/);
+  assert.match(renderMessage({ ...message, content: [] }), /role="alert"/);
+  assert.doesNotMatch(renderMessage({ ...message, stopReason: "aborted", errorMessage: "Cancelled", content: [] }), /role="alert"/);
+});
+
 function renderTool(toolName: string, input: Record<string, unknown>, result?: Parameters<typeof asToolResult>[0], message: Partial<AssistantMessage> = {}) {
   return renderToStaticMarkup(
     React.createElement(

@@ -5,10 +5,11 @@ import type { GoalStatusInfo } from "@/lib/omp-types";
 import type { TodoPhase } from "@/lib/todo-state";
 import { clearToolProgress, setToolProgress, toolProgressKey } from "@/hooks/useToolProgress";
 import { userMessageDeliveryKind, userMessageImageCount, userMessageText } from "@/lib/answer-status/delivery";
+import { answerOutcome } from "@/lib/run-outcome";
 import { mergeSubagentSnapshot, mergeSubagentSnapshots } from "@/lib/subagent-snapshots";
 import { withLocalCommandOutputs } from "@/lib/transcript-plan";
 import type { AgentEvent, AgentStateResponse, ThinkingLevelOption } from "./types";
-import { normalizeQueuedMessages, completionOutcomeFor, readCompactResult, registerRestoredToolProgress, releaseToolProgress } from "./helpers";
+import { normalizeQueuedMessages, readCompactResult, registerRestoredToolProgress, releaseToolProgress } from "./helpers";
 import { userMessageKey, mergeSessionSnapshotEvent } from "./session-snapshot";
 import { beginSessionLoad } from "./session-load-guard";
 import type { SessionStateApi } from "./useSessionState";
@@ -34,6 +35,8 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
   const handleAgentEvent = useCallback((event: AgentEvent) => {
     switch (event.type) {
       case "connected": {
+        // Answers may have been missed while the stream was down. One received before that is no longer known to be the last.
+        if (event.streaming || completionOutcomeRef.current === "completed") completionOutcomeRef.current = "unknown";
         if (event.sessionId === sessionIdRef.current && sessionIdRef.current && Array.isArray(event.pendingToolCalls)) {
           if (event.streaming && !agentRunningRef.current) {
             cancelEventStreamGrace();
@@ -171,8 +174,8 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         addNotice({ type: "error", message: (event.errorMessage as string | undefined) ?? "Command failed" });
         break;
       case "extension_error":
-        // An extension that breaks around an answer does not undo it. A command that breaks leaves no answer.
-        if (completionOutcomeRef.current === "unknown") completionOutcomeRef.current = "failed";
+        // An extension that breaks around an answer, or between the steps of a run, does not decide it. A command that breaks leaves no answer.
+        if (completionOutcomeRef.current === "unknown" && !completionAssistantRef.current) completionOutcomeRef.current = "failed";
         addNotice({
           type: "error",
           message: (event.error as string | undefined) ?? "Extension command failed",
@@ -191,6 +194,8 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         if (msg?.role !== "assistant") {
           break;
         }
+        // A new answer is on its way (a retry, or the next step), so the one before it does not end the run.
+        completionOutcomeRef.current = "unknown";
         if (msg) {
           dispatch({ type: "update", message: normalizeToolCalls(msg as AgentMessage) });
         }
@@ -209,9 +214,11 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
             ...(completed.model ? { model: completed.model } : {}),
             ...(completed.credentialId !== undefined ? { credentialId: completed.credentialId } : {}),
           };
-          completionOutcomeRef.current = completionOutcomeFor(completed);
+          completionOutcomeRef.current = answerOutcome(completed);
         }
         if (completed && completed.role === "user") {
+          // The run goes on to answer this input.
+          completionOutcomeRef.current = "unknown";
           // Delivered steering/follow-up messages surface here as user
           // messages. The run's initial prompt also emits one, but handleSend
           // already appended it optimistically. Consume only the still-adjacent

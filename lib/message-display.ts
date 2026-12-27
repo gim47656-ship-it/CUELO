@@ -1,4 +1,5 @@
 import { isImagePath } from "./file-types";
+import { isFailedAnswer } from "./run-outcome";
 import { toolNonSuccess } from "./tool-outcome";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, ImageContent, ThinkingContent, ToolCallContent, ToolResultMessage } from "./types";
 
@@ -44,8 +45,14 @@ export function getDisplayableAssistantBlocks(
 export function getAssistantErrorMessage(
   message: AssistantMessage,
   options: DisplayOptions = {},
+  translate?: (key: "chat.responseCutShort") => string,
 ): string | null {
-  if (options.isStreaming || message.stopReason !== "error") return null;
+  if (options.isStreaming || !isFailedAnswer(message)) return null;
+  if (message.stopReason === "length") {
+    const reason = translate?.("chat.responseCutShort") ?? "Response length limit reached";
+    const detail = message.errorMessage?.trim();
+    return detail ? `${reason}\n${detail}` : reason;
+  }
   return message.errorMessage?.trim() || "Unknown provider error";
 }
 
@@ -56,7 +63,7 @@ export function getAssistantErrorMessage(
  */
 export function isRecoveredAssistantError(messages: readonly AgentMessage[], idx: number): boolean {
   const message = messages[idx];
-  if (message?.role !== "assistant" || (message as AssistantMessage).stopReason !== "error") return false;
+  if (message?.role !== "assistant" || !isFailedAnswer(message)) return false;
   for (let next = idx + 1; next < messages.length; next++) {
     const role = messages[next].role;
     if (role === "user") return false;

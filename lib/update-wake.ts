@@ -15,7 +15,7 @@ import {
 } from "./update-maintenance";
 import { getRpcSession, startRpcSession } from "./rpc-manager";
 import { getSessionEntries, resolveSessionPath } from "./session-reader";
-import { UPDATE_FAILURE_HEADLINE, UPDATE_WAKE_HEADLINE } from "./harness-notices";
+import { UPDATE_FAILURE_HEADLINE, UPDATE_FAILURE_LAST_LINE, UPDATE_WAKE_HEADLINE, UPDATE_WAKE_LAST_LINE } from "./harness-notices";
 
 declare global {
   // update-maintenance 라우트가 시작한 중단 감시자. 요청과 주도 세션이 모두 맞을 때만 탭이 양보한다.
@@ -38,8 +38,16 @@ function wakeMessage(requestId: string, stageHash: string): string {
     UPDATE_WAKE_HEADLINE,
     `requestId=${requestId} stageHash=${stageHash}`,
     "사용자 발화가 아니라 재개 통지입니다. 업데이트 직전에 하던 작업을 이어가세요.",
-    "산출물 정리는 백그라운드로 따로 진행되며 그 상태는 화면 상단 줄에 표시됩니다. 정리 결과를 기다리지 마세요.",
+    UPDATE_WAKE_LAST_LINE,
   ].join("\n");
+}
+
+// Opening a conversation can touch its file. Only an input recorded since this server
+// started proves that the user (or an earlier recovery) has already taken over.
+async function continuedSinceStart(sessionId: string, startedAtMs: number): Promise<boolean> {
+  const path = await resolveSessionPath(sessionId);
+  return path !== null && (await getSessionEntries(path)).some((entry: SessionEntry) =>
+    entry.type === "message" && entry.message.role === "user" && Date.parse(entry.timestamp) > startedAtMs);
 }
 
 /**
@@ -77,7 +85,7 @@ export async function wakeUpdateInitiatorSession(input: {
     sessionBusy: input.alreadyContinued === true || !!interrupt || (live?.isAlive() === true && live.isRunning()),
   });
   const dispatches = getWakeDispatches();
-  const dispatchKey = `${input.requestId}:${sessionId}`;
+  const dispatchKey = `${input.requestId}:${initiator}`;
   if (!decision.wake) {
     if (interrupt && decision.reason === "user-already-active") await interrupt;
     // claim을 먼저 가져간 탭이 아직 세션을 되살리거나 확장 바인딩을 기다리는 중이면, 그 준비가
@@ -92,12 +100,23 @@ export async function wakeUpdateInitiatorSession(input: {
   //
   // claim은 동시 복귀 탭 사이의 배타성 때문에 이미 찍혔다. 여기서 터지면 아무도 깨우지
   // 못한 채 그 자리만 점유되므로, 실패한 단계와 이유를 남기고 claim을 반납한다.
+  let continued = false;
   const dispatch = (async () => {
     let stage: "resume" | "prompt" = "resume";
     try {
+      // A manual turn can finish before the tab returns. Do this asynchronous
+      // check *inside* the claim so two tabs cannot race to start the session.
+      if (input.alreadyContinued === undefined && await continuedSinceStart(decision.sessionId, Date.now() - process.uptime() * 1000)) {
+        continued = true;
+        return;
+      }
       const session = live?.isAlive()
         ? live
         : (await startRpcSession(decision.sessionId, await resolveSessionPathOrThrow(decision.sessionId), undefined)).session;
+      if (session.isRunning()) {
+        continued = true;
+        return;
+      }
       stage = "prompt";
       await session.sendInternalPrompt(wakeMessage(decision.requestId, decision.stageHash));
     } catch (error) {
@@ -120,7 +139,7 @@ export async function wakeUpdateInitiatorSession(input: {
   } finally {
     if (dispatches.get(dispatchKey) === dispatch) dispatches.delete(dispatchKey);
   }
-  return decision;
+  return continued ? { wake: false, reason: "user-already-active" } : decision;
 }
 
 /** 서버 대체 경로가 claim·skip 기록에 남기는 client id. 탭 client id와 같은 형식이다. */
@@ -148,12 +167,7 @@ export async function wakeInitiatorWithoutReturningTab(input: {
   const initiator = getUpdateInitiatorSessionId(service.requestId);
   if (!initiator) return true;
   if (getUpdateStatus(service.requestId, service.stageHash).deploymentCompleted !== true) return false;
-  const sessionPath = await resolveSessionPath(initiator);
-  // 파일 수정 시각은 세션을 여는 것만으로도 바뀔 수 있어, 새 서버가 뜬 뒤의 사용자 메시지로 본다.
-  const userSpokeSinceStart = sessionPath !== null && (await getSessionEntries(sessionPath)).some((entry: SessionEntry) =>
-    entry.type === "message"
-    && entry.message.role === "user"
-    && Date.parse(entry.timestamp) > input.serverStartedAtMs);
+  const userSpokeSinceStart = await continuedSinceStart(initiator, input.serverStartedAtMs);
   // 아래 두 검사와 claim(`wakeUpdateInitiatorSession`의 첫 await 전) 사이에는 await가 없다. 위 기록을 읽는 동안
   // 탭이 판정했거나 다음 배포가 정지 단계에 들어갔어도 놓치지 않는다.
   if (hasUpdateWakeOutcome(service.requestId)) return true;
@@ -192,7 +206,7 @@ function failureMessage(requestId: string, stageHash: string, terminalError: str
     ...(interrupted
       ? ["업데이트의 세션 정지 단계가 이 세션의 진행 중 작업과 SubAgent·bash를 중단(abort)했습니다. 파일·프로세스 상태를 먼저 확인하고, 결과를 받지 못한 child에는 `write agent://<id>`로 이어서 하라고 보내 되살리세요."]
       : []),
-    "사용자 발화가 아니라 하네스 통지입니다. 사용자에게 실패를 보고하고, 원인에 맞춰 다음 행동을 정하세요.",
+    UPDATE_FAILURE_LAST_LINE,
   ].join("\n");
 }
 

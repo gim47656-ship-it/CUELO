@@ -1,3 +1,4 @@
+import { answerOutcome, type AnswerEnding } from "../run-outcome";
 import { SessionContext } from "../types";
 
 export interface AgentEvent {
@@ -6,13 +7,21 @@ export interface AgentEvent {
 }
 
 /**
- * A prompt that could not run, or a run whose last answer is a provider error with no retry following.
- * A rejected input added to a run that goes on (`runContinues`) is not the run's failure.
+ * How `event` ends a run that did not finish, or null when it does not end one or the run finished.
+ * - `failed`: the prompt could not run, or the last answer is a provider error, was cut off, or still waited for a
+ *   next step (a cost cap stops a run after a tool result), or the last input got no answer.
+ * - `stopped`: the last answer was aborted, by the user or by anything else.
+ * A rejected input added to a run that goes on (`runContinues`) does not end it.
  */
-export function isRunFailure(event: AgentEvent): boolean {
-  if (event.type === "prompt_error") return event.runContinues !== true;
-  if (event.type !== "agent_end" || event.isTerminal === false || !Array.isArray(event.messages)) return false;
-  return (event.messages.at(-1) as { stopReason?: unknown } | undefined)?.stopReason === "error";
+export function runEndingOf(event: AgentEvent): "failed" | "stopped" | null {
+  if (event.type === "prompt_error") return event.runContinues === true ? null : "failed";
+  if (event.type !== "agent_end" || event.isTerminal === false || !Array.isArray(event.messages)) return null;
+  // Tool results and notices can follow the answer. An end without any conversation tells nothing.
+  const last = (event.messages as (AnswerEnding & { role?: string })[]).findLast(({ role }) => role === "assistant" || role === "user");
+  if (!last) return null;
+  const outcome = last.role === "user" ? "unknown" : answerOutcome(last);
+  if (outcome === "completed") return null;
+  return outcome === "aborted" ? "stopped" : "failed";
 }
 
 export type EventListener = (event: AgentEvent) => void;

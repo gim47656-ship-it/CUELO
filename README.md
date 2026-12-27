@@ -83,6 +83,7 @@ The harness gives the lead agent (Main) rules and tools to assign work to anothe
 <summary>Features / 주요 기능과 작업 방식</summary>
 
 - **One agent home, two surfaces**: the terminal `omp` CLI and the browser share the same `~/.omp/agent` sessions, credentials and model settings. Start in one, continue in the other.
+- **Stop and resume**: stopping a request during preparation keeps it from running later. After an update, a returning tab checks whether you already continued the conversation before it starts another turn. [How recovery works](docs/harness.md#중지와-재개)
 - **Multi-agent work you can inspect**: Main delegates to Makers; each task gets a card with live status, Main's review verdict, a flow graph and the files it changed. Async reports keep the original accessible without repeating a summary already present in a structured summary field.
 - **Maker routing by task shape**: Main picks the model candidate or policy profile for each task and sends it in one `task` call. Some models receive a short Maker prompt. You can switch back to the full prompt in the [harness configuration](docs/harness.md).
 - **Accounts and models at a glance**: check usage and reset times in each account card. If your default model is near its limit, a new chat can suggest another provider or switch automatically when you opt in.
@@ -93,6 +94,7 @@ The harness gives the lead agent (Main) rules and tools to assign work to anothe
 ### 한국어 요약
 
 - **한 곳의 에이전트, 두 개의 화면**: 터미널 `omp` CLI와 브라우저가 같은 `~/.omp/agent`의 세션·계정·모델 설정을 씁니다. 터미널에서 하던 세션을 브라우저에서 이어 가고 다시 돌아갈 수 있습니다.
+- **중지와 재개**: 준비 중에 멈춘 요청은 나중에 실행되지 않습니다. 업데이트 뒤 돌아온 탭은 사용자가 이미 대화를 이어 갔는지 확인한 뒤에만 다시 시작합니다. [복구 조건](docs/harness.md#중지와-재개)
 - **들여다볼 수 있는 여러 에이전트 작업**: Main이 Maker에게 일을 맡기면 작업마다 카드가 붙어 실행 상태, Main의 검수 판정, 흐름 그래프, 바뀐 파일을 보여 줍니다. 비동기 결과는 구조화 필드에 이미 있는 요약을 되풀이하지 않으며 원문도 열어 볼 수 있습니다.
 - 외부 ADE에서 설계와 감사를 마친 작업을 브리지로 넘기면 CUELO가 계획에 따라 구현하고 검증합니다.
 - **작업 성격별 Maker 배정**: Main이 작업 성격에 맞는 모델 후보나 정책 프로필 이름을 직접 골라 `task` 한 번으로 발주합니다. 모델 역할 화면에서 일반 구현과 모듈 연동 담당을 함께 확인하고 직접 선택할 후보를 따로 펼칠 수 있습니다. 일부 모델은 짧은 Maker 지침을 받습니다. [하네스 설정](docs/harness.md)에서 원문으로 바꿀 수 있습니다.

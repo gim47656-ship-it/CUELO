@@ -63,8 +63,14 @@ const PREVIOUS_RESUME_MESSAGES: ReadonlySet<string> = new Set([
 /** 업데이트를 시작한 세션에 복귀 뒤 넣는 성공 통지의 첫 줄. 다음 줄은 `requestId=… stageHash=…`다. */
 export const UPDATE_WAKE_HEADLINE = "[하네스 통지] 이 세션이 시작한 CUELO 업데이트가 끝나 런타임이 새 버전으로 교체됐고, 이 세션이 그 위에서 재개됐습니다.";
 
+/** 성공 통지의 마지막 줄. 이 줄 뒤에 붙은 글은 하네스가 아니라 사용자가 쓴 것이다. */
+export const UPDATE_WAKE_LAST_LINE = "산출물 정리는 백그라운드로 따로 진행되며 그 상태는 화면 상단 줄에 표시됩니다. 정리 결과를 기다리지 마세요.";
+
 /** 업데이트를 시작한 세션에 넣는 실패 통지의 첫 줄. 다음 줄은 `requestId=… stageHash=…`다. */
 export const UPDATE_FAILURE_HEADLINE = "[하네스 통지] 이 세션이 시작한 CUELO 업데이트가 실패했습니다.";
+
+/** 실패 통지의 마지막 줄. */
+export const UPDATE_FAILURE_LAST_LINE = "사용자 발화가 아니라 하네스 통지입니다. 사용자에게 실패를 보고하고, 원인에 맞춰 다음 행동을 정하세요.";
 
 /**
  * 하네스가 넣은 재개·통지 메시지인지. 재개 지시는 문구 전체가 같아야 하고, 업데이트 통지는 첫 줄이 그 줄이고 둘째 줄이
