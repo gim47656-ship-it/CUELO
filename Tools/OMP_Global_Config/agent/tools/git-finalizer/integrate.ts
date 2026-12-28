@@ -12,15 +12,16 @@
 import type { CustomTool, CustomToolContext } from "@oh-my-pi/pi-coding-agent";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { spawn } from "node:child_process";
-import { constants } from "node:fs";
+import { constants, existsSync, realpathSync } from "node:fs";
 import { open, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { vmAfterPublishJob, type StartVmJob } from "../vm-build/hint";
 import { readVmBuildRecords, vmBuildLedgerPath, type VmBuildRecord } from "../vm-build/ledger";
 import { fileURLToPath } from "node:url";
 import { collectSessionRuns } from "../../extensions/cross-review";
 import { AFTER_ALL } from "../../extensions/lib/call-order";
-import { isCheckCommand } from "../../extensions/command-guard/check-output-hint";
+import { invokedChecks, isCheckCommand } from "../../extensions/command-guard/check-output-hint";
 import { matchBlockedCommand } from "../../extensions/command-guard/matcher";
 import { CrossReviewRefusal, DELETED_BLOB, ledgerPath, runGate, spawnExec, type SessionRun } from "../../extensions/lib/cross-review";
 import { FinalizeChecksRefusal, finalizeChecksNote, runFinalizeChecks, type FinalizeChecksResult } from "../../extensions/lib/finalize-checks";
@@ -774,6 +775,49 @@ export function needsIntegrationCheck(paths: readonly string[], configuredCount:
   return !commands.some(command => /^[\w./:@=+ -]+$/.test(command) && isCheckCommand(command));
 }
 
+/** 셸이 풀 것도, 바깥 경로나 서버 주소도 없는 낱말. 그런 것을 적은 검사는 통합본을 검사한다고 볼 수 없다. */
+const OWN_WORD = /^(?![/~])(?!.*(?:(?:^|[/=])\.\.(?:\/|$)|:\/\/|:\d{2,5}(?:\/|$)))[\w./:@=+-]+$/;
+
+/** `path`의 실제 위치가 worktree 안이고, 그 안에 받아 둔 다른 저장소가 아니다. 아직 없는 파일은 그 폴더로 본다. */
+function inOwnTree(root: string, path: string): boolean {
+  const found = [path, dirname(path)].find((each) => existsSync(each));
+  for (let at = found ? realpathSync(found) : path; at !== root; at = dirname(at)) {
+    if (at === dirname(at) || existsSync(join(at, ".git"))) return false;
+  }
+  return true;
+}
+
+/** 값이 검사가 도는 폴더인 옵션. */
+const RUN_FOLDER = /^(?:-C|--cwd|--dir|--directory|--prefix)$/;
+
+/**
+ * 이 세션이 worktree에서 마지막으로 돌린 서로 다른 검사 세 개까지. 실패로 끝난 것은 뺀다. 게시의 근거는 이 기록이 아니라 통합본에서 다시 돌린 결과다.
+ * 검사가 도는 폴더는 `folders`(통합본의 폴더)에 있어야 한다. worktree 안에 복사해 둔 다른 프로젝트에서 돌린 검사일 수 있다.
+ */
+export function sessionChecks(runs: readonly SessionRun[], root: string, folders: ReadonlySet<string>): string[] {
+  const latest = new Map<string, boolean>();
+  const runsIn = (path: string) => folders.has(relative(root, path)) && inOwnTree(root, path);
+  for (const run of runs) {
+    if (run.tool !== "bash" || !run.dirs || run.exitCode === undefined) continue;
+    for (const { words, task, dir } of invokedChecks(run.command, run.dirs[0])) {
+      if (dir === undefined || !runsIn(dir) || !words.every((word) => OWN_WORD.test(word))) continue;
+      const own = words.slice(1).every((word, index) => {
+        const cut = word.indexOf("=");
+        const path = resolve(dir, word.slice(cut + 1));
+        if (RUN_FOLDER.test(cut < 0 ? words[index]! : word.slice(0, cut))) return runsIn(path);
+        return word === task || inOwnTree(root, path);
+      });
+      if (!own) continue;
+      const at = relative(root, dir);
+      const command = `${at && `cd ${shellArg(at)} && `}${words.join(" ")}`;
+      latest.delete(command);
+      latest.set(command, run.exitCode === 0);
+    }
+  }
+  return [...latest].flatMap(([command, ended]) =>
+    ended && !matchBlockedCommand(command, { cwd: root, isSessionRepository: () => true }) ? [command] : []).slice(-3);
+}
+
 /**
  * Linux에서 빌드할 수 없는 프로젝트는 vm_build가 남긴 통과 기록으로 통합 검사를 대신한다. 같은 저장소(git common dir)에서
  * 검사할 커밋과 git 트리가 똑같은 내용을 빌드한 기록만 받는다. 없으면 무엇을 다시 빌드할지 담은 거절 문구를 만든다.
@@ -883,6 +927,7 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       if (!replay.done) return conflictResult(repo, state, replay.conflicts);
     }
   }
+  let reused = false;
   for (;;) {
     const tested = await gitOk(repo, "checks", ["rev-parse", "HEAD"]);
     const authorizeWaiver = configured.forTarget(state, tested);
@@ -913,10 +958,15 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
       if (!finalizeChecks?.waiver && needsIntegrationCheck(changed, finalizeChecks?.checks.length ?? 0, state.checks)) {
         const evidence = await vmBuildEvidence(repo, state, tested);
         if ("record" in evidence) vmBuild = evidence.record;
-        else if (!configured.waiver?.trim()) throw new FinalizeChecksRefusal(evidence.refusal);
-        else {
+        else if (configured.waiver?.trim()) {
           integrationWaiver = configured.waiver.trim();
           await confirmIntegrationWaiver(repo, authorizeWaiver, integrationWaiver, changed, tested);
+        } else {
+          const folders = await gitOk(repo, "finalize-checks", ["ls-tree", "-r", "-d", "--name-only", "-z", "--full-tree", tested]);
+          const passed = sessionChecks(configured.sessionRuns, repo.root, new Set(["", ...folders.split("\0")]));
+          if (passed.length === 0) throw new FinalizeChecksRefusal(evidence.refusal);
+          reused = true;
+          state.checks = [...new Set([...state.checks, ...passed])];
         }
       }
       if (finalizeChecks && !finalizeChecks.waiver) {
@@ -936,7 +986,8 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
     } catch (error) {
       const note = await syncSessionBranch(repo, state, tested).catch((syncError) => `branch sync failed: ${String(syncError)}`);
       await clearState(repo);
-      throw error instanceof Error ? new Error(`${error.message}\nSession branch: ${note}.`) : error;
+      throw error instanceof Error ? new Error(`${error.message}\nSession branch: ${note}.`
+        + (reused ? "\nThis check was reused from the session; pass `checks` to git_integrate to run others." : "")) : error;
     }
     if ((await gitOk(repo, "checks", ["rev-parse", "HEAD"])) !== tested) {
       await clearState(repo);
@@ -994,6 +1045,7 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
           + (finalizeChecks ? `\n${finalizeChecksNote(finalizeChecks)}` : "")
           + (vmBuild ? `\nIntegration check: vm_build passed for the identical tree ${vmBuild.tree} (${vmBuild.action} ${vmBuild.project}, commit ${vmBuild.commit}, ${vmBuild.at}).` : "")
           + (integrationWaiver ? `\nIntegration check waived after user confirmation: ${integrationWaiver}` : "")
+          + (reused ? `\nIntegration check: reran this session's last checks on the integrated tree: ${ran.map(({ command, seconds }) => `\`${command}\` (${seconds}s)`).join(", ")}.` : "")
           + syncHint + (vmHint ? `\n${vmHint}` : "") + (leftovers ? `\n${leftovers}` : ""),
       }],
       details: {
@@ -1195,6 +1247,9 @@ async function abort(repo: Repo) {
   };
 }
 
+/** 통합할 worktree의 폴더. 적지 않으면 세션 폴더다. */
+export const worktreeFolder = (cwd: string, worktree?: string): string => resolve(cwd, worktree?.trim().replace(/^~(?=\/|$)/, homedir()) || ".");
+
 export const integrateTool = (pi: ToolApi, session?: SessionPush): CustomTool<any, any> => ({
   name: "git_integrate",
   label: "Git Integrate",
@@ -1202,7 +1257,8 @@ export const integrateTool = (pi: ToolApi, session?: SessionPush): CustomTool<an
   description:
     "Publish this session's linked-worktree branch (wt/<topic>) to a target branch (default main) by rebasing it onto the fetched target inside this worktree only and fast-forward pushing it. Commit the work on the branch with git_finalize first. action start (default): refuses the main checkout, the target branch, a detached HEAD it cannot re-attach and tracked uncommitted changes; fetches the target under the repository finalizer lock (shared with git_finalize), rebases, runs `checks`, then re-fetches under the lock and pushes without force; if the target moved it rebases and checks again. After a successful push it deletes the session branch's own remote copy (wt/<topic>; wt/nightly-* is only updated) when that copy holds nothing beyond this worktree's work; once that copy is gone and the local branch tip is in the pushed commit, it also removes the local branch so finished wt branches leave branch lists (GitHub Desktop), detaching HEAD at the pushed commit and keeping the worktree folder and files (wt/nightly-* and non-wt branches stay). Continuing in that worktree needs no git command: git_finalize and git_integrate re-create the same branch at HEAD first (start returns up-to-date without re-creating it when HEAD has no new commit). On a conflict the rebase stays paused and the result lists the conflicted paths, the session commit being replayed and the target commits that touched them: edit the files to keep both intents (rewrite HANDOFF.md, doc/README.md and CHANGELOG.md for the combined state), then call action continue, which refuses leftover conflict markers and applies the git_finalize review gates (crossReviewHighRisk, crossReviewWaiver, slopGateWaiver) to the resolved files. Other tracked files you edit or stage while the rebase is paused become part of that step and are gated too. action abort restores the branch. Failing checks stop before the push. Never run git rebase, merge or pull yourself."
     + " Publishing wt/nightly-* never touches the main checkout. Other branches only fast-forward a clean, idle main checkout on the target branch; a warning does not undo the push."
-    + " Code or configuration changes need a direct test, lint, build or typecheck command, a matching .finalize-checks.json check, or a passing vm_build record (~/.omp/vm-build/builds.jsonl) whose git tree equals the rebased commit's tree; the refusal names the exact `vm_build` revision to build when the rebase changed the tree. finalizeChecksWaiver also covers this requirement after the user confirms it. Documentation-only ranges can use []. All waiver requests require interactive confirmation; unsigned provider errors cannot authorize one.",
+    + " worktree names another linked worktree to integrate instead of the session's own; one outside the session cwd also needs outsideCwdReason with the user's instruction."
+    + " Code or configuration changes need a direct test, lint, build or typecheck command, a matching .finalize-checks.json check, or a passing vm_build record (~/.omp/vm-build/builds.jsonl) whose git tree equals the rebased commit's tree; with none of these, up to three such commands this session last ran inside the worktree, not in a repository cloned below it, without a failing exit run again, and only a session without one is refused; the refusal names the exact `vm_build` revision to build when the rebase changed the tree. finalizeChecksWaiver also covers this requirement after the user confirms it. Documentation-only ranges can use []. All waiver requests require interactive confirmation; unsigned provider errors cannot authorize one.",
   parameters: pi.zod.object({
     action: pi.zod.enum(["start", "continue", "abort"]).optional(),
     target: pi.zod.string().optional(),
@@ -1211,20 +1267,34 @@ export const integrateTool = (pi: ToolApi, session?: SessionPush): CustomTool<an
     crossReviewWaiver: pi.zod.string().optional(),
     slopGateWaiver: pi.zod.string().optional(),
     finalizeChecksWaiver: pi.zod.string().optional(),
+    worktree: pi.zod.string().optional(),
+    outsideCwdReason: pi.zod.string().optional(),
   }),
 
   async execute(_toolCallId, params, onUpdate, ctx, signal) {
+    let again = "";
     try {
       signal?.throwIfAborted();
       const action = params.action ?? "start";
-      const repo = await openRepo(pi.cwd, signal);
+      const repo = await openRepo(session?.root ?? worktreeFolder(pi.cwd, params.worktree), signal);
+      // 실제 경로끼리 비교한다. 세션 폴더 안의 링크로 바깥 worktree를 안쪽처럼 가리킬 수 있다.
+      const [root, cwd] = await Promise.all([realpath(repo.root), realpath(pi.cwd)]);
+      if ([relative(root, cwd), relative(cwd, root)].every((path) => path.split(sep)[0] === "..")) {
+        again = `\nThis worktree is outside the session cwd: pass worktree ${JSON.stringify(root)} and outsideCwdReason in the next git_integrate call.`;
+        if (!session && !params.outsideCwdReason?.trim()) {
+          throw new IntegrateRefusal("preflight", "integrating a worktree outside the session cwd requires the user's explicit instruction.", "repository");
+        }
+      }
       onUpdate?.({ content: [{ type: "text", text: `git_integrate ${action}: ${repo.root}` }], details: { phase: action } });
       if (action === "abort") return await abort(repo);
       const configured: ConfiguredChecksOptions = { sessionManager: ctx?.sessionManager, waiver: params.finalizeChecksWaiver, reviewWaiver: params.crossReviewWaiver,
         sessionRuns: collectSessionRuns(ctx?.sessionManager?.getBranch?.() ?? []),
         forTarget: () => acceptWaiver(signal), startJob: (pi as ToolApi & { startBackgroundJob?: StartVmJob }).startBackgroundJob };
-      return await (action === "continue" ? resume(repo, params, configured) : start(repo, params, configured, session));
+      const result = await (action === "continue" ? resume(repo, params, configured) : start(repo, params, configured, session));
+      if (!result.details.ok) result.content[0]!.text += again;
+      return result;
     } catch (error) {
+      if (again && !signal?.aborted && error instanceof Error && !(error instanceof DOMException)) error.message += again;
       if (signal?.aborted && error instanceof PublicationRefusal) signal.throwIfAborted();
       return publicationRefusalResult(error);
     }

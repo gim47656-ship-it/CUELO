@@ -1,13 +1,13 @@
 // git_integrate: check obligation, publication, rebase and first conflict cases. Siblings: integrate-conflict, integrate-lock.
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { __saveDirsForTests, setAgentDir } from "@oh-my-pi/pi-utils";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { spawnExec } from "../../extensions/lib/cross-review";
 import factory, { finalizeTool } from "./index";
-import { needsIntegrationCheck, reattachRetiredBranch } from "./integrate";
+import { needsIntegrationCheck, reattachRetiredBranch, sessionChecks } from "./integrate";
 import { commitIn, fixture, git, integrate, isAncestor, pushOther, rebasing, refusedText, remoteFile, remoteRef, schemaNode, stateFile, TIMEOUT, useIntegrateEnvironment } from "./integrate-fixture";
 
 useIntegrateEnvironment();
@@ -21,6 +21,35 @@ test("integration check obligation uses changed paths and distinguishes approval
     expect(needsIntegrationCheck([file], 0, ["bun test --help"])).toBe(true);
     expect(needsIntegrationCheck([file], 0, ["bun test src/a.test.ts"])).toBe(false);
   }
+});
+
+test("the session's last checks of the worktree are reused, and no others", async () => {
+  const root = (await fixture()).tree, folders = new Set(["", "apps", "apps/web", "apps/web/test"]);
+  for (const dir of ["apps/web/test", "build", "clone/.git", ".clone/.git", ".clone/app", ".copy", "lint/.git"]) await mkdir(join(root, dir), { recursive: true });
+  await symlink(join(root, ".clone/app"), join(root, "link"));
+  await symlink(import.meta.path, join(root, "outside.test.ts"));
+  const run = (command: string, exitCode = 0, dir = root) => ({ tool: "bash" as const, command, exitCode, isError: false, output: "", dirs: [dir] });
+  expect(sessionChecks([
+    run("bun run lint"),
+    run("bun run typecheck 2>&1 | tail -3"),
+    run("cd apps/web && bun test test/a.test.ts"),
+    run("bun test apps/web/test/b.test.ts && git status"),
+    run("bun run typecheck"),
+  ], root, folders)).toEqual(["cd apps/web && bun test test/a.test.ts", "bun test apps/web/test/b.test.ts", "bun run typecheck"]);
+  for (const command of ["go test ./...", "bun run build", "bun run lint", "bun run --cwd apps test", "javac -d build A.java", "javac -d build/classes A.java"]) {
+    expect(sessionChecks([run(command)], root, folders)).toEqual([command]);
+  }
+  expect(sessionChecks([run("bun test"), run("bun test", 1)], root, folders)).toEqual([]);
+  expect(sessionChecks([{ ...run("bun test"), exitCode: undefined }], root, folders)).toEqual([]);
+  expect(sessionChecks([run("bun test", 0, join(root, ".."))], root, folders)).toEqual([]);
+  for (const [why, ...commands] of [
+    ["a clone inside the worktree", "cd .clone/app && bun test", "cd link && bun test", "bun run --cwd .clone/app test", "bun run --cwd=./.clone test", "bun run --cwd clone test",
+      "pytest clone", "bun test .clone/a.test.ts", "bun test link/a.test.ts", "cargo test --manifest-path=.clone/app/Cargo.toml"],
+    ["a copied or removed folder", "cd .copy && bun run build", "bun run --cwd .copy test", "bun run --cwd=.copy test", "cd gone && bun test"],
+    ["outside the worktree", "bun run --cwd ../other test", "bun run --cwd .. test", "bun test /tmp/a.test.ts", "bun test outside.test.ts"],
+    ["a running server", "bun run smoke http://127.0.0.1:3000", "bun run smoke 127.0.0.1:3000", "bun run smoke localhost:3000/a"],
+    ["words a shell would change", 'bun test -t "two words"', "bun test $file"],
+  ]) for (const command of commands) expect(sessionChecks([run(command)], root, folders), `${why}: ${command}`).toEqual([]);
 });
 
 describe("git_integrate", () => {

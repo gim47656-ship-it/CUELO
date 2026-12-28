@@ -92,6 +92,40 @@ describe("first publication", () => {
     expect(await Bun.file(join(work, "app.txt")).text()).toBe("first\n");
     expect(git(work, ["ls-remote", "origin"])).toBe("");
   }, TEST_TIMEOUT_MS);
+
+  test("commits without a remote, then pushes the same commits once one exists", async () => {
+    const work = await fresh();
+    git(work, ["remote", "remove", "origin"]);
+    const first = await startTool(work, ["app.txt"]);
+    expect(first.error).toBeUndefined();
+    const root = git(work, ["rev-parse", "HEAD"]);
+    expect(first.output?.content[0].text).toStartWith(`Committed ${root} on main. This repository has no remote, so nothing was pushed.`);
+    expect(git(work, ["ls-tree", "-r", "--name-only", root])).toBe("app.txt");
+    await writeFile(join(work, "app.txt"), "second\n");
+    expect((await startTool(work, ["app.txt"])).output?.content[0].text).toContain("nothing was pushed");
+    const head = git(work, ["rev-parse", "HEAD"]);
+    expect(git(work, ["rev-parse", "HEAD^"])).toBe(root);
+    expect((await startTool(work, ["app.txt"])).error?.message).toContain("Staged path set mismatch");
+    expect(git(work, ["rev-parse", "HEAD"])).toBe(head);
+    git(work, ["remote", "add", "origin", join(work, ".git/remote.git")]);
+    expect((await startTool(work, ["app.txt"])).output?.content[0].text).toStartWith(`Committed and pushed ${head} to origin refs/heads/main.`);
+    expect(git(work, ["ls-remote", "origin", "refs/heads/main"])).toBe(`${head}\trefs/heads/main`);
+  }, TEST_TIMEOUT_MS);
+
+  test("runs the configured checks on a session branch without a remote, where no integration follows", async () => {
+    const work = await fresh();
+    git(work, ["remote", "remove", "origin"]);
+    await writeFile(join(work, ".finalize-checks.json"), JSON.stringify({ version: 1, checks: [
+      { name: "local", paths: ["app.txt"], command: [process.execPath, "-e", "process.exit(6)"] },
+    ] }));
+    git(work, ["add", ".finalize-checks.json", "app.txt"]);
+    git(work, ["commit", "-m", "seed"]);
+    git(work, ["switch", "-c", "wt/local"]);
+    const head = git(work, ["rev-parse", "HEAD"]);
+    await writeFile(join(work, "app.txt"), "second\n");
+    expect(refusalText(await startTool(work, ["app.txt"]), "finalize-checks")).toContain("local exited 6");
+    expect(git(work, ["rev-parse", "HEAD"])).toBe(head);
+  }, TEST_TIMEOUT_MS);
 });
 
 describe("git finalizer", () => {

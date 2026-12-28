@@ -1154,6 +1154,8 @@ test("R1-OAI-1: git_finalize is done only on recorded success; a bare non-error 
   const pushed = commitStepOf(flowOf([edited("e"), fin({}, `Committed and pushed ${SHA_043} to origin refs/heads/main.`)]), "f");
   assert.equal(pushed.outcome, "done");
   assert.equal(pushed.commit, SHA_043);
+  const local = commitStepOf(flowOf([edited("e"), fin({}, `Committed ${SHA_043} on main. This repository has no remote, so nothing was pushed.`)]), "f");
+  assert.deepEqual([local.outcome, local.commit], ["done", SHA_043]);
   assert.equal(must(stepOf(flowOf([edited("e"), fin({ ok: false }, "ok")]), "f")).outcome, "failed");
 });
 

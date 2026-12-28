@@ -368,9 +368,9 @@ Maker는 조사와 검증을 이어가되, 근거가 발주 가정과 모순되�
   폴더를 만들고, 그 폴더를 cwd로 세션을 연다. 검사에 의존성이 필요하면 그 폴더에서 `bun install`을 한 번
   한다. 작업 중 마감은 그 worktree에서 `git_finalize`로 하며 push 대상은 `origin/wt/<주제>`다. CI는
   `main` push와 PR에서만 돈다. 시안과 검증 결과물의 보관 위치, 임시 worktree 정리는 `rule://execution-detail`을 따른다.
-- CUELO 세션에서 검증을 마치고 `main`에 게시할 때는 `git_finalize`에 `publishTarget:"main"`을 준다. 세션 push 뒤 같은 호출에서 아래 `git_integrate`를 실행한다. 중간 저장, 야간 작업, 게시 보류, 별도 검사 명령이 필요할 때는 생략한다. 통합 실패 시 세션 push를 main 성공으로 보고하지 않는다. CI와 배포는 통합된 SHA를 따른다.
+- CUELO 세션에서 검증을 마치고 `main`에 게시할 때는 `git_finalize`에 `publishTarget:"main"`을 준다. 세션 push 뒤 같은 호출에서 아래 `git_integrate`를 실행한다. 다른 저장소의 worktree도 `outsideCwdReason`에 사용자 지시를 적으면 같은 호출로 올린다. 충돌로 멈추면 이어서 부르는 `git_integrate`에 `worktree`와 `outsideCwdReason`을 준다. 중간 저장, 야간 작업, 게시 보류, 별도 검사 명령이 필요할 때는 생략한다. 통합 실패 시 세션 push를 main 성공으로 보고하지 않는다. CI와 배포는 통합된 SHA를 따른다.
 - 대상 branch(기본 `main`) 게시는 `git_integrate`로 한다. `start`는 그 worktree에서 돌릴 `checks`
-  (typecheck·test 명령)를 받는다. 저장소가 정한 검사로 충분하면 생략한다. `git_finalize`와 같은 mutex 안에서 대상을 fetch하고, 잠금 밖에서 자기
+  (typecheck·test 명령)를 받는다. 생략하면 저장소가 정한 검사를, 그것도 없으면 이 세션이 worktree에서 마지막으로 돌린 검사(실패로 끝난 것은 빼고)를 세 개까지 다시 돌린다. `git_finalize`와 같은 mutex 안에서 대상을 fetch하고, 잠금 밖에서 자기
   worktree만 rebase하고 검사한다. 다시 잠금 안에서 fetch해 대상이 그대로면 rebase된 tip을 non-force
   fast-forward push하고 원격 ref까지 확인한다. 그 사이 대상이 움직였으면 다시 rebase하고 검사한다.
   성공하면 세션 branch(`wt/<주제>`)의 원격 사본을 지운다(2026-11-06 사용자 결정). 원격 사본에 이

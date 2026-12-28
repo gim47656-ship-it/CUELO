@@ -274,7 +274,8 @@ try {
         }
         $remote = $configuredRemote
     } elseif ($configuredRemotes.Count -eq 0) {
-        Stop-Finalizer 'repository' "Branch '$branch' has no configured remote to push to."
+        # A repository that has no remote at all is committed here; there is nowhere to push.
+        $remote = $null
     } elseif ($configuredRemotes -ccontains 'origin') {
         $remote = 'origin'
     } elseif ($configuredRemotes.Count -eq 1) {
@@ -334,17 +335,17 @@ try {
     # The upstream almost always exists, so one fetch answers both whether it exists and where it is. Only a failed
     # fetch asks ls-remote: a missing upstream (first push) continues, an existing one turns the fetch failure into an error.
     $upstreamExists = $false
-    if ($unborn) {
+    if ($remote -and $unborn) {
         $fetchUrl = (Invoke-Git $repoRoot @('remote', 'get-url', $remote)).Output
         $pushUrls = (Invoke-Git $repoRoot @('remote', 'get-url', '--push', '--all', $remote)).Output
         if ($pushUrls -cne $fetchUrl) { Stop-Finalizer 'repository' 'Initial publication requires one matching fetch and push URL.' }
         $probe = Invoke-Git $repoRoot @('ls-remote', '--exit-code', $remote) @(0, 2)
         if ($probe.Code -ne 2) { Stop-Finalizer 'fetch' 'Initial publication requires an empty remote.' }
-    } else {
+    } elseif ($remote) {
         $fetched = Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('fetch', '--no-tags', $remote, $upstreamRef) -AllowedExitCodes (0..255)
         $upstreamExists = $fetched.Code -eq 0
     }
-    if (-not $unborn -and -not $upstreamExists) {
+    if ($remote -and -not $unborn -and -not $upstreamExists) {
         $stage = 'remote-probe'
         $probe = Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('ls-remote', '--exit-code', '--refs', $remote, $upstreamRef) -AllowedExitCodes @(0, 2)
         $stage = 'fetch'
@@ -414,7 +415,7 @@ try {
     $alreadyCommitted = @($repoPaths | Where-Object { -not $cachedSet.Contains($_) })
     $resumedPush = $false
     if ($alreadyCommitted.Count -gt 0) {
-        if ($unborn -or $upstreamSha -eq $headSha) {
+        if ($unborn -or -not $remote -or $upstreamSha -eq $headSha) {
             Assert-ExactPathSet -Actual $cachedPaths -Expected $repoPaths -Label 'Staged path set'
         }
         $pendingRange = if ($upstreamSha) { "${upstreamSha}..${headSha}" } else { "${headSha} not in refs/remotes/$remote" }
@@ -471,20 +472,22 @@ try {
         $createdCommit = $headSha
     }
 
-    $stage = 'push'
-    [void](Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('push', $remote, "${createdCommit}:${upstreamRef}"))
+    if ($remote) {
+        $stage = 'push'
+        [void](Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('push', $remote, "${createdCommit}:${upstreamRef}"))
 
-    $stage = 'remote-verify'
-    $remoteLine = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('ls-remote', '--refs', $remote, $upstreamRef)).Output
-    $remoteSha = (($remoteLine -split '\s+')[0]).Trim()
-    if ($remoteSha -ne $createdCommit) {
-        throw "Remote ref verification failed. expected=$createdCommit actual=$remoteSha"
-    }
+        $stage = 'remote-verify'
+        $remoteLine = (Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('ls-remote', '--refs', $remote, $upstreamRef)).Output
+        $remoteSha = (($remoteLine -split '\s+')[0]).Trim()
+        if ($remoteSha -ne $createdCommit) {
+            throw "Remote ref verification failed. expected=$createdCommit actual=$remoteSha"
+        }
 
-    if (-not $trackingConfigured) {
-        $stage = 'tracking'
-        [void](Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('config', "branch.$branch.remote", $remote))
-        [void](Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('config', "branch.$branch.merge", $upstreamRef))
+        if (-not $trackingConfigured) {
+            $stage = 'tracking'
+            [void](Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('config', "branch.$branch.remote", $remote))
+            [void](Invoke-Git -WorkingDirectory $repoRoot -GitArgs @('config', "branch.$branch.merge", $upstreamRef))
+        }
     }
 
     # 커밋 뒤 안내(실패해도 커밋 결과는 그대로): 같은 작업이 만든 파일이 추적되지 않은 채 남는 일을 막으려고

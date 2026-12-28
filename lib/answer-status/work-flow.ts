@@ -412,10 +412,10 @@ function harnessSkip(result: ToolResultMessage | undefined): "notRun" | "interru
 /** eval 코드가 실제로 부르는 `tool.git_finalize(`·`tool.git_integrate(`. 이름을 글자로만 다루는 코드(`name === 'git_finalize'`)는 아니다. */
 const EVAL_FINALIZE_CALL = /\btool\.git_(?:finalize|integrate)\s*\(/;
 /**
- * 게시한 커밋: git_finalize 결과 글(`Committed and pushed <SHA> to …`), git_integrate 결과 글(`Integrated <브랜치> and pushed <SHA> to …`),
- * 결과 details(`commitSha: '<SHA>'`).
+ * 게시한 커밋: git_finalize 결과 글(`Committed and pushed <SHA> to …`, 원격이 없는 저장소는 `Committed <SHA> on …`),
+ * git_integrate 결과 글(`Integrated <브랜치> and pushed <SHA> to …`), 결과 details(`commitSha: '<SHA>'`).
  */
-const FINALIZED_COMMIT = /\b(?:Committed|Integrated \S+) and pushed ([0-9a-f]{40})\b|\bcommitSha["']?\s*:\s*["']([0-9a-f]{40})["']/;
+const FINALIZED_COMMIT = /\b(?:Committed(?: and pushed)?|Integrated \S+ and pushed) ([0-9a-f]{40})\b|\bcommitSha["']?\s*:\s*["']([0-9a-f]{40})["']/;
 /**
  * git_finalize·git_integrate가 거절하거나 실패한 기록: 던진 오류(`git_finalize failed at cross-review: …`)와, 돌려준 결과의 `ok: false`나
  * complete가 아닌 stage(`stage: 'cross-review'`, git_integrate의 `stage: 'conflict'`).

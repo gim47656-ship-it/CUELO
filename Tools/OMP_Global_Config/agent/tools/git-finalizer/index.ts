@@ -10,7 +10,7 @@ import { FinalizeChecksRefusal, finalizeChecksNote, publicationBase, runFinalize
 import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "../../extensions/lib/slop-gate";
 import { vmAfterPublishJob, type StartVmJob } from "../vm-build/hint";
 import { vmHandoffNote } from "./vm-handoff-note";
-import { integrateTool, reattachRetiredBranch } from "./integrate";
+import { integrateTool, reattachRetiredBranch, worktreeFolder } from "./integrate";
 import { leftoverNote } from "./leftover-note";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { syncBehindUpstream } from "./sync-upstream";
@@ -34,7 +34,7 @@ interface FinalizerResult {
   error?: string;
   refusedBy?: string;
   commitSha?: string;
-  remote?: string;
+  remote?: string | null;
   upstreamRef?: string;
   resumedPush?: boolean;
   outsideCwdReason?: string;
@@ -43,16 +43,18 @@ interface FinalizerResult {
   leftoverFiles?: string[];
   repositoryRoot?: string;
   repositoryFiles?: string[];
-  target?: { branch: string; remote: string; upstreamRef: string; commonDir: string; unborn?: boolean };
+  /** `remote` is null in a repository without any remote: the commit stays on this PC. */
+  target?: { branch: string; remote: string | null; upstreamRef: string; commonDir: string; unborn?: boolean };
 }
 
 /**
  * A session branch (`wt/<topic>`) pushed to its own remote name is not published: git_integrate runs the
  * repository checks on the rebased range before anything reaches the target branch (2026-11-29 user decision,
- * to stop running the same heavy checks twice per change on the PC). Any other target keeps the checks here.
+ * to stop running the same heavy checks twice per change on the PC). Any other target keeps the checks here, and so
+ * does a repository without a remote, which never reaches git_integrate.
  */
 export function checksDeferredToIntegrate(target: FinalizerResult["target"]): boolean {
-  return Boolean(target && target.branch.startsWith("wt/") && target.upstreamRef === `refs/heads/${target.branch}`);
+  return Boolean(target?.remote && target.branch.startsWith("wt/") && target.upstreamRef === `refs/heads/${target.branch}`);
 }
 
 /**
@@ -425,9 +427,8 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       const deferred = !target?.unborn && checksDeferredToIntegrate(target);
       // A checkout already on main publishes there with its own push; only a session branch needs the integration step.
       const integrateMain = publish && !(target?.remote === "origin" && target.upstreamRef === "refs/heads/main");
-      const outside = relative(resolve(root), resolve(pi.cwd)).split(sep)[0] === "..";
-      if (publish && (!target || target.branch.startsWith("wt/nightly-") || target.remote !== "origin" || outside || (integrateMain && !deferred))) {
-        throw new PublicationRefusal("repository", "publishTarget requires a session inside a checkout on its own non-nightly origin/wt/ branch, or a checkout already on main.");
+      if (publish && (!target || target.branch.startsWith("wt/nightly-") || target.remote !== "origin" || (integrateMain && !deferred))) {
+        throw new PublicationRefusal("repository", "publishTarget requires a checkout on its own non-nightly origin/wt/ branch, or one already on main.");
       }
       try {
         if (deferred) {
@@ -435,9 +436,9 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         } else finalizeChecks = await runFinalizeChecks({
           root, files: paths, git, exec: spawnExec(tailSignal), signal: tailSignal, waiver: params.finalizeChecksWaiver, authorizeWaiver,
           sessionManager: ctx?.sessionManager, publicationCandidate: true,
-          selectionPaths: target ? await unpublishedPaths(spawnExec(tailSignal), git, root, target) : undefined,
+          selectionPaths: target?.remote ? await unpublishedPaths(spawnExec(tailSignal), git, root, target) : undefined,
           // The pinned target's published tip decides whether configured checks may run remotely on the exact candidate.
-          remoteTarget: target?.upstreamRef.startsWith("refs/heads/") ? { remote: target.remote, branch: target.upstreamRef.slice("refs/heads/".length) } : undefined,
+          remoteTarget: target?.remote && target.upstreamRef.startsWith("refs/heads/") ? { remote: target.remote, branch: target.upstreamRef.slice("refs/heads/".length) } : undefined,
           onProgress: (text) => update?.({ content: [{ type: "text", text }], details: { phase: "finalize-checks" } }),
           authorize: async () => {
             // Project commands may only run after the finalizer approves the same target/paths.
@@ -476,7 +477,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         }
         throw new Error(text);
       }
-      if (integrateMain && target) {
+      if (integrateMain && target?.remote) {
         const note = [
           `Session pushed to ${target.remote} ${target.upstreamRef} at ${parsed.commitSha}.`,
           upstreamNote, handoffNote, reviewSizeNote,
@@ -506,7 +507,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       let vmHint: string | undefined;
       let vmWorkNote: string | undefined;
       let leftovers: string | undefined;
-      if (parsed.commitSha) {
+      if (parsed.commitSha && parsed.remote) {
         const postExec: Exec = (command, args, options) => pi.exec(command, args, { ...options, signal: tailSignal });
         const repo = await resolveRepoTargets(pi.cwd, requested, postExec).catch(() => undefined);
         if (repo && !("failure" in repo)) {
@@ -535,7 +536,8 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         content: [
           {
             type: "text" as const,
-            text: `Committed and pushed ${parsed.commitSha} to ${parsed.remote} ${parsed.upstreamRef}.`
+            text: (parsed.remote ? `Committed and pushed ${parsed.commitSha} to ${parsed.remote} ${parsed.upstreamRef}.`
+              : `Committed ${parsed.commitSha} on ${target?.branch}. This repository has no remote, so nothing was pushed. Once it has one, call git_finalize again with the same files to push.`)
               + (upstreamNote ? ` ${upstreamNote}` : "")
               + (parsed.resumedPush ? " 이미 커밋돼 있던 미전송 커밋을 함께 다시 보냈다." : "")
               + (handoffNote ? ` ${handoffNote}` : "")
@@ -600,7 +602,7 @@ const factory: CustomToolFactory = (pi) => {
   integrate.execute = async (...args) => {
     args[4]?.throwIfAborted();
     if (runningFinalizes.size) {
-      const top = await pi.exec("git", ["rev-parse", "--show-toplevel"], { cwd: pi.cwd, signal: args[4] });
+      const top = await pi.exec("git", ["rev-parse", "--show-toplevel"], { cwd: worktreeFolder(pi.cwd, args[1]?.worktree), signal: args[4] });
       if (top.code === 0) {
         args[4]?.throwIfAborted();
         try { refuseRunningFinalize(top.stdout.trim(), "git_integrate"); } catch (error) { return publicationRefusalResult(error); }
