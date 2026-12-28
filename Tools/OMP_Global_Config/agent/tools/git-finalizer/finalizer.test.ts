@@ -214,7 +214,11 @@ describe("git finalizer", () => {
     await writeFile(join(work, ".finalize-checks.json"), JSON.stringify({
       version: 1, checks: [{ name: "always fails", paths: ["a.txt"], command: [process.execPath, "-e", "process.exit(1)"] }],
     }));
-    git(work, ["add", "--", ".finalize-checks.json"]);
+    // A repository that keeps a public mirror.
+    await mkdir(join(work, ".github", "workflows"), { recursive: true });
+    await writeFile(join(work, ".github", "workflows", "publish-public.yml"), "on: push\n");
+    await writeFile(join(work, ".publicignore"), "doc/\n");
+    git(work, ["add", "--", ".finalize-checks.json", ".github", ".publicignore"]);
     git(work, ["commit", "-m", "configure checks"]);
     git(work, ["push"]);
     const main = git(work, ["rev-parse", "HEAD"]);
@@ -223,10 +227,11 @@ describe("git finalizer", () => {
     await writeFile(join(work, "a.txt"), "session work\n");
     const deferred = await startTool(work, ["a.txt"], {}, artifactsDir);
     expect(deferred.error).toBeUndefined();
-    expect(deferred.output).toMatchObject({
-      details: { stage: "complete" },
-      content: [{ text: expect.stringContaining("Finalize checks deferred") }],
-    });
+    // Nothing is published from a session branch; git_integrate tells what to wait for once the commit is on main.
+    const text = deferred.output!.content[0]!.text;
+    expect(text).toContain("Finalize checks deferred");
+    expect(text).not.toContain("공개 미러");
+    expect(deferred.output!.details).toMatchObject({ stage: "complete" });
     const sessionHead = git(work, ["rev-parse", "HEAD"]);
     expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/wt/topic"])).toBe(sessionHead);
     expect(git(work, ["--git-dir", remote, "rev-parse", "refs/heads/main"])).toBe(main);

@@ -12,6 +12,7 @@ import { vmAfterPublishJob, type StartVmJob } from "../vm-build/hint";
 import { vmHandoffNote } from "./vm-handoff-note";
 import { integrateTool, reattachRetiredBranch, worktreeFolder } from "./integrate";
 import { leftoverNote } from "./leftover-note";
+import { publicationNote } from "./publication-note";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { syncBehindUpstream } from "./sync-upstream";
 import { hasPosixGitdirWorktree, isWindowsDrivePath, selectGitExecutor, usesWindowsDriveRepo, windowsPathToPosix } from "./wsl-git";
@@ -91,61 +92,19 @@ async function exists(path: string): Promise<boolean> {
 }
 
 /**
- * 공개 미러(`.publicignore`와 `.github/workflows/publish-public.yml`)가 있는 저장소에서, 방금 push한 커밋이 미러에 닿는지와
- * 무엇을 기다려야 하는지 알려 준다. 2026-11-03: Main이 비공개 무결성 목록만 바꾼 커밋의 게시 실행을 10분 기다렸고(그런 커밋은
- * 게시·공개 CI가 생기지 않는다) 같은 내용의 10-21 기억이 있었지만 회상되지 않았다. 게시 워크플로처럼
- * `git ls-files -ci --exclude-from=.publicignore`로 비공개 파일을 가르되, 규칙과 경로는 작업 폴더가 아니라 push한
- * 커밋에서 읽는다: 그 커밋의 `.publicignore`, 그 커밋과 부모 커밋 트리(`--with-tree`, 지운 파일은 부모에만 있다). 게시 기준 파일
- * 자체는 워크플로가 건너뛰지 않으므로 늘 공개로 센다. 어느 조회든 실패하면 안내를 빼고 성공 응답은 그대로 둔다.
- */
-export async function publicationNote(root: string, commitSha: string, resumedPush: boolean, exec: Exec): Promise<string | undefined> {
-  const git = (args: string[]) => exec("git", ["-C", root, ...args], { cwd: root });
-  if ((await git(["cat-file", "-e", `${commitSha}:.github/workflows/publish-public.yml`])).code !== 0) return undefined;
-  const rules = await git(["show", `${commitSha}:.publicignore`]);
-  if (rules.code !== 0) return undefined;
-  // 2026-12-01 사용자: 게시 실행이 CHANGELOG의 모델명으로 실패했는데(`CHANGELOG.md:5: model name`) 안내가 게시 실행을 기다리지 말라고 해서
-  // 공개 CI만 기다리다 실패를 놓쳤다(「실패했는디?」 「또감지를 못하네」). 공개 CI는 게시가 성공해야 생기므로 비공개 게시 실행을 먼저 본다.
-  const origin = await git(["remote", "get-url", "--push", "origin"]);
-  const slug = origin.code === 0 ? /github\.com[:/]([^/\s]+\/[^/\s]+?)(?:\.git)?\s*$/.exec(origin.stdout)?.[1] : undefined;
-  const repoFlag = slug ? `-R ${slug} ` : "";
-  // 2026-12-07 사무실: 공개 CI를 커밋 제목으로 찾던 감시가 끝내 맞추지 못해 공개 CI 실패를 놓쳤다. 공개 제목은 잘리거나
-  // 「Sync from private workspace」로 바뀌므로, 게시 실행이 로그에 남기는 공개 커밋(`PUBLIC_COMMIT=`)으로 찾는다.
-  const watchOrder = `먼저 비공개 저장소의 'Publish public mirror' 실행을 이 커밋으로 찾아 끝까지 기다린다(\`gh run list ${repoFlag}-w "Publish public mirror" --commit ${commitSha} --json databaseId,status,conclusion\`, 이어서 \`gh run watch <id> ${repoFlag}--exit-status\`). 실패하면 공개 CI를 기다리지 말고 즉시 \`gh run view <id> ${repoFlag}--log-failed\`로 원인을 보고한다. 성공한 뒤에만 공개 미러 CI를 run id로 찾는다. 커밋 제목으로 찾지 말고 게시 실행 로그에서 공개 커밋을 읽는다(\`gh run view <id> ${repoFlag}--log | grep -m1 -oE 'PUBLIC_COMMIT=[^[:space:]]+'\`, 값은 \`<공개 owner/repo>@<sha>\`이고 \`none\`이면 공개 트리가 같아 공개 CI가 생기지 않는다). 이어서 \`gh run list -R <공개 owner/repo> --workflow CI --commit <sha> --json databaseId,status,conclusion\`으로 run id를 얻어 그 Linux 잡만 기다리고(run 전체 완료를 기다리지 않는다), 웹 릴리스는 기다리지 않는다. 배포 판단은 비공개 CI와 공개 CI의 Linux 잡만 본다. macOS(darwin) 잡이 대기·취소·생략돼도 Linux 배포를 막지 않고, 실행된 뒤 실패한 darwin 잡은 보고한다. 게시 실행이 생기지 않으면(경로 필터) deploy-ops 규칙의 「CI 없음」 판정을 따른다.`;
-  if (resumedPush) return `공개 미러: 미전송 커밋을 함께 보내 이 커밋만으로는 판정하지 않았다. 공개 파일이 포함됐을 수 있으니 ${watchOrder}`;
-  const changed = await git(["diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", commitSha]);
-  if (changed.code !== 0) return undefined;
-  const files = changed.stdout.split("\0").filter(Boolean);
-  if (files.length === 0) return undefined;
-  // `rev-list --parents`는 커밋과 부모들을 한 줄로 낸다. 조회 실패와 첫 커밋(부모 없음)을 구분한다.
-  const lineage = await git(["rev-list", "--parents", "-n", "1", commitSha]);
-  if (lineage.code !== 0) return undefined;
-  const trees = [commitSha, ...lineage.stdout.trim().split(/\s+/).slice(1, 2)];
-  const dir = await mkdtemp(join(tmpdir(), "omp-publication-note-"));
-  try {
-    const rulesPath = join(dir, "publicignore");
-    await writeFile(rulesPath, rules.stdout, "utf8");
-    const privateFiles = new Set<string>();
-    for (const tree of trees) {
-      const ignored = await git(["ls-files", "-z", "-ci", `--exclude-from=${rulesPath}`, `--with-tree=${tree}`, "--", ...files]);
-      if (ignored.code !== 0) return undefined;
-      for (const file of ignored.stdout.split("\0")) if (file) privateFiles.add(file);
-    }
-    const publicationInputs = [".publicignore", ".publicdeny", ".github/workflows/publish-public.yml"];
-    const publicFiles = files.filter((file) => publicationInputs.includes(file) || !privateFiles.has(file));
-    if (publicFiles.length === 0) {
-      return "공개 미러: 이 커밋은 비공개 파일만 바꿨다. 게시·공개 CI 실행이 생기지 않으니 기다리지 않는다(배포가 필요하면 앞 커밋의 공개 CI 결과를 그대로 쓴다).";
-    }
-    return `공개 미러: 공개 파일 ${publicFiles.length}개가 바뀌어 게시 실행이 돌고, 성공하면 공개 미러 CI가 돈다. ${watchOrder}`;
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-}
-
-/**
  * 프로젝트가 여럿인 저장소에서, HANDOFF가 없던 프로젝트의 첫 코드 커밋이 기록 없이 올라간 일이 두 번 있었다(2026-10-13 확인, rule://docs-handoff).
- * 바꾼 코드 파일에서 저장소 루트(`.git`이 있는 폴더)까지 `HANDOFF.md`가 하나도 없을 때만 결과 문구로 알린다. 커밋은 막지 않는다.
+ * 바꾼 코드 파일에서 저장소 루트(`.git`이 있는 폴더)까지 `HANDOFF.md`가 하나도 없고, 같은 저장소의 다른 곳은 쓰고 있을 때만 결과 문구로 알린다.
+ * HANDOFF를 쓰지 않는 저장소에서는 새로 만들지 않으므로 할 일이 없다: 12-22~12-28에 붙은 223건 중 저장소가 남아 있는 150건에서 쓰는 저장소는 15건이었다.
+ * 커밋은 막지 않는다.
  */
-async function missingHandoffNote(cwd: string, files: string[]): Promise<string | undefined> {
+async function missingHandoffNote(cwd: string, files: string[], exec: Exec): Promise<string | undefined> {
+  const uses = new Map<string, Promise<boolean>>();
+  const usesHandoff = (root: string): Promise<boolean> => {
+    const found = uses.get(root) ?? exec("git", ["-C", root, "ls-files", "--", ":(glob)**/HANDOFF.md"], { cwd: root })
+      .then((result) => result.code === 0 && result.stdout.trim() !== "", () => false);
+    uses.set(root, found);
+    return found;
+  };
   // 폴더 → 그 폴더의 저장소 루트(`.git`이 있는 폴더)와, 그 폴더에서 루트까지 HANDOFF.md가 있는지. 저장소 밖이면 undefined.
   const memo = new Map<string, Promise<{ root: string; handoff: boolean } | undefined>>();
   const scan = (dir: string): Promise<{ root: string; handoff: boolean } | undefined> => {
@@ -170,12 +129,12 @@ async function missingHandoffNote(cwd: string, files: string[]): Promise<string 
     const repo = await scan(dirname(path));
     // `doc/`는 cwd나 요청 문자열이 아니라 대상 저장소 루트 기준 경로로 가린다.
     if (!repo || repo.handoff || relative(repo.root, path).split(sep).includes("doc")) continue;
-    folders.add(relative(cwd, dirname(path)).split(sep).join("/") || ".");
+    if (await usesHandoff(repo.root)) folders.add(relative(cwd, dirname(path)).split(sep).join("/") || ".");
   }
   if (folders.size === 0) return undefined;
   const shown = [...folders].slice(0, 3).map((folder) => `\`${folder}\``).join(", ");
   const more = folders.size > 3 ? ` 외 ${folders.size - 3}곳` : "";
-  return `HANDOFF 확인: ${shown}${more}에서 저장소 루트까지 HANDOFF.md가 없다. 같은 저장소의 다른 프로젝트가 HANDOFF.md와 doc/history를 쓰고 있고 바꿀 경로가 제한되지 않았으면 rule://docs-handoff대로 작업한 프로젝트 폴더에 HANDOFF.md·doc/README.md·doc/history 기록을 만들어 이어서 커밋한다. 그 관례가 없거나 경로가 정해진 과제면 새로 만들지 않는다(이번 커밋은 그대로 진행됐다).`;
+  return `HANDOFF 확인: ${shown}${more}에서 저장소 루트까지 HANDOFF.md가 없다. 이 저장소의 다른 프로젝트는 쓰고 있으니, 바꿀 경로가 제한되지 않았으면 rule://docs-handoff대로 만들어 이어서 커밋한다(이번 커밋은 그대로 진행됐다).`;
 }
 
 function parseResult(stdout: string): FinalizerResult | undefined {
@@ -335,6 +294,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       return new Error(detail);
     };
     // 뒤처지기만 한 작업 사본은 원격 커밋을 먼저 받는다(사용자 결정 2026-11-05). 게이트가 받은 뒤의 내용(합친 파일 포함)을 보도록 맨 앞에서 한다.
+  // Why nothing was received explains a failure; a success reports only what changed in the checkout.
   let upstreamNote = "";
   let checkoutChange: string | undefined;
   const failedPublication = (error: unknown) => {
@@ -390,7 +350,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       throw await preconditionError(error, "slop-gate");
     }
     // 성공 문구 끝에 붙는 안내(HANDOFF 누락, 원자료 csv). 성공 문구 조립부는 그대로 두고 이 값에 합친다.
-    const handoffNote = [await missingHandoffNote(pi.cwd, requested), rawDataNote].filter(Boolean).join(" ");
+    const handoffNote = [await missingHandoffNote(pi.cwd, requested, exec), rawDataNote].filter(Boolean).join(" ");
 
     const tempDir = await mkdtemp(join(tmpdir(), "omp-git-finalize-"));
     let transferred = false;
@@ -480,7 +440,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       if (integrateMain && target?.remote) {
         const note = [
           `Session pushed to ${target.remote} ${target.upstreamRef} at ${parsed.commitSha}.`,
-          upstreamNote, handoffNote, reviewSizeNote,
+          checkoutChange, handoffNote, reviewSizeNote,
           parsed.leftoverTotal ? `Not committed (${parsed.leftoverTotal}): ${parsed.leftoverFiles?.join(", ")}` : "",
         ].filter(Boolean).join("\n");
         if (!parsed.commitSha || parsed.remote !== target.remote || parsed.upstreamRef !== target.upstreamRef) {
@@ -500,7 +460,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
       }
       // 게시 뒤 Windows 대응 사본 반영(deploy-ops)에 붙여 넣을 명령: 손으로 40자 리비전을 옮기던 일을 덜어 준다(10-25~27 54회).
       // 대응 사본은 PC·저장소마다 달라 정본이 없으므로 대상만 자리표시로 두고, 짝이 있는지는 Main이 운영 문서로 정한다.
-      // Windows 드라이브 저장소는 그 자체가 Windows 사본이라 반영할 짝이 없다.
+      // Windows와 나란히 쓰는 WSL에서만 붙인다. Windows 드라이브 저장소는 그 자체가 Windows 사본이라 반영할 짝이 없다.
       // 커밋·push는 이미 끝났으므로 저장소 조회가 실패해도 힌트만 빼고 성공 응답은 그대로 둔다.
       let syncHint = "";
       let publication: string | undefined;
@@ -511,9 +471,10 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
         const postExec: Exec = (command, args, options) => pi.exec(command, args, { ...options, signal: tailSignal });
         const repo = await resolveRepoTargets(pi.cwd, requested, postExec).catch(() => undefined);
         if (repo && !("failure" in repo)) {
-          // 기다릴 대상 안내는 Windows 저장소에도 붙인다. 대응 사본 명령만 WSL·Linux 저장소 전용이다.
-          publication = await publicationNote(repo.root, parsed.commitSha, Boolean(parsed.resumedPush), postExec).catch(() => undefined);
-          if (!windows && process.platform !== "win32") {
+          // 세션 브랜치만 올린 push에는 게시 실행이 생기지 않는다. main에 합칠 때 git_integrate가 그 커밋으로 안내한다.
+          publication = deferred || !parsed.upstreamRef ? undefined
+            : await publicationNote(repo.root, { commit: parsed.commitSha, remote: parsed.remote, ref: parsed.upstreamRef, resumed: parsed.resumedPush }, postExec).catch(() => undefined);
+          if (!windows && process.env.WSL_DISTRO_NAME) {
             syncHint = `\nWindows 대응 사본이 있으면: bun ${shellArg(syncCheckoutPath)} --source ${shellArg(repo.root)}`
               + ` --target ${shellArg("<대응 Windows 사본의 /mnt 경로>")} --revision ${parsed.commitSha}`;
           }
@@ -538,7 +499,7 @@ async function executeFinalize(pi: ToolApi, ...[_toolCallId, params, onUpdate, c
             type: "text" as const,
             text: (parsed.remote ? `Committed and pushed ${parsed.commitSha} to ${parsed.remote} ${parsed.upstreamRef}.`
               : `Committed ${parsed.commitSha} on ${target?.branch}. This repository has no remote, so nothing was pushed. Once it has one, call git_finalize again with the same files to push.`)
-              + (upstreamNote ? ` ${upstreamNote}` : "")
+              + (checkoutChange ? ` ${checkoutChange}` : "")
               + (parsed.resumedPush ? " 이미 커밋돼 있던 미전송 커밋을 함께 다시 보냈다." : "")
               + (handoffNote ? ` ${handoffNote}` : "")
               + (reviewSizeNote ? `\n${reviewSizeNote}` : "")

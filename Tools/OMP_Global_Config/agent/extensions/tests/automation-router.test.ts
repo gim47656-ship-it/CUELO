@@ -36,7 +36,9 @@ function harness(prompt: string, runs: {code:number; failedStep?:number; stderr?
 }
 
 test("Korean requests get the guide; an unread, unscoped or whole-screen call stays out",async()=>{
-  for(const word of ["컴퓨터유즈","윈보트","브라우저 자동화","원격","엣지","애니데스크","Computer Use"]) expect(harness(word).guide).toContain("ego_browser");
+  for(const word of ["컴퓨터유즈","윈보트","브라우저 자동화","원격","애니데스크","Computer Use"]) expect(harness(word).guide).toContain("ego_browser");
+  // A browser's name alone is about the web; the guide comes with the first window call instead.
+  expect(harness("엣지").guide).toBeUndefined();
   const h=harness("컴퓨터유즈를써서 애니데스크에지금 서버연결되있는데 엣지창을 다시닫고 검색해줘");
   expect(h.eval("await computer.windows()")?.block).not.toBe(true);
   for(const code of ["await ad.screenshot()","await computer['click'](2,3)","computer.run(async({desktop})=>{const w=await desktop.window('123');await w.click(x,y);await w.zoom(rect)})","await computer.clipboard.write('PrivateClipboard')"]) expect(h.eval(code)?.block).toBe(true);

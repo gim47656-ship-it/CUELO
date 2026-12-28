@@ -28,6 +28,7 @@ import { FinalizeChecksRefusal, finalizeChecksNote, runFinalizeChecks, type Fina
 import { SlopGateRefusal, mergeGateBlobs, runSlopGate, slopLedgerPath } from "../../extensions/lib/slop-gate";
 import type { ToolApi } from "./index";
 import { leftoverNote } from "./leftover-note";
+import { publicationNote } from "./publication-note";
 import { PublicationRefusal, publicationRefusalResult } from "./refusal";
 import { isWindowsDrivePath } from "./wsl-git";
 import { acceptWaiver, type AuthorizeWaiver } from "./waiver-origin";
@@ -1027,12 +1028,13 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
         .catch((error) => ({ synced: false, note: `main checkout follow failed: ${String(error)}` }));
     const files = (await gitOk(repo, "complete", ["diff", "--name-only", "-z", "--no-renames", state.previousTarget, outcome.pushed])).split("\0").filter(Boolean);
     await clearState(repo);
-    const syncHint = process.platform === "win32" ? "" : `\nWindows 대응 사본이 있으면: bun ${shellArg(syncCheckoutPath)} --source ${shellArg(repo.root)}`
+    const syncHint = !process.env.WSL_DISTRO_NAME ? "" : `\nWindows 대응 사본이 있으면: bun ${shellArg(syncCheckoutPath)} --source ${shellArg(repo.root)}`
       + ` --target ${shellArg("<대응 Windows 사본의 /mnt 경로>")} --revision ${outcome.pushed} --branch ${shellArg(state.target)}`;
-    const [vmHint, leftovers] = await Promise.all([
+    const [vmHint, leftovers, publication] = await Promise.all([
       vmAfterPublishJob(repo.commonDir.endsWith(".git") ? [repo.root, dirname(repo.commonDir)] : [repo.root], outcome.pushed, { branch: state.target },
         configured.startJob, { signal: repo.signal }),
       leftoverNote(repo.root, outcome.pushed, files, { signal: repo.signal }),
+      publicationNote(repo.root, { commit: outcome.pushed, remote: state.remote, ref: upstreamRef, previous: state.previousTarget }, spawnExec(repo.signal)).catch(() => undefined),
     ]);
     return {
       content: [{
@@ -1046,7 +1048,7 @@ async function checkAndPublish(repo: Repo, state: State, configured: ConfiguredC
           + (vmBuild ? `\nIntegration check: vm_build passed for the identical tree ${vmBuild.tree} (${vmBuild.action} ${vmBuild.project}, commit ${vmBuild.commit}, ${vmBuild.at}).` : "")
           + (integrationWaiver ? `\nIntegration check waived after user confirmation: ${integrationWaiver}` : "")
           + (reused ? `\nIntegration check: reran this session's last checks on the integrated tree: ${ran.map(({ command, seconds }) => `\`${command}\` (${seconds}s)`).join(", ")}.` : "")
-          + syncHint + (vmHint ? `\n${vmHint}` : "") + (leftovers ? `\n${leftovers}` : ""),
+          + (publication ? `\n${publication}` : "") + syncHint + (vmHint ? `\n${vmHint}` : "") + (leftovers ? `\n${leftovers}` : ""),
       }],
       details: {
         ok: true, stage: "complete", commitSha: outcome.pushed, remote: state.remote, upstreamRef, branch: state.branch,

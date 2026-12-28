@@ -3,6 +3,7 @@ description: Before cross_review.
 ---
 
 계열 교차검증. 목적은 결함을 많이 찾는 것이 아니라 사용자가 요청한 작업을 안전하고 정확하게 끝내는 것이다. review는 Main과 Maker가 부르고 resolve는 Main 전용이다. 세부 동작의 정본은 `extensions/lib/cross-review.ts`와 `extensions/lib/cross-review/`다.
+부르기 전에는 「여기부터는 그 상태가 되었을 때 읽는다」 앞까지만 읽는다. 결과의 `nextStep`과 거절문이 다음 할 일을 알려 준다.
 
 ## 역할과 무엇이 통과를 막는가 (2026-12-07)
 
@@ -19,33 +20,27 @@ description: Before cross_review.
 
 일반 결함(`basis:"defect"`), 변경이 만들지 않은 기존 결함, 취향, 문체, 리팩터링, 구체적 실패 경로 없는 위험, 결함 없는 시험 추가 요구, 시험 개수는 막지 않는다. 막을 것이 없으면 지적 없이 통과한다. 2회차 이후 라운드는 새 감사가 아니다.
 
-도구가 새 답의 지적만 분류해 원장에 남긴다(`narrowFinding`, 막지 않는 것은 `notBlocking` 이유와 결과의 NOTE). 경로를 모르는 minor·evidence·style과 동명 파일 지적, 근거 칸 없이 파일도 없는 major, `basis:"defect"`, 실패 조건이나 영향이 빠진 `request`·`regression`은 참고다. 바뀐 줄을 찍을 수 없는 요구 누락은 1회차에서만 받고, `criterion`이 수용 조건·사용자 요청·입력에 글자 그대로 있고 `symbol`이 그 검토 파일에 있을 때만 막는다. `safety`는 파일을 몰라도 막고, 실행해야 가려지는 것(`needs-run`)은 probe나 수정으로 정해질 때까지 막는다(`mustSettle`). 확인할 수 없으면 그 경우만 게시를 보류하고 같은 검수를 반복하지 않는다. `basis`를 주지 않은 답은 경로 없는 major 말고는 예전 기준으로 막는다. 이 표시가 없는 옛 원장 지적과 이미 확인된 차단은 새 기준으로 풀리지 않는다. 정책이 바뀌면 프롬프트 지문이 달라 옛 답은 재시도에 재사용되지 않는다.
-
-근거(11-22~12-05 원장, `doc/history/2026/12/06-xr-lean`): 1회차 무지적 비율이 10월 38%에서 11-23 이후 4% 아래로 떨어졌고, 저자가 실행해 낸 probe의 56%를 검토자가 스스로 철회했다.
-
 ## review 호출
 
 - authors는 코드를 쓴 모델 selector다. Anthropic·DeepSeek 저자는 OpenAI 자리 `crossReviewOpenAI`, 그 밖은 Anthropic 자리 `crossReviewAnthropic`이 검토한다(2026-11-08). 두 계열에 걸치면 둘 다 돈다. Main은 "main"을 쓸 수 있고, subagent는 자기 모델 selector를 준다. 새 라운드는 필수 자리만 부른다(2026-11-21, 옛 R*-ADV-*·R*-GGL-* 지적은 resolve에서 닫는다).
 - `previousReviewId`를 주는 코드 검토는 직전 코드 검토 뒤 delta만 보며 바뀐 것이 없으면 거절한다. files와 acceptance를 생략하면 체인이 본 파일과 가장 늦은 acceptance를 이어받는다(carriedOver).
-- OpenAI 자리를 agy headless가 먼저 답하던 경로(`modelRoles.crossReviewOpenAIAgy`, 2026-12-05)는 2026-12-07 사용자 결정으로 기본 설정에서 뺐고 2026-12-12에 코드를 지웠다. 옛 원장의 `parts[].fallback{model, kind}`는 그 경로가 남긴 표시다. 지적은 엔진이 아니라 자리(R*-OAI-*)에 속한다.
 - files는 cwd 기준 상대 경로다. 모든 검토자는 강도 high 이하로 호출당 300KiB까지 받는다. 자리마다 최대 16묶음까지 같은 라운드로 심사하며 동시에 3개까지만 보낸다. 모든 자리가 작업 잔여 시간 안에서 라운드당 600초를 공유한다. 성공 없이 세 묶음이 실패하거나 공급자 한도·장애가 확인되면 해당 자리의 새 호출을 멈추고 저장된 답은 재사용한다. `base`(1회차 전용)는 HEAD 또는 그 조상 커밋이며 커밋된 변경을 보일 때 쓴다(대상의 작업 트리가 HEAD와 같아야 한다). 현재 HEAD를 주면 주지 않은 것과 같아 미커밋 변경을 심사한다.
 - inputs(최대 10개)는 변경이 지켜야 할 명세·계약·호출자이며 통과에 묶인다(바뀌면 다시 검토). references(최대 10개)는 맥락뿐이다. 둘 다 파일당 200KiB, inputs 우선 합계 200KiB다. 비밀 경로, gitignore, 심볼릭 링크, 바이너리는 빠지고 skipped에 이유가 나온다. 이 경로 확인은 Linux의 /proc/self/fd에 기대므로 다른 OS에서는 읽지 않는다. 검사를 맞추려고 바꿀 시험은 `files`에 넣는다.
 - 첫 라운드는 사용자 메시지(최초 요청 보존, 최근 우선, 32KiB, 비밀 가림)를 USER REQUEST로, 대상 파일을 부르거나 검사인 bash·eval 실행 최신 10건(24KiB)을 OBSERVED RUNS로 싣는다(2026-11-24, 11-25). acceptance가 경로로 부른 미커밋 변경은 맥락으로만 싣는다. 신고 증상 재현은 그 명령을 `checks`에 넣어 한다(2026-11-23).
 - 문서와 작업 기록 데이터는 코드와 함께 오면 references로 옮기고 지적 대상에서 뺀다(2026-10-29). 비밀 파일(.env*, 키·인증서, id_*, agent.db, .npmrc, .netrc, .pypirc, .git-credentials, ~/.omp/agent 아래)과 개인키 블록은 보내지 않는다. 이름만 걸린 파일은 값만 [REDACTED]로 가린다. 파일 내용은 필수 자리의 provider(agy가 켜져 있으면 Google 포함)로 간다.
-- 지적은 `severity`(blocker|major|minor, 없거나 모르면 답 전체를 해석 불가로 본다), `kind`(defect|evidence|style), `basis`, `origin`, 그리고 차단 지적이면 `trigger`, `impact`, `probe{steps, expectIfReal, expectIfNot?}`, `proof`(cited-line|reasoned|needs-run)를 갖는다. 줄 없는 요구 누락은 `criterion`과 `symbol`을 더한다.
+- 수용 한계: review에 `acceptedLimits`(최대 12개, 각 10~300자)를 주면 체인을 따라 이어지고 검토자 프롬프트의 별도 절로 간다. 검토자는 이를 지적으로 내지 않고, 위험하다고 보면 요약에 한 번 참고로만 적는다. 배포하지 않은 코드는 acceptance가 배포된 형식을 부르지 않는 한 하위 호환 의무가 없다. 나중 라운드에서 바꾸면 바뀐 것으로 보인다. 원장과 결과에 남을 뿐 도구가 지적을 닫거나 낮추지 않는다.
 
 ## 라운드 구조
 
 - **1회차**: 변경 전체를 독립적으로 본다.
 - **2회차**(코드 검토 두 번째): 1회차에 차단 지적이 있고 코드가 바뀌었을 때만 연다. 직전 라운드 뒤 delta만 보이고, 열린 차단 지적마다 그 지적을 낸 자리에 `withdrawn|confirmed|unresolved` 판정을 받는다(판정 없는 지적은 기록하지 않는다). 새 지적은 delta에서 바뀐 줄에 걸린 것만 막고, 그 밖은 `outsideChange:"unanchored"` 참고다(2026-12-05).
-- 같은 지적의 판정은 원래 실패 조건으로 한다. 다른 입력은 직전 수정이 새로 깨뜨린 계약이나 안전 문제일 때만 별도로 낸다. 후속 라운드의 새 `request`는 바뀐 줄과 함께 `criterion`에 수용 조건이나 입력에서 8자 이상의 근거를 그대로 인용해야 한다. 명시 요구를 없앤 수정은 회귀다. 기존 지적과 회귀·안전 판정은 유지한다.
 - **probe**: `needs-run` 지적은 저자가 recipe를 돌려 `previousReviewId`와 `probeResults[{findingId, command, exitCode, output}]`로 체인당 한 번 판정을 받는다. 지적 파일과 묶인 입력이 그대로일 때만 심사하므로 그 파일을 고치기 전에 낸다. 코드 검토 횟수에 넣지 않는다. 출력은 건당 8KB, 합계 40KB다. 판정은 자문이고 자동으로 닫지 않는다. 확인되지 않은 `needs-run`은 참고다. `mustSettle` safety 지적만 예외로 확인될 때까지 막는다.
 - **수정 확인**(`verifyFixes:true`, 체인당 한 번): 코드 검토를 다 쓴 뒤 남은 차단 지적만 확인한다. 유효한 철회가 없는 제출만 보내고(나머지는 `alreadyVerified`), 제출마다 지적이 나온 라운드의 사본부터의 diff를 보인다. 새 blocker/major는 마지막 수정이 만든 회귀·데이터 손실·보안 결함에만 쓴다. `unresolved`만 남은 제출은 수정 확인 뒤 선언 검사를 다시 통과하면 같은 근거로 resolve해 닫는다(2026-12-06).
-- 같은 결함을 여러 자리·배치·라운드가 내면 뒤 지적에 `duplicateOf`가 붙는다(같은 경로, 3줄 이내, 주장 단어 절반 이상). 수정을 묶는 참고일 뿐 각 지적은 자기 근거로 닫는다.
+- 결과의 `action`이 다음 행동이다: RESOLVE, FIX, DELTA, VERIFY, RETRY, HOLD, PASS. 어떤 검토를 더 돌릴 수 있는지는 `nextReview` 한 곳이 정하고 review, resolve, 열린 체인 거절, `git_finalize`, Thin Main이 같은 판정을 쓴다. 호출 예산이나 시간 예산의 HOLD면 새 체인을 열거나 같은 검토를 반복하지 않고 근거와 함께 사용자에게 보고하며 게시를 보류한다. 코드 검토 상한의 HOLD면 아래 「왕복 줄이기」의 연장 검토(아직 쓰지 않았을 때), 그다음 Main 수용 순서로 끝낸다. 상한 도달은 PASS가 아니다.
 
 ## 종결 (resolve)
 
-- 막는 지적: 코드나 시험이 있는 체인에서는 검토 파일의 blocker/major `defect`와 파일을 특정하지 못한 지적 가운데 위 분류가 참고로 돌리지 않은 것. 나머지는 `advisoryOpen`이다. 문서만 본 체인은 분류하지 않고 모든 지적을 닫는다(2026-12-02).
+- 막는 지적: 코드나 시험이 있는 체인에서는 검토 파일의 blocker/major `defect`와 파일을 특정하지 못한 지적 가운데 도구가 참고(`notBlocking`)로 돌리지 않은 것. 나머지는 `advisoryOpen`이다. 문서만 본 체인은 분류하지 않고 모든 지적을 닫는다(2026-12-02).
 - `fixed`: 지적 파일(검토자가 본 수정이면 근거가 부른 검토 대상 코드 파일도)의 blob이 지적 뒤 바뀌고 그 뒤 선언 검사가 통과해야 한다. 코드가 그대로인 시험 누락 지적은 검토자의 철회와 새로 선언하거나 바꾼 검사의 통과가 함께 있어야 닫힌다. 2회차·수정 확인의 `withdrawn`도 종결 근거다.
 - 철회는 지적별로 묶인다: 지적 파일, 묶인 입력, 수용 기준, 이름으로 이어진 다른 코드 파일(시험 제외)이 그대로면 유효하다. 관계없는 파일이나 시험만 바뀌면 유지된다(2026-12-06).
 - `refuted`: 현재 내용에 묶인 probe 철회가 있어야 한다. 명세가 다루지 않는 보안 기본값(접근 제어, 범위 밖 입력, 인젝션)은 「명세가 요구하지 않는다」만으로 닫지 않는다(2026-11-22).
@@ -56,6 +51,24 @@ description: Before cross_review.
 - 마지막 검토 뒤 바뀐 코드 파일은 `unreviewedChanges`로 나온다. 남은 코드 검토가 있으면 delta를 검토하고, 없으면 `unreviewedAcknowledgements[{path, evidence}]`에 그 내용에 실행한 검사를 적는다. 바뀐 시험 입력도 마지막 수정 뒤 검사 통과가 있어야 한다. 받아들인 확인 응답은 경로·blob이 그대로면 이어받는다.
 - 지적을 낸 자리가 차단 지적을 `confirmed`하면 그 지적은 확인 응답과 검사만으로 닫히지 않고, 같은 저장소에서 그 경로와 blob을 덮던 이전 PASS는 `git_finalize`·`git_integrate`에서 쓰이지 않는다(2026-12-02).
 - resolve는 여러 번에 나눠 보낼 수 있고, 받아들인 판정은 현재 내용에서도 유효하면 이어받는다. 통과 지문은 resolve 시점의 git blob이다. 다른 세션이 연 체인도 닫을 수 있다.
+
+## 게시 게이트
+
+- `git_finalize`는 `crossReviewHighRisk`로 선언했거나 바뀐 줄에 trigger marker가 있는 코드 파일의 통과를 요구한다. high-risk 선언은 `harness-policy.json`의 `routing.high-risk.materialRiskDefinition`에 해당할 때만 쓴다. 시험, 문서, 생성물, 바이너리 미디어·오피스·글꼴, 주석만 바뀐 TS/JS, 버전 문자열만 바뀐 수정은 빠지고, 통과한 내용에서 주석이나 버전만 바뀌면 기존 통과가 덮는다.
+- 새 파일이 커밋된 파일의 사본이면 달라진 줄만 marker 판정에 넣는다. 바이트가 같은 사본과 이동은 빠진다(2026-11-30). credentials-auth marker는 HTML의 하이픈 CSS 선택자·UI 속성 값과 WinForms Designer 문구에서 세지 않는다.
+- `git_integrate`는 충돌을 푼 경로에만 같은 게이트를 건다(새로 쓴 병합 코드이므로 중복 검증이 아니다).
+
+## Maker의 보고 전 검토
+
+- Maker는 브리프의 high-risk 선언, `# Acceptance`의 교차검토 요구, 바뀐 줄의 gate marker 중 하나에 해당하면 맡은 검사를 마친 뒤 보고 전에 review하고, finding별 제안 status와 근거, reviewId 체인을 보고한다. resolve는 Main이 한다. Main은 Maker 소유 코드를 직접 다시 review하지 않는다. 직접 처리와 발주 기준은 `rule://agent-workflow`가 정본이다.
+- 격리 Maker(`isolated`)는 보고 전 검토를 하지 않는다. 그 통과는 Maker worktree에 묶여 Main이 닫을 수 없다. Main은 브리프에 `ISOLATED: yes`를 적고 통합한 트리에서 한 번 검토한다(2026-12-01).
+- 여러 Maker의 변경을 Main이 통합 뒤 한 번에 검토할 때는 브리프, 후속 단계나 메시지에 `REVIEW: main` 한 줄을 적는다. 그 Maker는 검토 없이 보고하고, 끝난 뒤 Main이 Maker 모델을 `authors`에 넣어 검토한다. `HIGH_RISK: yes` 브리프에는 듣지 않는다. 산문으로 "검토하지 말라"고만 적으면 게이트가 계속 검토를 요구한다(2026-12-22).
+- 남은 일이 Main의 resolve뿐이면 Maker는 reviewId를 적어 바로 보고하고 끝낸다. Main은 보고를 받은 뒤 resolve한다. 그 전에는 `git_finalize`가 게시를 막는다(2026-12-22).
+- 두 번째 코드 검토를 열 수 없으면 바뀐 코드와 묶인 시험 입력마다 실행한 검사를 Main에 넘겨 `unreviewedAcknowledgements`에 남긴다. HOLD뿐인 Maker는 HOLD를 보고하고 끝낸다.
+
+## 여기부터는 그 상태가 되었을 때 읽는다
+
+RETRY·시간 초과·공급자 오류는 「실패한 검토의 재시도」, HOLD·열린 체인 거절은 「상한, HOLD, 체인」, 절반 넘는 재작성 거절·연장 검토·Main 수용은 「왕복 줄이기」, 지적이 막는지 이상하면 「분류와 지적의 세부」를 읽는다.
 
 ## 실패한 검토의 재시도 (2026-12-12)
 
@@ -71,7 +84,6 @@ description: Before cross_review.
 - 코드 검토는 기본 한 번이고 2회차는 위 조건에서만 연다(2026-12-02). 작업 단위의 코드 검토 상한은 3회이며 `supersedes`로 이은 체인과 같은 작업 트리에서 통과하지 않은 경로가 겹친 체인을 모두 센다(세션이 달라도). resolve 통과가 그 경로의 계산을 끝낸다(2026-12-05). 변경 크기는 검토 요구 기준이 아니다(2026-12-04).
 - 작업 단위 실행 예산은 검토자 호출 48회, 대기 120분이다(2026-12-07, 네온 high 고정으로 60분에서 올림). 실패한 시도와 probe도 센다. 예산을 다 쓰면 HOLD다.
 - 시간 초과, 공급자 오류, 해석 불가, 사용량 한도로 끝나지 못한 부분은 라운드를 쓰지 않는다. `previousReviewId`로 다시 부르면 실패한 부분만 한 번 다시 돌고, 같은 호출이 또 실패하면 HOLD다. 공급자가 알린 재시도 시각 전에는 그 자리를 부르지 않는다. 한도 자리는 위 「공급자 한도」대로 건너뛴다.
-- 결과의 `action`이 다음 행동이다: RESOLVE, FIX, DELTA, VERIFY, RETRY, HOLD, PASS. 어떤 검토를 더 돌릴 수 있는지는 `nextReview` 한 곳이 정하고 review, resolve, 열린 체인 거절, `git_finalize`, Thin Main이 같은 판정을 쓴다. 호출 예산이나 시간 예산의 HOLD면 새 체인을 열거나 같은 검토를 반복하지 않고 근거와 함께 사용자에게 보고하며 게시를 보류한다. 코드 검토 상한의 HOLD면 아래 「왕복 줄이기」의 연장 검토(아직 쓰지 않았을 때), 그다음 Main 수용 순서로 끝낸다. 상한 도달은 PASS가 아니다.
 - 같은 세션의 열린 체인과 파일이 겹치는 새 1회차는 거절되고 거절문이 그 체인과 돌릴 검사를 알린다. 닫을 수 없을 때만 `supersedes[{reviewId, reason}]`로 새 체인을 연다(2026-12-01). 같은 세션·cwd에서 같은 파일 묶음이나 `supersedes` 하나로 이어 연 체인은 앞 체인의 사본과 현재 코드의 차이만 보이고 열린 지적을 R0 ID로 이어받는다. 사본, 입력, 참고, 기준, 검사, 정책, 모델 중 확인할 수 없거나 바뀐 것이 있으면 전체를 다시 본다(2026-12-02, 12-05).
 - 사용자 승인 예외(waiver)로 게시한 경로의 체인은 끝난 것으로 본다. 작업 단위의 PASS나 waiver는 같은 저장소(git 공통 디렉터리)의 같은 경로만 닫는다. waiver는 확인 창 없이 사유가 원장에 남는다(2026-12-05).
 
@@ -79,20 +91,16 @@ description: Before cross_review.
 
 - 총량: 한 작업 단위는 코드 검토 3회, 상한 뒤 연장 검토 1회를 넘지 않고 모두 원장에서만 센다. 입력, 재시도, `supersedes`, 새 체인, 세션 재시작, 거절 경로 어느 것도 이 수를 늘리지 못한다. 검토자 호출 48회와 대기 120분 예산은 그 위에 그대로다. 정본은 `unitSpent`, `extensionRefusal`이다.
 - 재작성 차단: 체인의 나중 라운드(delta, verifyFixes)는 코드 파일 하나라도 직전 라운드가 본 줄의 절반을 넘게 바꾸거나 지웠으면 거절된다. 측정은 직전 라운드 사본과 현재 내용의 줄 diff에서 `-` 줄 수를 사본 줄 수로 나눈 값이다. 40줄 미만, 새 파일, 지우거나 옮긴 파일은 제외한다. 거절은 라운드와 호출을 쓰지 않는다. 길은 지적에 대한 최소 수정이고, 구조를 꼭 바꿔야 하면 아래 Main 수용으로 체인을 닫거나 사용자에게 연장 검토를 묻는다. 같은 경로의 새 체인도 같은 작업 단위라 이 길을 우회하지 못한다.
-- 수용 한계: review에 `acceptedLimits`(최대 12개, 각 10~300자)를 주면 체인을 따라 이어지고 검토자 프롬프트의 별도 절로 간다. 검토자는 이를 지적으로 내지 않고, 위험하다고 보면 요약에 한 번 참고로만 적는다. 배포하지 않은 코드는 acceptance가 배포된 형식을 부르지 않는 한 하위 호환 의무가 없다. 나중 라운드에서 바꾸면 바뀐 것으로 보인다. 원장과 결과에 남을 뿐 도구가 지적을 닫거나 낮추지 않는다.
 - 연장 검토(사용자 승인 필요): 코드 검토 상한으로 막힌 작업 단위는 구조를 다시 짜야 할 때 한 번만, 새 review에 막힌 체인을 `supersedes`로 적고 `capExtension:{reason}`(20자 이상)을 주어 현재 내용 전체를 다시 검토받는다. Main만 줄 수 있고(subagent는 거절된다) `userQuote`에 사용자의 승인 문장을 8자 이상 그대로 옮긴다. 그 문장은 이 세션의 사용자 메시지(도구, assistant, 시스템 글은 세지 않는다)에 그대로 있어야 하고 그 작업 단위의 마지막 코드 검토 기록보다 뒤에 한 말이어야 한다. 원장과 결과에는 인용문과 그 메시지 시각만 남는다. 호출이나 시간 예산이 원인일 때, 상한 전, 연장을 이미 썼을 때, 나중 라운드에서는 이유와 함께 거절된다. 연장 라운드는 열린 지적을 모두 이어받고, 그 뒤에는 delta, verifyFixes, 두 번째 연장이 없다. 검토자를 부른 연장 시도는 실패해도 쓴 것이라 그 id로 다시 시도해도 거절되고, 검토자를 한 번도 부르지 않은 실패만 다시 시도할 수 있다. 호출 전 거절은 쓰지 않는다.
 - Main 수용: 작업 단위가 코드 검토 상한을 다 써서 `nextReview`가 none이면(연장을 썼는지와 무관하다. 다시 돌릴 수 있는 실패 검토나 남은 delta, verifyFixes가 있으면 아니다) Main이 `cross_review resolve {reviewId, mainAcceptance:true, resolutions, unreviewedAcknowledgements}`로 이어받아 끝낸다. 열린 차단 지적마다 fixed|limit|refuted|preexisting|platform 상태와 40자 이상의 근거가 있어야 하며, 검토자가 confirmed한 지적도 이렇게 닫힌다. 마지막 라운드 뒤 바뀐 코드와 검토한 시험 파일은 확인 응답에 적고, 선언 검사는 마지막 수정 뒤 통과해야 한다. 모델을 부르지 않고 `cross-review-resolve`의 `pass:true`, `acceptedBy:"main"`, `mainClosed`로 남아 게시 게이트가 그대로 쓴다. Main 전용이며, Main은 사용자 보고에 이렇게 닫은 지적을 상태와 함께 모두 적는다.
 
-## 게시 게이트
+## 분류와 지적의 세부
 
-- `git_finalize`는 `crossReviewHighRisk`로 선언했거나 바뀐 줄에 trigger marker가 있는 코드 파일의 통과를 요구한다. high-risk 선언은 `harness-policy.json`의 `routing.high-risk.materialRiskDefinition`에 해당할 때만 쓴다. 시험, 문서, 생성물, 바이너리 미디어·오피스·글꼴, 주석만 바뀐 TS/JS, 버전 문자열만 바뀐 수정은 빠지고, 통과한 내용에서 주석이나 버전만 바뀌면 기존 통과가 덮는다.
-- 새 파일이 커밋된 파일의 사본이면 달라진 줄만 marker 판정에 넣는다. 바이트가 같은 사본과 이동은 빠진다(2026-11-30). credentials-auth marker는 HTML의 하이픈 CSS 선택자·UI 속성 값과 WinForms Designer 문구에서 세지 않는다.
-- `git_integrate`는 충돌을 푼 경로에만 같은 게이트를 건다(새로 쓴 병합 코드이므로 중복 검증이 아니다).
+- 지적은 `severity`(blocker|major|minor, 없거나 모르면 답 전체를 해석 불가로 본다), `kind`(defect|evidence|style), `basis`, `origin`, 그리고 차단 지적이면 `trigger`, `impact`, `probe{steps, expectIfReal, expectIfNot?}`, `proof`(cited-line|reasoned|needs-run)를 갖는다. 줄 없는 요구 누락은 `criterion`과 `symbol`을 더한다.
+- 같은 지적의 판정은 원래 실패 조건으로 한다. 다른 입력은 직전 수정이 새로 깨뜨린 계약이나 안전 문제일 때만 별도로 낸다. 후속 라운드의 새 `request`는 바뀐 줄과 함께 `criterion`에 수용 조건이나 입력에서 8자 이상의 근거를 그대로 인용해야 한다. 명시 요구를 없앤 수정은 회귀다. 기존 지적과 회귀·안전 판정은 유지한다.
+- 같은 결함을 여러 자리·배치·라운드가 내면 뒤 지적에 `duplicateOf`가 붙는다(같은 경로, 3줄 이내, 주장 단어 절반 이상). 수정을 묶는 참고일 뿐 각 지적은 자기 근거로 닫는다.
+- OpenAI 자리를 agy headless가 먼저 답하던 경로(`modelRoles.crossReviewOpenAIAgy`, 2026-12-05)는 2026-12-07 사용자 결정으로 기본 설정에서 뺐고 2026-12-12에 코드를 지웠다. 옛 원장의 `parts[].fallback{model, kind}`는 그 경로가 남긴 표시다. 지적은 엔진이 아니라 자리(R*-OAI-*)에 속한다.
 
-## Maker의 보고 전 검토
+도구가 새 답의 지적만 분류해 원장에 남긴다(`narrowFinding`, 막지 않는 것은 `notBlocking` 이유와 결과의 NOTE). 경로를 모르는 minor·evidence·style과 동명 파일 지적, 근거 칸 없이 파일도 없는 major, `basis:"defect"`, 실패 조건이나 영향이 빠진 `request`·`regression`은 참고다. 바뀐 줄을 찍을 수 없는 요구 누락은 1회차에서만 받고, `criterion`이 수용 조건·사용자 요청·입력에 글자 그대로 있고 `symbol`이 그 검토 파일에 있을 때만 막는다. `safety`는 파일을 몰라도 막고, 실행해야 가려지는 것(`needs-run`)은 probe나 수정으로 정해질 때까지 막는다(`mustSettle`). 확인할 수 없으면 그 경우만 게시를 보류하고 같은 검수를 반복하지 않는다. `basis`를 주지 않은 답은 경로 없는 major 말고는 예전 기준으로 막는다. 이 표시가 없는 옛 원장 지적과 이미 확인된 차단은 새 기준으로 풀리지 않는다. 정책이 바뀌면 프롬프트 지문이 달라 옛 답은 재시도에 재사용되지 않는다.
 
-- Maker는 브리프의 high-risk 선언, `# Acceptance`의 교차검토 요구, 바뀐 줄의 gate marker 중 하나에 해당하면 맡은 검사를 마친 뒤 보고 전에 review하고, finding별 제안 status와 근거, reviewId 체인을 보고한다. resolve는 Main이 한다. Main은 Maker 소유 코드를 직접 다시 review하지 않는다. 직접 처리와 발주 기준은 `rule://agent-workflow`가 정본이다.
-- 격리 Maker(`isolated`)는 보고 전 검토를 하지 않는다. 그 통과는 Maker worktree에 묶여 Main이 닫을 수 없다. Main은 브리프에 `ISOLATED: yes`를 적고 통합한 트리에서 한 번 검토한다(2026-12-01).
-- 여러 Maker의 변경을 Main이 통합 뒤 한 번에 검토할 때는 브리프, 후속 단계나 메시지에 `REVIEW: main` 한 줄을 적는다. 그 Maker는 검토 없이 보고하고, 끝난 뒤 Main이 Maker 모델을 `authors`에 넣어 검토한다. `HIGH_RISK: yes` 브리프에는 듣지 않는다. 산문으로 "검토하지 말라"고만 적으면 게이트가 계속 검토를 요구한다(2026-12-22).
-- 남은 일이 Main의 resolve뿐이면 Maker는 reviewId를 적어 바로 보고하고 끝낸다. Main은 보고를 받은 뒤 resolve한다. 그 전에는 `git_finalize`가 게시를 막는다(2026-12-22).
-- 두 번째 코드 검토를 열 수 없으면 바뀐 코드와 묶인 시험 입력마다 실행한 검사를 Main에 넘겨 `unreviewedAcknowledgements`에 남긴다. HOLD뿐인 Maker는 HOLD를 보고하고 끝낸다.
+근거(11-22~12-05 원장, `doc/history/2026/12/06-xr-lean`): 1회차 무지적 비율이 10월 38%에서 11-23 이후 4% 아래로 떨어졌고, 저자가 실행해 낸 probe의 56%를 검토자가 스스로 철회했다.

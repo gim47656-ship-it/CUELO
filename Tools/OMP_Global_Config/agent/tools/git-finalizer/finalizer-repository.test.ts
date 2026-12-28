@@ -28,6 +28,9 @@ describe("first publication", () => {
     const result = await startTool(work, ["app.txt"]);
     expect(result.error).toBeUndefined();
     const head = git(work, ["rev-parse", "HEAD"]);
+    // Nothing was received, and a success has no reason to explain that.
+    expect(result.output?.content[0].text).toStartWith(`Committed and pushed ${head} to origin refs/heads/main.`);
+    expect(result.output?.content[0].text).not.toMatch(/원격|받을|받지/);
     expect(git(work, ["rev-list", "--parents", "HEAD"])).toBe(head);
     expect(git(work, ["rev-parse", "@{upstream}"])).toBe(head);
     expect(git(work, ["ls-remote", "origin", "refs/heads/main"])).toBe(`${head}\trefs/heads/main`);
@@ -100,6 +103,7 @@ describe("first publication", () => {
     expect(first.error).toBeUndefined();
     const root = git(work, ["rev-parse", "HEAD"]);
     expect(first.output?.content[0].text).toStartWith(`Committed ${root} on main. This repository has no remote, so nothing was pushed.`);
+    expect(first.output?.content[0].text).not.toMatch(/원격|받을|받지/);
     expect(git(work, ["ls-tree", "-r", "--name-only", root])).toBe("app.txt");
     await writeFile(join(work, "app.txt"), "second\n");
     expect((await startTool(work, ["app.txt"])).output?.content[0].text).toContain("nothing was pushed");

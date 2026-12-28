@@ -149,6 +149,33 @@ describe("git_integrate", () => {
     git(f.root, ["--git-dir", f.remote, "show-ref", "--verify", "--quiet", "refs/heads/wt/x"], 1);
   }, TIMEOUT);
 
+  test("names the Windows copy command only inside WSL", async () => {
+    const saved = process.env.WSL_DISTRO_NAME;
+    try {
+      for (const distro of [undefined, "Ubuntu-Test"]) {
+        if (distro) process.env.WSL_DISTRO_NAME = distro; else delete process.env.WSL_DISTRO_NAME;
+        const f = await fixture();
+        await commitIn(f.tree, { "b.txt": "session-b\n" }, "feat: session b");
+        const { output, error } = await integrate(f.tree, { checks: ["test -f b.txt"] });
+        expect(error).toBeUndefined();
+        const command = `--revision ${remoteRef(f)} --branch main`;
+        if (distro) expect(output?.content[0].text).toContain(command);
+        else expect(output?.content[0].text).not.toContain("sync-checkout");
+      }
+    } finally {
+      if (saved === undefined) delete process.env.WSL_DISTRO_NAME; else process.env.WSL_DISTRO_NAME = saved;
+    }
+  }, TIMEOUT);
+
+  test("tells what to wait for in a mirrored repository, counting every commit that reached the target", async () => {
+    const f = await fixture({ ".publicignore": "doc/\n", ".github/workflows/publish-public.yml": "on: push\n" });
+    await commitIn(f.tree, { "b.txt": "session-b\n" }, "feat: session b");
+    await commitIn(f.tree, { "doc/record.md": "# record\n" }, "docs: record");
+    const { output, error } = await integrate(f.tree, { checks: ["test -f b.txt"] });
+    expect(error).toBeUndefined();
+    expect(output?.content[0].text).toContain("공개 미러: 공개 파일 1개");
+  }, TIMEOUT);
+
   test("rebases a clean session branch onto the moved target and fast-forwards it without force", async () => {
     const f = await fixture();
     await commitIn(f.tree, { "b.txt": "session-b\n" }, "feat: session b");
@@ -162,7 +189,6 @@ describe("git_integrate", () => {
     const pushed = remoteRef(f);
     expect(output?.details).toMatchObject({ ok: true, stage: "complete", commitSha: pushed, upstreamRef: "refs/heads/main", branch: "wt/x", previousTarget: targetSha, moves: 0 });
     expect(output?.content[0].text).toContain(`Integrated wt/x and pushed ${pushed} to origin refs/heads/main.`);
-    expect(output?.content[0].text).toContain("--branch main");
     expect(isAncestor(f, targetSha, pushed)).toBe(true);
     expect(git(f.tree, ["rev-parse", "HEAD"])).toBe(pushed);
     expect(git(f.tree, ["log", "-1", "--format=%s"])).toBe("feat: session b");

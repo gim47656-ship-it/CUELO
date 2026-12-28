@@ -14,15 +14,17 @@ import { requestSessionPin, resolveAccountLabel, syncAccountLabels } from "./use
 
 type AccountAnswer = Pick<SessionAccountState, "state" | "provider" | "credentialId">;
 
-/** `/api/agent/<id>/account` 만 답하는 가짜 라우트. 답은 테스트가 갈아 끼운다. */
+/** `/api/agent/<id>/account` 만 답하는 가짜 라우트. 답은 테스트가 갈아 끼운다. 앞선 시험 파일이 남긴 재시도는 세지 않고 원래 fetch 로 보낸다. */
 function stubSessionAccount() {
   const calls: string[] = [];
   const original = globalThis.fetch;
   let answer: AccountAnswer = { state: "not-running" };
-  globalThis.fetch = (async (url: URL | RequestInfo) => {
+  globalThis.fetch = (async (url: URL | RequestInfo, init?: RequestInit) => {
     const path = String(url);
+    const asked = /\/api\/agent\/([^/]+)\/account$/.exec(path)?.[1];
+    if (asked === undefined) return original(url, init);
     calls.push(path);
-    const sessionId = decodeURIComponent(path.split("/api/agent/")[1]?.split("/")[0] ?? "");
+    const sessionId = decodeURIComponent(asked);
     // `loadSessionAccount` 는 sessionId·observedAt·resetRecommendations 를 요구한다.
     const body: SessionAccountState = { sessionId, observedAt: Date.now(), resetRecommendations: [], ...answer };
     return new Response(JSON.stringify(body), {

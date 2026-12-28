@@ -5,6 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildCleanup, buildPrelude, buildScript, createFactory, createLinuxExec, isNativeLinux, linuxGuidePath, linuxHostPath, defaultExec, LINUX_VERIFY_UNSUPPORTED, linuxExec, runEgoBrowser, spaceName, usesLinuxApp, VERIFY_PROFILE_MISSING, VERIFY_PROFILE_NAME, type Exec, type ExecResult } from "./index";
 
+// A program that stays up at this path. A copy of `sleep` under another name exits at once where coreutils is one program that looks at its
+// own name (Ubuntu 25.10 and later), so the tests raced its exit.
+function runningProgram(path: string) {
+  copyFileSync("/bin/bash", path);
+  chmodSync(path, 0o755);
+  return Bun.spawn([path, "-c", "read"], { stdin: "pipe", stdout: "ignore", stderr: "ignore" });
+}
+
 // 검증 범위: 스크립트 조립(공간 이름·프로필 id·finish), 종료 코드별 결과 문구, stdin 전달과 ENOENT·시간 초과(가짜 ego-browser 실행 파일).
 // 가짜 경계: fakeExec는 ego-browser를 대신한다. 실제 TaskSpace·프로필 격리·페이지 동작은 여기서 증명하지 않는다(실제 스모크는 작업 기록 참고).
 function fakeExec(result: ExecResult | Error): { exec: Exec; calls: { args: string[]; input: string; timeoutMs: number }[] } {
@@ -887,9 +895,7 @@ console.log(JSON.stringify({ input, port: dir ? readFileSync(dir + "/DevToolsAct
     let running: ReturnType<typeof Bun.spawn> | undefined;
     try {
       delete process.env.EGO_LITE_SOURCE_DIR;
-      copyFileSync("/bin/sleep", join(dir, "other-app"));
-      chmodSync(join(dir, "other-app"), 0o755);
-      running = Bun.spawn([join(dir, "other-app"), "30"], { stdout: "ignore", stderr: "ignore" });
+      running = runningProgram(join(dir, "other-app"));
       mkdirSync(join(dir, "resources", "ego-lite", "linux"), { recursive: true });
       writeFileSync(join(dir, "resources", "ego-lite", "linux", "ego-browser.mjs"), "");
       mkdirSync(join(dir, "root", "chromium-profile"), { recursive: true });
@@ -916,9 +922,7 @@ console.log(JSON.stringify({ input, port: dir ? readFileSync(dir + "/DevToolsAct
     let running: ReturnType<typeof Bun.spawn> | undefined;
     try {
       delete process.env.EGO_LITE_SOURCE_DIR;
-      copyFileSync("/bin/sleep", join(dir, "other-app"));
-      chmodSync(join(dir, "other-app"), 0o755);
-      running = Bun.spawn([join(dir, "other-app"), "30"], { stdout: "ignore", stderr: "ignore" });
+      running = runningProgram(join(dir, "other-app"));
       // A host module sits beside the foreign executable; it must never be used because the pid is not an ego-lite binary.
       const foreignHost = join(dir, "resources", "ego-lite", "linux", "ego-browser.mjs");
       mkdirSync(join(dir, "resources", "ego-lite", "linux"), { recursive: true });
@@ -1152,9 +1156,7 @@ describe("running app host and shared tab prelude", () => {
     let running: ReturnType<typeof Bun.spawn> | undefined;
     try {
       delete process.env.EGO_LITE_SOURCE_DIR;
-      copyFileSync("/bin/sleep", join(dir, "ego-lite"));
-      chmodSync(join(dir, "ego-lite"), 0o755);
-      running = Bun.spawn([join(dir, "ego-lite"), "30"], { stdout: "ignore", stderr: "ignore" });
+      running = runningProgram(join(dir, "ego-lite"));
       const host = join(dir, "resources", "ego-lite", "linux", "ego-browser.mjs");
       mkdirSync(join(dir, "resources", "ego-lite", "linux"), { recursive: true });
       mkdirSync(join(dir, "resources", "ego-lite", "ego-browser"), { recursive: true });

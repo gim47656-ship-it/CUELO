@@ -652,6 +652,29 @@ export function gateReviewExtension(sessionId: string) {
   return (pi: ExtensionAPI) => registerCrossReview(pi, sessionId);
 }
 
+/**
+ * What the model reads. `details` and the ledger keep the whole result; the text leaves out what the caller sent or an earlier round already
+ * said: bound file blobs, its own checks, limits and evidence, and the verdicts of a closed chain. Four fifths of a passing resolve were such
+ * blobs and verdicts.
+ */
+export function resultText(result: ReviewResult | ResolveResult): string {
+  const shown = "pass" in result ? {
+    ...result, files: result.files.length, inputs: result.inputs?.length, acknowledgedUnreviewed: undefined,
+    verdicts: result.pass ? undefined : result.verdicts && Object.fromEntries(result.verdicts.map(({ id, verdict }) => [id, verdict])),
+    acceptanceRun: result.acceptanceRun && { ...result.acceptanceRun, command: undefined },
+  } : {
+    ...result, parts: result.parts.filter(({ status }) => status !== "ok"),
+    findings: result.findings.map((finding) => ({ ...finding, reviewer: undefined })),
+    verdicts: result.verdicts?.map((verdict) => ({ ...verdict, reviewer: undefined })),
+    // A declared check is repeated only while none has passed on this content.
+    checks: result.acceptanceRuns?.length ? undefined : result.checks,
+    acceptanceRuns: result.acceptanceRuns?.map(({ startedAt }) => startedAt),
+    acceptedLimits: result.acceptedLimitsChanged && result.acceptedLimits,
+    references: result.references.filter(({ redacted }) => redacted), inputs: result.inputs?.filter(({ redacted }) => redacted),
+  };
+  return JSON.stringify(shown, (key, value) => Array.isArray(value) && value.length === 0 && key !== "findings" && key !== "open" ? undefined : value, 2);
+}
+
 function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
   // check 실행의 증거가 될 수 있도록 bash 실행마다 실제 실행 디렉터리를 시작할 때 세션에 남긴다. 남기지 못한 실행은 증거가 되지 않을 뿐이다.
   // 전체 sha를 적은 실행은 기준 실행 증거가 될 수 있어 실행 디렉터리의 HEAD와 추적 파일 변경 여부를 시작과 끝에 함께 남긴다(디렉터리당 git 2회).
@@ -680,7 +703,8 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
   pi.registerTool({
     name: "cross_review", label: "Cross Review", loadMode: "essential", approval: "read", ...AFTER_CHANGES,
     // 요청마다 실리는 정의라 짧게 둔다(2026-12-11: 0.10.462의 3,027B가 0.10.475에서 4,527B로 늘었다). 필드별 규칙과 한도의 정본은 rule://cross-review-procedure다.
-    description: "Read rule://cross-review-procedure first. review sends cwd-relative files to reviewers: give acceptance, authors, checks run in Bash after edits; tests in files, contracts in inputs, context in references. Continue via previousReviewId. Main-only resolve: reviewId and resolutions[{id,status,evidence}]. Omit unused options. Follow refusal guidance.",
+    // 앞부분만 가리킨다. 나머지 절은 재시도, 상한, HOLD처럼 그 상태가 된 뒤에 쓰고, 그때 `nextStep`과 거절문이 할 일을 알려 준다.
+    description: "Read rule://cross-review-procedure:1-68 first. review sends cwd-relative files to reviewers: give acceptance, authors, checks run in Bash after edits; tests in files, contracts in inputs, context in references. Continue via previousReviewId. Main-only resolve: reviewId and resolutions[{id,status,evidence}]. Omit unused options. Follow refusal guidance.",
     parameters: z.object({
       action: z.string(),
       files: z.array(z.string()).optional(),
@@ -716,7 +740,7 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
           },
         });
         const result = await executeCrossReview(params as CrossReviewParams, ctx, abort, makeDeps, onUpdate as CrossReviewUpdate | undefined, gateSessionId);
-        const text = JSON.stringify(result, null, 2);
+        const text = resultText(result);
         if ("passable" in result ? !result.passable : !!result.unusable) {
           return { content: [{ type: "text", text }], details: result, isError: true as const };
         }

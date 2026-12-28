@@ -137,8 +137,8 @@ export function createScreenFastPath(options: ScreenFastPathOptions = {}) {
       const outcome = automation.result(event.toolCallId, event.isError,
         () => event.content?.map(c => c.type === "text" ? c.text : "").join("\n") ?? "", event.details);
       if (outcome) return outcome;
+      // A saved picture needs no window: `read` explains its own ocr and question forms.
       const screenWork = toolName === "lab_screen_find"
-        || (toolName === "read" && typeof input.path === "string" && IMAGE_READ.test(input.path.trim()))
         || (toolName === "eval" && typeof input.code === "string" && COMPUTER_CALL.test(input.code));
       if (!screenWork || hasGuide(ctx.sessionManager)) return;
       return { additionalContext: SYSTEM_BLOCK };

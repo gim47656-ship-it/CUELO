@@ -50,7 +50,7 @@ import {
   type GateOutcome,
 } from "../lib/cross-review";
 import { createRoutingLedger, readCrossReviewRecords, type CrossReviewLedgerRecord, type CrossReviewRecord } from "../lib/routing-ledger";
-import crossReview, { collectSessionRuns, executeCrossReview, reviewerEffort, RUN_DIRS_ENTRY, type CrossReviewParams } from "../cross-review";
+import crossReview, { collectSessionRuns, executeCrossReview, resultText, reviewerEffort, RUN_DIRS_ENTRY, type CrossReviewParams } from "../cross-review";
 
 const OPUS = "anthropic/claude-opus-5-5";
 const ASTRA = "openai-codex/gpt-6-astra";
@@ -571,6 +571,14 @@ describe("runReview", () => {
     await expect(runReview(input({ acceptance: " " }), deps(env, {}), signal)).rejects.toThrow("acceptance");
   });
 
+  test("the tool points at exactly the part of the rule a caller needs", () => {
+    let description = "";
+    crossReview({ zod, registerTool: (tool: { description: string }) => { description = tool.description; }, on: () => {}, events: { on: () => {} } } as unknown as ExtensionAPI);
+    const end = Number(/rule:\/\/cross-review-procedure:1-(\d+) /.exec(description)?.[1]);
+    const lines = readFileSync(new URL("../../rules/cross-review-procedure.md", import.meta.url), "utf8").split("\n");
+    expect(lines[end]).toBe("## 여기부터는 그 상태가 되었을 때 읽는다");
+  });
+
   test("registered cross_review marks request refusals and reviewer failures differently", async () => {
     const env = repo();
     const savedLedger = process.env.OMP_CROSS_REVIEW_LEDGER;
@@ -966,6 +974,25 @@ describe("probe 라운드", () => {
     expect(noEvidence).toMatchObject({ pass: false, open: ["R1-OAI-1"] });
     const closed = await runResolve({ reviewId: second.reviewId, resolutions: [{ id: "R1-OAI-1", status: "refuted", evidence: "bun test race.test.ts 20/20 passed" }] }, rd);
     expect(closed).toMatchObject({ pass: true, open: [] });
+  });
+
+  test("the text for the model keeps what decides the next step and drops what the caller already has", async () => {
+    const { base, first } = await firstWithProbe();
+    const shown = (result: Parameters<typeof resultText>[0]) => JSON.parse(resultText(result));
+    // The declared check already passed on this content, so its command is not repeated.
+    expect(shown(first)).toMatchObject({ action: first.action, findings: [{ id: "R1-OAI-1", claim: "two is racy", probe: first.findings[0].probe }], nextStep: first.nextStep });
+    for (const key of ["checks", "parts", "references", "skipped"]) expect(shown(first), key).not.toHaveProperty(key);
+    const failing = { ...first, acceptanceRuns: undefined, parts: [{ ...first.parts[0], status: "error" as const }] };
+    expect(shown(failing)).toMatchObject({ checks: ["./acceptance-check"], parts: [{ status: "error" }] });
+
+    const second = await runReview(input({ previousReviewId: first.reviewId, probeResults: probeOutput({ exitCode: 0, output: "20/20 passed" }) }), scripted(base, [verdictAnswer([{ id: "R1-OAI-1", verdict: "withdrawn", why: "passed 20/20" }])]), signal);
+    expect(shown(second)).toMatchObject({ findings: [], verdicts: [{ id: "R1-OAI-1", verdict: "withdrawn", why: "passed 20/20" }] });
+    const rd = { exec: spawnExec(), readAll: base.readAll, append: base.append };
+    const refused = await runResolve({ reviewId: second.reviewId, resolutions: [{ id: "R1-OAI-1", status: "refuted", evidence: " " }] }, rd);
+    expect(shown(refused)).toMatchObject({ pass: false, open: ["R1-OAI-1"], rejected: refused.rejected, verdicts: { "R1-OAI-1": "withdrawn" } });
+    const closed = await runResolve({ reviewId: second.reviewId, resolutions: [{ id: "R1-OAI-1", status: "refuted", evidence: "bun test race.test.ts 20/20 passed" }] }, rd);
+    expect(closed.files[0].blob).toBe(blobOf(versionOf(2)));
+    expect(shown(closed)).toEqual({ action: "PASS", reviewId: second.reviewId, pass: true, open: [], files: 1, acceptanceRun: { startedAt: closed.acceptanceRun!.startedAt, from: closed.acceptanceRun!.from } });
   });
 
   test("probe 결과는 비밀을 가리고 닫는 태그를 무력화하며, 개인키 블록이 든 결과는 호출째 거절한다", async () => {

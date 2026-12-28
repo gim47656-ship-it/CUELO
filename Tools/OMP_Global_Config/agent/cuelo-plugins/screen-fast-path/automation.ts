@@ -7,7 +7,13 @@ const SHARED = /공유(?:된|한|해\s*둔)?\s*(?:브라우저\s*)?탭|shared\s*
 const WEB = /브라우저|엣지|에지창|크롬|웹\s*(?:페이지|사이트|자동화)|ego[_ -]?(?:lite|browser)|\b(?:chrome|browser|website|firefox|chromium)\b|\b(?:microsoft|open|launch|in|using|close)\s+edge\b(?![- ](?:cases?|functions?|to-edge)\b)|\bedge\s+(?:window|tab|browser)\b/i;
 const PIXEL = /픽셀|캔버스|pixel.only|lab_screen_find/i;
 const LOCAL = /리눅스\s*(?:앱|프로그램)|linux (?:app|desktop)|AT-SPI/i;
-const SCREEN_REQUEST = /컴퓨터\s*유[즈스]|computer[ _-]?use|\bscreen(?:shot)?\b|click (?:the|on)|press the .*? button|화면|스크린샷|윈도우\s*창|클릭해|눌러\s*줘/i;
+// Asks to operate or capture a window, whatever the target is.
+const OPERATE = new RegExp([
+  /컴퓨터\s*유[즈스]|computer[ _-]?use|(?:브라우저|웹)\s*자동화|윈도우\s*창|클릭해|눌러\s*줘|click (?:the|on)|press the .*? button/,
+  /(?:스크린샷|스샷)\s*(?:[을를]\s*)?(?:좀\s*)?(?:찍|캡[처쳐]|떠|보여)|(?:화면|표시줄|창)\s*(?:[을를]\s*)?(?:좀\s*)?(?:찍|캡[처쳐])/,
+  // As a verb only: a word such as "attached" or "that" before it means a picture ("in the attached screenshot the menu is off").
+  /\btake (?:\w+ )?screen ?shots?\b|\b(?:capture|grab) (?:\w+ ){0,3}(?:screen(?: ?shots?)?|window)\b|(?<!\b(?:an?|the|this|that|my|your|above|below|previous|last|first|second|new|old|same|\w+ed) )\bscreen ?shot (?:the|this|my|current)\b/,
+].map((part) => part.source).join("|"), "i");
 const VISUAL = /(?:스크린샷|스샷)\s*(?:을\s*)?(?:찍|캡[처쳐]|보여)|화면\s*(?:캡[처쳐]|디자인|배치)|take a screenshot/i;
 const FRAME = /제목\s*표시줄|타이틀\s*바|창\s*(?:테두리|버튼|왼쪽\s*위|좌측\s*상단)|\b(?:title\s*bar|window (?:controls|frame))\b/i;
 const PAGE = /<chrome-tab\b|https?:\/\/|웹\s*사이트|페이지|탭\s*(?:내용|안)|\b(?:page|website|dom)\b/i;
@@ -126,8 +132,11 @@ function environment(prompt: string): Environment | undefined {
   if (LOCAL.test(prompt)) return "linux";
 }
 
+// Whether the guide goes in before the first call. The word 화면 or a browser name alone is about code or the web: of 151 sessions given the
+// guide up front in eight days, 28 drove a window. Every other session gets it with its first window call.
 export function screenRequest(prompt: string) {
-  return Boolean(environment(prompt) || SCREEN_REQUEST.test(prompt) || VISUAL.test(prompt));
+  const target = environment(prompt);
+  return (target !== undefined && target !== "web") || OPERATE.test(prompt);
 }
 
 // Every call must be a known look, a plain helper or a function the script itself defines; anything unknown counts as input. Without a look,

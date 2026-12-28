@@ -196,7 +196,16 @@ describe("screen-fast-path read guard", () => {
 
   test("adds the guide as a hidden message for screen requests, never as system text", () => {
     const h = harness();
-    expect(h.beforeStart("prompt", "Explain binary search.")).toBeUndefined();
+    // Words about screens in code, the web or a saved picture ask for no window.
+    for (const prompt of ["Explain binary search.", "설정 화면 글자 크기를 키워줘", "브라우저에서 이 사이트 로그인이 되는지 확인해줘", "이 스크린샷 보고 고쳐줘", "Fix the loading screen.",
+      "로그인하면 오류 창 떠서 안 돼", "Take a look at the settings screen.", "In the attached screenshot the menu is misaligned. Fix the CSS.", "In that screenshot the button is cut off."]) {
+      expect(h.beforeStart("prompt", prompt), prompt).toBeUndefined();
+    }
+    for (const prompt of ["윈보트에서 앱 열어줘", "원격 창에서 확인해줘", "컴퓨터유즈로 확인해", "확인 버튼 눌러줘", "화면 캡처해서 보여줘", "지금 창 캡쳐해봐", "스샷 좀 떠줘", "스크린샷 보여줘",
+      "Take a screenshot of the app.", "Capture a screenshot of the active window.", "Screenshot the current window.", "Can you screenshot the current window?", "Open it and screenshot the window.",
+      "Capture the whole screen."]) {
+      expect(h.beforeStart("prompt", prompt), prompt).toBeDefined();
+    }
     // The super mode header mentions screens; only the user's own words count.
     expect(h.beforeStart("prompt", `${SUPER_MODE_HEADER}\n\nExplain binary search.`)).toBeUndefined();
     expect(h.beforeStart("prompt", `${SUPER_MODE_HEADER}\n\nOpen the AnyDesk window.`)).toBeDefined();
@@ -224,14 +233,15 @@ describe("screen-fast-path read guard", () => {
     const promptGuide = { type: "custom_message", customType: "screen-fast-path-guide", content: SYSTEM_BLOCK };
     const toolGuide = { type: "message", message: { role: "developer", content: [{ type: "text", text: `another notice\n\n${SYSTEM_BLOCK}` }] } };
     const user = { type: "message", message: { role: "user", content: "Continue." } };
-    const image = { path: "fixture.png?ocr=OK" };
-    expect(h.toolResult("read", image)).toEqual({ additionalContext: SYSTEM_BLOCK });
-    expect(h.toolResult("read", { path: "unrelated.txt" })).toBeUndefined();
-    expect(h.toolResult("read", image, [promptGuide, user])).toBeUndefined();
-    expect(harness().toolResult("read", image, [toolGuide, user])).toBeUndefined();
+    const find = { find: "OK", window: "demo" };
+    expect(h.toolResult("lab_screen_find", find)).toEqual({ additionalContext: SYSTEM_BLOCK });
+    expect(h.toolResult("eval", { language: "js", code: "await computer.windows()" })).toEqual({ additionalContext: SYSTEM_BLOCK });
+    for (const path of ["unrelated.txt", "fixture.png", "fixture.png?ocr=OK"]) expect(h.toolResult("read", { path })).toBeUndefined();
+    expect(h.toolResult("lab_screen_find", find, [promptGuide, user])).toBeUndefined();
+    expect(harness().toolResult("lab_screen_find", find, [toolGuide, user])).toBeUndefined();
     expect(h.beforeStart("prompt", "Open the AnyDesk window.", [toolGuide, user])).toBeUndefined();
-    expect(h.toolResult("read", image, [toolGuide, { type: "compaction" }, user])).toEqual({ additionalContext: SYSTEM_BLOCK });
-    expect(h.toolResult("read", image, [promptGuide, { type: "reset_boundary" }, user])).toEqual({ additionalContext: SYSTEM_BLOCK });
+    expect(h.toolResult("lab_screen_find", find, [toolGuide, { type: "compaction" }, user])).toEqual({ additionalContext: SYSTEM_BLOCK });
+    expect(h.toolResult("lab_screen_find", find, [promptGuide, { type: "reset_boundary" }, user])).toEqual({ additionalContext: SYSTEM_BLOCK });
   });
 });
 
@@ -525,7 +535,8 @@ with Screen(int(sys.argv[1]), False) as screen:
       expect(await query([{ clickTemplate: icon, nth: 3 }])).toContain("nth outside matches");
       expect(await query([{ waitChange: true, roi, timeoutMs: 100 }, { clickTemplate: icon, nth: 1 }])).toContain("change timeout");
       expect(hits()).toBe("0131");
-      const changing = query([{ waitChange: true, roi: { x: 0, y: 100, width: 160, height: 34 } },
+      const entry = { x: 0, y: 100, width: 160, height: 34 };
+      const changing = query([{ waitChange: true, roi: entry },
         { verifyTemplate: icon, timeoutMs: 1000 }, { clickTemplate: icon, roi, nth: 2 }]);
       await Bun.sleep(200);
       writeFileSync(join(dir, "change"), "");
@@ -534,7 +545,8 @@ with Screen(int(sys.argv[1]), False) as screen:
       expect(changed).toContain("clicked ");
       await delivered("01313");
       expect(pointer()).toEqual(before);
-      const stop = query([{ waitChange: true, timeoutMs: 1500 }, { clickTemplate: icon, nth: 1 }]);
+      // Under load a button may still redraw from the pointer that just left it, so this waits on a part nothing touches.
+      const stop = query([{ waitChange: true, roi: entry, timeoutMs: 1500 }, { clickTemplate: icon, nth: 1 }]);
       await Bun.sleep(200);
       run("mousemove", "42", "510");
       expect(await stop).toContain("intervention");
@@ -675,9 +687,10 @@ Gtk.main()
       const hits = () => existsSync(join(dir, "hits")) ? readFileSync(join(dir, "hits"), "utf8") : "";
       expect(await h.find({ ...bound, ...apply })).toContain("반영 완료");
       expect(hits()).toBe("1");
-      // The user takes the pointer while the window is away: no more looking.
+      // The user takes the pointer while the window is away: no more looking. The text to wait for is one that never comes, because the first
+      // round's result is still up and a look before the window hides would end the wait.
       run("windowfocus", String(xid));
-      const waiting = h.find({ ...bound, ...apply });
+      const waiting = h.find({ ...bound, steps: [{ click: "적용" }, { verify: "없는 글자" }] });
       while (hits().length < 2) await Bun.sleep(10);
       await Bun.sleep(150);
       run("mousemove", "42", "510");
