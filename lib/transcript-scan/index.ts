@@ -1,24 +1,41 @@
 import { isUtf8 } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { scanWasm } from "./wasm";
 
 const MIN_PAYLOAD = 8192;
-const TOOL = '"role":"toolResult"';
-const STRING = '"content":"';
-const BLOCK = '"content":[{"type":"text","text":"';
+/** Large values that search and recall never read. `marker` hints at the record, and the
+ * second field counts only right after the first value, where core writes it. */
+const TOOL_RESULT = { marker: '"role":"toolResult"', fields: ["content", "details"] };
+const CUSTOM = { marker: '"type":"custom"', fields: ["data"] };
+
+/** Stands in for an emptied value until the parser shows where that value was. */
+const MARK = randomUUID();
+const STAND_INS = new Map([[34, `"${MARK}"`], [91, `["${MARK}"]`], [123, `{"${MARK}":0}`]]);
+
+/** Empties the stand-in at `holder[field]`; false when something else is there. */
+function settle(holder: Record<string, unknown>, field: string): boolean {
+  const value = holder[field];
+  if (value === MARK) holder[field] = "";
+  else if (Array.isArray(value) && value[0] === MARK) holder[field] = [];
+  else if (value && typeof value === "object" && Object.hasOwn(value, MARK)) holder[field] = {};
+  else return false;
+  return true;
+}
 
 function loadScanner() {
   try {
     const compiledScanner = new WebAssembly.Module(Buffer.from(scanWasm, "base64"));
-    const { memory, INPUT, scan } = new WebAssembly.Instance(compiledScanner).exports;
-    if (!(memory instanceof WebAssembly.Memory && INPUT instanceof WebAssembly.Global && typeof scan === "function")) return null;
+    const { memory, INPUT, skip } = new WebAssembly.Instance(compiledScanner).exports;
+    if (!(memory instanceof WebAssembly.Memory && INPUT instanceof WebAssembly.Global && typeof skip === "function")) return null;
     const input = new Uint8Array(memory.buffer, INPUT.value, 65536);
-    // Never yield while using the shared scratch page. A split escape is
-    // replayed from the last complete character on the next iteration.
+    // The offset after the value at `start`, or -1. Never yield while using the
+    // shared scratch page. A split token is replayed from its first byte.
     return (line: Buffer, start: number) => {
-      while (start < line.length) {
-        const block = line.subarray(start, start + input.length);
+      // Content is often short, so do not copy a whole page for it.
+      for (let size = 4096, fresh = 1; start < line.length; size = input.length, fresh = 0) {
+        const block = line.subarray(start, start + size);
         input.set(block);
-        const offset = scan(block.length);
+        const offset = skip(block.length, fresh);
         if (offset >= 0) return start + offset;
         if (offset === -1) break;
         start += ~offset;
@@ -31,41 +48,59 @@ function loadScanner() {
   }
 }
 
-let stringEnd: ReturnType<typeof loadScanner> | undefined;
+let valueEnd: ReturnType<typeof loadScanner> | undefined;
 
-/** Only elide a proven JSON string value. All other fields, including keys
- * after the payload, still go through the same parser as ordinary records. */
-function toolEnvelope(line: Buffer): unknown {
+/** The record with proven JSON values emptied, keeping their kind. All other fields,
+ * including keys after them, still go through the same parser as ordinary records. */
+function envelope(line: Buffer): unknown {
   const header = line.subarray(0, 1024);
-  const role = header.indexOf(TOOL);
-  if (role < 0) return;
-  let token = STRING;
-  let key = header.indexOf(token, role + TOOL.length);
-  if (key < 0) {
-    token = BLOCK;
-    key = header.indexOf(token, role + TOOL.length);
+  let kind = TOOL_RESULT;
+  let marker = header.indexOf(kind.marker);
+  if (marker < 0) {
+    kind = CUSTOM;
+    marker = header.indexOf(kind.marker);
+    if (marker < 0) return;
   }
+  let key = header.indexOf(`"${kind.fields[0]}":`, marker + kind.marker.length);
   // A literal key after ',' or '{' cannot start at an escaped quote. If
-  // the reduced document parses, we replaced only a content or text value.
+  // the reduced document parses, we replaced only values of such keys.
   if (key < 1 || (line[key - 1] !== 44 && line[key - 1] !== 123)) return;
-  if (stringEnd === undefined) stringEnd = loadScanner();
-  if (!stringEnd || !isUtf8(line)) return;
-  const start = key + token.length;
-  const end = stringEnd(line, start);
-  if (end - start < MIN_PAYLOAD) return;
-  const entry = JSON.parse(line.toString("utf8", 0, start) + line.toString("utf8", end));
-  // The marker is just a hint. A duplicate message or role may win.
-  if (entry?.message?.role === "toolResult") return entry;
+  if (valueEnd === undefined) valueEnd = loadScanner();
+  if (!valueEnd || !isUtf8(line)) return;
+  const emptied: string[] = [];
+  let reduced = "";
+  let copied = 0;
+  for (const field of kind.fields) {
+    const start = key + field.length + 3;
+    if (line.toString("latin1", key, start) !== `"${field}":`) break;
+    // Only strings, arrays and objects can be large.
+    const standIn = STAND_INS.get(line[start]);
+    if (!standIn) break;
+    const end = valueEnd(line, start);
+    if (end < 0) return;
+    emptied.push(field);
+    reduced += line.toString("utf8", copied, start) + standIn;
+    copied = end;
+    if (line[end] !== 44) break;
+    key = end + 1;
+  }
+  if (!emptied.length) return;
+  const entry = JSON.parse(reduced + line.toString("utf8", copied));
+  // The marker is just a hint. A duplicate type, message, role or value may win,
+  // and the key may belong to another object.
+  const holder = kind === CUSTOM ? entry : entry?.message;
+  if (entry?.type !== (kind === CUSTOM ? "custom" : "message") || (kind === TOOL_RESULT && holder?.role !== "toolResult")) return;
+  if (emptied.every((field) => settle(holder, field))) return entry;
 }
 
-function parseTool(line: Buffer): unknown {
-  if (line.length < MIN_PAYLOAD || stringEnd === null) return;
+function parseLarge(line: Buffer): unknown {
+  if (line.length < MIN_PAYLOAD || valueEnd === null) return;
   try {
-    return toolEnvelope(line);
+    return envelope(line);
   } catch (error) {
     // A damaged envelope still goes through the original parser. Disable
     // the accelerator if the runtime itself failed.
-    if (!(error instanceof SyntaxError)) stringEnd = null;
+    if (!(error instanceof SyntaxError)) valueEnd = null;
   }
 }
 
@@ -147,7 +182,7 @@ export class SearchRecords {
     // A UTF-8 BOM is special at the start of a file, not of each line.
     if (first && end >= 3 && chunk[0] === 0xef && chunk[1] === 0xbb && chunk[2] === 0xbf) start = 3;
     if (end === start) return null;
-    return parseTool(chunk.subarray(start, end)) ?? this.parse(chunk.toString("utf8", start, end));
+    return parseLarge(chunk.subarray(start, end)) ?? this.parse(chunk.toString("utf8", start, end));
   }
 
   private parse(raw: string): unknown {

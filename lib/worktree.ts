@@ -4,6 +4,7 @@ import { open } from "fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path";
 import { promisify } from "util";
 import { allowFileRoot } from "./allowed-roots";
+import { nightlyBranchRetained } from "./upkeep/criteria";
 import { selectGitExecutor, type GitExecutor } from "./wsl-git";
 
 const execFileAsync = promisify(execFile);
@@ -325,6 +326,66 @@ export async function removeWorktree(cwd: string, worktreePath: string, force = 
     }
   }
   invalidateProjectCache();
+}
+
+const REMOTE_TIMEOUT_MS = 60_000;
+
+/** Why a remote branch stays: 400 for a name this never deletes, 409 for a branch that must be kept. */
+export class RemoteBranchRefusal extends Error {
+  constructor(readonly status: 400 | 409, message: string) {
+    super(message);
+  }
+}
+
+/**
+ * Deletes `origin/wt/*` once its exact commit is in origin/main, by the same contract as the nightly
+ * cleanup (`pruneMergedNightlyBranches`): nightly branches keep their retention period, anything not
+ * confirmed stays, and the lease stops the delete if the branch moved after it was read.
+ * `sessionsOn` names the live sessions working on a branch; any of them keeps it.
+ */
+export async function removeMergedRemoteBranch(
+  cwd: string,
+  branch: string,
+  sessionsOn: (branch: string) => Promise<string[]>,
+  now = Date.now(),
+): Promise<{ branch: string; sha: string }> {
+  if (!/^wt\/[A-Za-z0-9._/-]+$/.test(branch) || branch.includes("..")) {
+    throw new RemoteBranchRefusal(400, `Only wt/* remote branches can be deleted: ${branch}`);
+  }
+  if (nightlyBranchRetained(`origin/${branch}`, now)) {
+    throw new RemoteBranchRefusal(409, `${branch} is still inside the nightly retention period`);
+  }
+  const ref = `refs/heads/${branch}`;
+  let sha: string | undefined;
+  try {
+    // What is verified below must be what push deletes from.
+    const [from, to] = await Promise.all([git(cwd, ["remote", "get-url", "--all", "origin"]), git(cwd, ["remote", "get-url", "--push", "--all", "origin"])]);
+    if (from !== to) throw new Error("its push URL differs from its fetch URL");
+    await git(cwd, ["fetch", "--quiet", "origin", "+refs/heads/main:refs/remotes/origin/main"], undefined, REMOTE_TIMEOUT_MS);
+    const listed = await git(cwd, ["ls-remote", "--heads", "origin", ref], undefined, REMOTE_TIMEOUT_MS);
+    sha = listed.split("\n").map((line) => line.split(/\s+/)).find(([, name]) => name === ref)?.[0];
+  } catch (error) {
+    throw new RemoteBranchRefusal(409, `Could not read origin: ${extractGitError(error)}`);
+  }
+  if (!sha) throw new RemoteBranchRefusal(409, `origin has no branch ${branch}`);
+  try {
+    await git(cwd, ["merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"]);
+  } catch {
+    throw new RemoteBranchRefusal(409, `${branch} (${sha}) is not confirmed as merged into origin/main`);
+  }
+  // Checked last, so that work that began while origin was read still keeps the branch.
+  const busy = await sessionsOn(branch);
+  if (busy.length) throw new RemoteBranchRefusal(409, `Sessions still use ${branch}: ${busy.join(", ")}`);
+  const worktree = (await listWorktrees(cwd)).find((w) => w.branch === branch);
+  if (worktree) throw new RemoteBranchRefusal(409, `${branch} is checked out in ${worktree.path}`);
+  try {
+    await git(cwd, ["push", "--quiet", `--force-with-lease=${ref}:${sha}`, "origin", `:${ref}`], undefined, REMOTE_TIMEOUT_MS);
+  } catch (error) {
+    throw new RemoteBranchRefusal(409, extractGitError(error));
+  }
+  // Push drops the tracking ref only when the remote has a fetch refspec for it.
+  await git(cwd, ["update-ref", "-d", `refs/remotes/origin/${branch}`]);
+  return { branch, sha };
 }
 
 function extractGitError(error: unknown): string {

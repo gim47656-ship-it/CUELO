@@ -2,10 +2,10 @@ import { NextResponse } from "next/server";
 import { access } from "fs/promises";
 
 const pathExists = (target: string) => access(target).then(() => true, () => false);
-import { addWorktree, listWorktrees, removeWorktree, resolveProject } from "@/lib/worktree";
+import { addWorktree, listWorktrees, RemoteBranchRefusal, removeMergedRemoteBranch, removeWorktree, resolveProject } from "@/lib/worktree";
 import { allowFileRoot, getAllowedFileRoots, isExistingFilePathAllowed, isFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
-import { reserveWorktreeRemoval } from "@/lib/rpc-manager";
+import { getLiveSessionWorktreeUses, reserveWorktreeRemoval } from "@/lib/rpc-manager";
 import { sweepUnusedSessionWorktrees } from "@/lib/session-worktree/runtime";
 import { createBackgroundSweeper } from "./background-sweep";
 
@@ -101,7 +101,16 @@ export async function POST(req: Request) {
   }
 }
 
-// DELETE /api/worktrees  body: { cwd, path, force? }
+/** Sessions working on `branch`, also from another clone of the repository. */
+async function sessionsOnBranch(branch: string): Promise<string[]> {
+  const busy: string[] = [];
+  for (const { id, cwd } of getLiveSessionWorktreeUses()) {
+    if ((await resolveProject(cwd)).branch === branch) busy.push(id);
+  }
+  return busy;
+}
+
+// DELETE /api/worktrees  body: { cwd, path, force? } or { cwd, remoteBranch }
 export async function DELETE(req: Request) {
   if (!isApiRequestAllowed(req)) {
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
@@ -111,18 +120,27 @@ export async function DELETE(req: Request) {
   }
 
   try {
-    const body = await req.json() as { cwd?: string; path?: string; force?: boolean };
+    const body = await req.json() as { cwd?: string; path?: string; force?: boolean; remoteBranch?: string };
     if (!body.cwd || typeof body.cwd !== "string") {
       return NextResponse.json({ error: "cwd is required" }, { status: 400 });
     }
-    if (!body.path || typeof body.path !== "string") {
+    const { path, remoteBranch } = body;
+    if (remoteBranch !== undefined) {
+      if (typeof remoteBranch !== "string" || path !== undefined) {
+        return NextResponse.json({ error: "Pass either path or remoteBranch" }, { status: 400 });
+      }
+      const denied = await checkCwdAllowed(body.cwd);
+      if (denied) return denied;
+      return NextResponse.json({ success: true, ...await removeMergedRemoteBranch(body.cwd, remoteBranch, sessionsOnBranch) });
+    }
+    if (!path || typeof path !== "string") {
       return NextResponse.json({ error: "path is required" }, { status: 400 });
     }
     const denied = await checkCwdAllowed(body.cwd);
     if (denied) return denied;
 
     // force는 git의 미커밋 변경만 무시한다. 그 폴더에서 아직 도는 세션·Maker·job은 force로도 지우지 않는다.
-    const reservation = reserveWorktreeRemoval(body.path);
+    const reservation = reserveWorktreeRemoval(path);
     if (reservation.busy.length > 0) {
       return NextResponse.json({
         error: `Worktree still has running sessions; not removed: ${reservation.busy.join(", ")}`,
@@ -131,12 +149,13 @@ export async function DELETE(req: Request) {
       }, { status: 409 });
     }
     try {
-      await removeWorktree(body.cwd, body.path, body.force === true);
+      await removeWorktree(body.cwd, path, body.force === true);
     } finally {
       reservation.release();
     }
     return NextResponse.json({ success: true });
   } catch (error) {
+    if (error instanceof RemoteBranchRefusal) return NextResponse.json({ error: error.message }, { status: error.status });
     const message = error instanceof Error ? error.message : String(error);
     // git refuses to remove dirty worktrees without --force; surface that so
     // the UI can offer a force-remove confirmation.

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { compressedJson } from "@/lib/compressed-json";
 import { listAllSessions } from "@/lib/session-reader";
 import { readArchivedIds } from "@/lib/session-archive";
 import { isApiRequestAllowed } from "@/lib/request-security";
@@ -26,7 +27,7 @@ export async function GET(req: Request) {
       const session = byId.get(hit.sessionId);
       if (session) hitSessions[hit.sessionId] = session;
     }
-    return NextResponse.json({ query: query.trim(), ...result, sessions: hitSessions }, { headers: NO_STORE });
+    return compressedJson(req, { query: query.trim(), ...result, sessions: hitSessions }, { headers: NO_STORE });
   } catch (error) {
     return NextResponse.json({ error: String(error) }, { status: 500, headers: NO_STORE });
   }

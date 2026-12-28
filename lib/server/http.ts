@@ -97,4 +97,6 @@ export async function run(routes: Route[], assets: Record<string, Asset>) {
   process.on("SIGINT", stop);
   await runtime.start(services, Number(process.env.PORT));
   console.log(`CUELO Ready at http://${process.env.CUELO_HOSTNAME}:${process.env.PORT}`);
+  void import("../live-device-options").then(({ warmDeviceOptions }) => warmDeviceOptions(),
+    error => console.warn("[live-devices] warm-up failed", error));
 }

@@ -2,6 +2,7 @@ import { cfgEnabledModels } from "@oh-my-pi/pi-coding-agent/config/model-setting
 import { stat } from "fs/promises";
 import { resolve } from "path";
 import { getSupportedEfforts, supportsCodexPersistent } from "@oh-my-pi/pi-catalog/model-thinking";
+import { compressedJson } from "@/lib/compressed-json";
 import {
   loadModelsWithCache,
   withModelRuntimeError,
@@ -110,7 +111,7 @@ export async function GET(req: Request) {
   }
 
   try {
-    return Response.json(await loadModelsWithCache(cwd, () => loadModels(cwd)));
+    return compressedJson(req, await loadModelsWithCache(cwd, () => loadModels(cwd)));
   } catch {
     return Response.json(withSafeModelLoadFailure(EMPTY_MODELS));
   }

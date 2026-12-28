@@ -18,57 +18,66 @@ fn ranges(source: &str, options: Options, wanted: fn(&Tag<'_>) -> bool) -> Vec<R
 /// Only delimiters it reports are touched, so code and link targets stay as written.
 /// `mark` stands in for a tilde in a bare URL, which a backslash would cut short.
 fn literal(source: &str, options: Options, mark: Option<char>) -> Cow<'_, str> {
-    let plain = options.difference(Options::ENABLE_STRIKETHROUGH) | Options::ENABLE_AUTOLINKS;
     let mut result = Cow::Borrowed(source);
-    // Escaping an opener can leave its closer to open a later pair.
-    while result.matches('~').nth(1).is_some() {
-        let strikes = ranges(&result, options, |tag| matches!(tag, Tag::Strikethrough));
-        if strikes.is_empty() {
-            break;
-        }
-        let urls = ranges(&result, plain, |tag| {
-            matches!(
-                tag,
-                Tag::Link {
-                    link_type: LinkType::Autolink,
-                    ..
-                }
-            )
-        });
-        let in_url = |at: usize| {
-            let next = urls.partition_point(|url| url.start <= at);
-            next > 0 && at < urls[next - 1].end
-        };
-        let mut tildes = vec![];
-        for strike in strikes {
-            let run = if result[strike.start..].starts_with("~~") { 2 } else { 1 };
-            let close = strike.end - run;
-            let (opens, closes) = (in_url(strike.start), in_url(close));
-            if opens || (run == 1 && !closes) {
-                tildes.extend((strike.start..strike.start + run).map(|at| (at, opens)));
-            }
-            if closes {
-                tildes.extend((close..strike.end).map(|at| (at, true)));
-            }
-        }
-        if tildes.is_empty() {
-            break;
-        }
-        tildes.sort_unstable();
-        let mut escaped = String::with_capacity(result.len() + 3 * tildes.len());
-        let mut from = 0;
-        for (at, url) in tildes {
-            escaped.push_str(&result[from..at]);
-            match mark {
-                Some(mark) if url => escaped.push(mark),
-                _ => escaped.push_str("\\~"),
-            }
-            from = at + 1;
-        }
-        escaped.push_str(&result[from..]);
+    // One pass settles plain text. Around a bare URL an escape can leave
+    // another tilde to pair, so go on until the parser reports none.
+    while let Some(escaped) = pass(&result, options, mark) {
         result = Cow::Owned(escaped);
     }
     result
+}
+
+/// One round of `literal`; `None` when there is nothing to escape.
+fn pass(source: &str, options: Options, mark: Option<char>) -> Option<String> {
+    source.matches('~').nth(1)?;
+    let strikes = ranges(source, options, |tag| matches!(tag, Tag::Strikethrough));
+    if strikes.is_empty() {
+        return None;
+    }
+    let plain = options.difference(Options::ENABLE_STRIKETHROUGH) | Options::ENABLE_AUTOLINKS;
+    let urls = ranges(source, plain, |tag| {
+        matches!(
+            tag,
+            Tag::Link {
+                link_type: LinkType::Autolink,
+                ..
+            }
+        )
+    });
+    let in_url = |at: usize| {
+        let next = urls.partition_point(|url| url.start <= at);
+        next > 0 && at < urls[next - 1].end
+    };
+    let mut tildes = vec![];
+    for strike in strikes {
+        let run = if source[strike.start..].starts_with("~~") { 2 } else { 1 };
+        let close = strike.end - run;
+        // Both ends of a single-tilde strike: a closer left as it is could
+        // open the next pair, and each such pair would cost another pass.
+        for at in [strike.start, close] {
+            let url = in_url(at);
+            if url || run == 1 {
+                tildes.extend((at..at + run).map(|at| (at, url)));
+            }
+        }
+    }
+    if tildes.is_empty() {
+        return None;
+    }
+    tildes.sort_unstable();
+    tildes.dedup_by_key(|(at, _)| *at);
+    let mut escaped = String::with_capacity(source.len() + 3 * tildes.len());
+    let mut from = 0;
+    for (at, url) in tildes {
+        escaped.push_str(&source[from..at]);
+        match mark {
+            Some(mark) if url => escaped.push(mark),
+            _ => escaped.push_str("\\~"),
+        }
+        from = at + 1;
+    }
+    escaped.push_str(&source[from..]);
+    Some(escaped)
 }
 
 /// Source for the browser renderer, which puts the marked tildes back in text
@@ -181,6 +190,7 @@ mod tests {
             "~a ~b ~c c~ b~ a~",
             "1~2~3~4~5~6~7~8~9",
             "\u{e000} 1~2 3~4",
+            "처리 시간이 548~581ms에서 225~249ms로 줄었고",
         ] {
             check(source, source);
         }
@@ -191,7 +201,18 @@ mod tests {
         assert!(web(&format!("~gone~\n\n{glyphs}")).starts_with("~gone~"));
         let table = "| a |\n|---|\n| 1~2 3~4 |";
         assert_eq!(web(table), "a1~2 3~4");
-        assert_eq!(escape(table), "| a |\n|---|\n| 1\\~2 3~4 |");
+        assert_eq!(escape(table), "| a |\n|---|\n| 1\\~2 3\\~4 |");
+    }
+
+    #[test]
+    fn a_hundred_ranges_settle_in_one_pass() {
+        let ranges: Vec<_> = (0..100).map(|n| format!("{}~{}", 2 * n + 1, 2 * n + 2)).collect();
+        let source = ranges.join(" ");
+        check(&source, &source);
+        let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_AUTOLINKS;
+        let once = pass(&source, options, None).unwrap();
+        assert_eq!(pass(&once, options, None), None);
+        assert_eq!(once.replace("\\~", "~"), source);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { NextResponse } from "next/server";
+import { compressedJson } from "@/lib/compressed-json";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 import { refreshUpkeepAfterMarkChange } from "./collect";
 
@@ -29,6 +30,6 @@ export async function changeUpkeepMark(
   } catch {
     return NextResponse.json({ error: "Could not save the mark" }, { status: 500 });
   }
-  try { return NextResponse.json(await refreshUpkeepAfterMarkChange()); }
+  try { return compressedJson(req, await refreshUpkeepAfterMarkChange()); }
   catch { return NextResponse.json({ error: "Upkeep scan failed" }, { status: 500 }); }
 }

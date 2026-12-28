@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { compressedJson } from "@/lib/compressed-json";
 import { isApiRequestAllowed } from "@/lib/request-security";
 import { collectUpkeep } from "@/lib/upkeep/collect";
 import { clearFixMark, fixMarkTimeFrom, fixMetricIdFrom, setFixMark } from "@/lib/upkeep/fixes";
@@ -8,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   if (!isApiRequestAllowed(req)) return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
-  try { return NextResponse.json(await collectUpkeep(new URL(req.url).searchParams.get("refresh") === "1")); }
+  try { return compressedJson(req, await collectUpkeep(new URL(req.url).searchParams.get("refresh") === "1")); }
   catch { return NextResponse.json({ error: "Upkeep scan failed" }, { status: 500 }); }
 }
 

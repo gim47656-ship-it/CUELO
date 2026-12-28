@@ -28,12 +28,16 @@ test("Jev is not selectable or assignable while its name, the saved role and eve
       const models = await import(${JSON.stringify(join(import.meta.dir, "route.ts"))});
       const roles = await import(${JSON.stringify(join(root, "app", "api", "model-roles", "route.ts"))});
       const listed = await (await models.GET(new Request("http://127.0.0.1:30141/api/models?cwd=" + encodeURIComponent(cwd)))).json();
+      const zipped = await models.GET(new Request("http://127.0.0.1:30141/api/models?cwd=" + encodeURIComponent(cwd), { headers: { "accept-encoding": "gzip" } }));
+      const denied = await models.GET(new Request("http://127.0.0.1:30141/api/models?cwd=/", { headers: { "accept-encoding": "gzip" } }));
       const put = async (role, selector) => (await roles.PUT(new Request("http://127.0.0.1:30141/api/model-roles", {
         method: "PUT", headers: { host: "127.0.0.1:30141", "content-type": "application/json" },
         body: JSON.stringify({ cwd, role, selector, scope: "global" }),
       }))).status;
       const ours = (id) => id.startsWith("typesafe") || id.startsWith("reseller");
       const out = {
+        gzip: zipped.headers.get("content-encoding") === "gzip" && Bun.deepEquals(JSON.parse(new TextDecoder().decode(Bun.gunzipSync(await zipped.arrayBuffer()))), listed),
+        denied: [denied.status, denied.headers.get("content-encoding"), await denied.json()],
         selectable: listed.modelList.filter((m) => ours(m.provider)).map((m) => m.provider + "/" + m.id).sort(),
         names: Object.keys(listed.models).filter(ours).sort(),
         defaultModel: listed.defaultModel,
@@ -53,6 +57,8 @@ test("Jev is not selectable or assignable while its name, the saved role and eve
     });
     expect({ exit: result.status, stderr: result.status === 0 ? "" : result.stderr }).toEqual({ exit: 0, stderr: "" });
     expect(JSON.parse(result.stdout.trim().split("\n").at(-1)!)).toEqual({
+      gzip: true,
+      denied: [403, null, { error: "Access denied" }],
       selectable: ["reseller/eu-jev/eu-jeff-latest", "reseller/plain"],
       names: ["reseller:eu-jev/eu-jeff-latest", "reseller:jev-1.13-free", "reseller:plain", "reseller:typesafe/jev-1.14", "typesafe:jev-latest"],
       defaultModel: null,

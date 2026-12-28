@@ -118,12 +118,12 @@ export async function GET(req: Request) {
     const params = new URL(req.url).searchParams;
     const cwd = await validateCwd(params.get("cwd"));
     const settings = await getSettingsForCwd(cwd);
-    const [availableThemes, theme] = await Promise.all([
+    const [availableThemes, theme, devices] = await Promise.all([
       getAvailableWebThemes(),
       getWebThemeConfig(settings),
+      deviceOptions(params.get("refreshDevices") === "1"),
     ]);
     const themeNames = availableThemes.map(({ name }) => name);
-    const devices = deviceOptions(params.get("refreshDevices") === "1");
     const byTab = new Map<string, SettingsField[]>(SETTING_TABS.map((tab) => [tab, []]));
     for (const setting of orderedSettings()) {
       const ui = setting.ui;
