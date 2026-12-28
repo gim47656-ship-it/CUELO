@@ -9,6 +9,14 @@ export const SENT_TEXT_TYPE = "cuelo-sent-text";
 type Context = Pick<ExtensionContext, "model" | "sessionManager">;
 type SentText = { key: string; text: string[] };
 
+/** A session id or file can also be open in another runtime. Only bind the local owner. */
+export function promptSession(ctx: ExtensionContext): AgentSession | undefined {
+  if (ctx.agent.kind !== "main") return;
+  for (const session of localAgentSessions()) {
+    if (!session.isDisposed && session.sessionManager === ctx.sessionManager) return session;
+  }
+}
+
 /** Core's test for holding its own base prompt: the current model's newest cached reply is within the cache lifetime. */
 function cacheWarm(model: Context["model"], branch: readonly SessionEntry[]): boolean {
   if (!model) return false;
@@ -35,14 +43,8 @@ export function sentText(pi: Pick<ExtensionAPI, "on" | "appendEntry">): (ctx: Co
   let owner: AgentSession | undefined;
   let resumedAt: number | undefined;
   pi.on("session_start", (_event, ctx) => {
-    if (ctx.agent.kind !== "main") return;
-    // Bind once by object identity, never by a file or id that another runtime may also have opened.
-    for (const session of localAgentSessions()) {
-      if (session.isDisposed || session.sessionManager !== ctx.sessionManager) continue;
-      owner = session;
-      if (session.messages.length) resumedAt = keepResumedHead(session);
-      break;
-    }
+    owner = promptSession(ctx);
+    if (owner?.messages.length) resumedAt = keepResumedHead(owner);
   });
   pi.on("session_switch", () => { holding = false; });
   return (ctx, key, fresh) => {
