@@ -20,6 +20,7 @@ import { deferTerminalCompaction } from "./terminal-compaction";
 import { readConfiguredModelRoleRefs, readDefaultModelRole } from "../model-roles";
 import { getOmpRuntime, recoverMissingModelRefs } from "../omp-runtime";
 import { registerRootReviver } from "../subagent-revive";
+import { keepResumedHead } from "../resumed-head";
 import { AgentSessionLike, ExtensionUiContextLike } from "../omp-types";
 import { prepareResumedWorktree } from "../session-worktree/runtime";
 import { assertUpdateTurnAdmission } from "./commands";
@@ -249,6 +250,7 @@ export async function startRpcSession(
             break;
           }
           case Boot.Restore:
+            if (sessionFile) keepResumedHead(sdk.session);
             restoreThinkingCeiling(session);
             stopResumeToolReplay = await restoreRpcSessionTools(sdk.session, initialTools, restrictTools);
             if (stopResumeToolReplay) facts |= Start.Restored;

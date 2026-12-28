@@ -14,7 +14,7 @@ test("back-to-back sessions refuse until the exact reservation expiry, then allo
   const second = createBuildReservationStore(directory, () => now);
   const owner = { cwd: "/work/first", sessionId: "first" };
   expect(first.reserve(owner)).toBeUndefined();
-  expect(second.reserve({ cwd: "/work/second", sessionId: "second" })).toEqual({ ...owner, createdAt: now });
+  expect(second.reserve({ cwd: "/work/second", sessionId: "second" })).toEqual({ ...owner, pid: process.pid, createdAt: now });
   now += BUILD_RESERVATION_MS - 1;
   expect(second.reserve({ cwd: "/work/second", sessionId: "second" })?.sessionId).toBe("first");
   now += 1;
@@ -42,28 +42,38 @@ test("the end of the build call frees its reservation, and only its own", () => 
   expect(second.reserve(other, "call-5")?.sessionId).toBe("first");
 });
 
-test("independent OS processes claim one reservation, including reclaim of an expired revision", async () => {
+test("independent OS processes claim one reservation, including reclaim of an expired revision, and it dies with its process", async () => {
   const directory = join(root, "concurrent");
   const old = createBuildReservationStore(directory, () => 1);
   expect(old.reserve({ cwd: "/work/old", sessionId: "expired" })).toBeUndefined();
   const module = new URL("./build-reservations.ts", import.meta.url).pathname;
   const code = `import {createBuildReservationStore} from ${JSON.stringify(module)};
-    await new Response(Bun.stdin).text();
+    const input=Bun.stdin.stream().getReader();
+    await input.read();
     const blocked=createBuildReservationStore(process.argv[1]).reserve({cwd:process.cwd(),sessionId:String(process.pid)});
-    console.log(blocked ? "refused" : "allowed");`;
+    console.log(blocked ? "refused" : "allowed");
+    await input.read();`;
   const children = Array.from({ length: 4 }, () => Bun.spawn([process.execPath, "-e", code, directory], {
     stdin: "pipe", stdout: "pipe", stderr: "pipe",
   }));
-  for (const child of children) child.stdin.end();
-  const results = await Promise.all(children.map(async (child) => {
-    const [exit, stdout, stderr] = await Promise.all([
-      child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
-    ]);
-    expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
-    return stdout.trim();
-  }));
-  expect(results.filter((result) => result === "allowed")).toHaveLength(1);
-  expect(results.filter((result) => result === "refused")).toHaveLength(3);
+  for (const child of children) {
+    child.stdin.write("go");
+    child.stdin.flush();
+  }
+  // Every child stays up until all have answered, as a session outlives the build it starts.
+  const results = await Promise.all(children.map(async (child) =>
+    new TextDecoder().decode((await child.stdout.getReader().read()).value).trim()));
+  expect(results.toSorted()).toEqual(["allowed", "refused", "refused", "refused"]);
+  const next = createBuildReservationStore(directory);
+  expect(next.reserve({ cwd: "/work/next", sessionId: "next" })).toBeDefined();
+  const winner = children[results.indexOf("allowed")]!;
+  winner.kill("SIGKILL");
+  await winner.exited;
+  expect(next.reserve({ cwd: "/work/next", sessionId: "next" })).toBeUndefined();
+  for (const child of children.filter((child) => child !== winner)) {
+    child.stdin.end();
+    expect({ exit: await child.exited, stderr: await new Response(child.stderr).text() }).toEqual({ exit: 0, stderr: "" });
+  }
 });
 
 test("filesystem errors fail open and log rather than disabling all build commands", () => {

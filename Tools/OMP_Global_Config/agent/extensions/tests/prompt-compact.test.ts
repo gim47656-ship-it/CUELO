@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { createAssistantMessageEventStream, type AssistantMessage, type Message } from "@oh-my-pi/pi-ai";
+import { getBundledModel } from "@oh-my-pi/pi-catalog/models";
 import { AuthStorage, createAgentSession, ModelRegistry, SessionManager, Settings } from "@oh-my-pi/pi-coding-agent";
 import { initializeExtensions } from "@oh-my-pi/pi-coding-agent/modes/runtime-init";
 import promptCompact, {
@@ -13,48 +14,54 @@ import promptCompact, {
   RECALL_USAGE,
   SEARCH_FIRST,
   SKILL_CATALOG_POINTER,
-  TARGETS,
   applyComputerWindowRule,
   applyMainOnly,
   compactSkills,
-  freshCopy,
   isFrontierMakerModel,
   resolveMakerPromptMode,
   loadSwaps,
-  sourceFingerprint,
 } from "../prompt-compact";
+import { freshCopy, sourceFingerprint, TARGETS } from "../lib/prompt-copies";
 
 type Agent = { kind: "main" | "sub"; name: string; id?: string; parentId?: string };
 type Handler = (event: { systemPrompt: string[] }, ctx?: {
-  agent: Agent; cwd?: string; model?: { id: string; provider: string }; sessionManager?: { getSessionId(): string };
+  agent: Agent; cwd?: string; model?: { id: string; provider: string }; sessionManager?: Partial<SessionManager>;
 }) => { systemPrompt: string[] } | undefined;
+const NEW_SESSION: Partial<SessionManager> = { getBranch: () => [] };
 
 // config.yml is private and absent from the public mirror, so catalog tests load the module from a fixture agent dir.
 const CATALOG_FIXTURE = "skills:\n  promptCatalog:\n    global:\n      hwpx: Korean HWPX documents.\n    default:\n      web-perf: Web performance audits.\n    projects:\n      cuelo:\n        cuelo-release-deploy: Releasing CUELO.\n";
 let fixtureRoot = "";
 let registerFixture: typeof promptCompact = promptCompact;
 
+/** Installs the extension into an agent directory of its own, since it reads the files next to itself. */
+function installExtension(agentDir: string): string {
+  mkdirSync(join(agentDir, "extensions/lib"), { recursive: true });
+  for (const file of ["prompt-compact.ts", "lib/prompt-copies.ts", "lib/sent-text.ts"]) writeFileSync(join(agentDir, "extensions", file), readFileSync(join(import.meta.dir, "..", file)));
+  symlinkSync(join(import.meta.dir, "../../../../../node_modules"), join(agentDir, "node_modules"));
+  return join(agentDir, "extensions/prompt-compact.ts");
+}
+
 beforeAll(async () => {
   fixtureRoot = mkdtempSync(join(tmpdir(), "prompt-catalog-fixture-"));
   const agentRoot = join(import.meta.dir, "../..");
-  mkdirSync(join(fixtureRoot, "extensions"), { recursive: true });
+  const extension = installExtension(fixtureRoot);
   mkdirSync(join(fixtureRoot, "prompt-copies"));
-  writeFileSync(join(fixtureRoot, "extensions/prompt-compact.ts"), readFileSync(join(import.meta.dir, "../prompt-compact.ts")));
   for (const target of TARGETS) for (const file of [target.source, target.copy]) writeFileSync(join(fixtureRoot, file), readFileSync(join(agentRoot, file)));
   writeFileSync(join(fixtureRoot, "config.yml"), CATALOG_FIXTURE);
   mkdirSync(join(fixtureRoot, "cuelo-project"));
   writeFileSync(join(fixtureRoot, "cuelo-project/package.json"), JSON.stringify({ name: "cuelo" }));
-  registerFixture = (await import(join(fixtureRoot, "extensions/prompt-compact.ts"))).default;
+  registerFixture = (await import(extension)).default;
 });
 
 afterAll(() => {
   if (fixtureRoot) rmSync(fixtureRoot, { recursive: true, force: true });
 });
 
-function register(load: typeof promptCompact = registerFixture, appendEntry?: (name: string, data: unknown) => void): Handler | undefined {
-  let handler: Handler | undefined;
+function register(load: typeof promptCompact = registerFixture, appendEntry: (name: string, data: unknown) => void = () => {}): Handler {
+  let handler!: Handler;
   load({ appendEntry, on: (name: string, fn: Handler) => { if (name === "before_agent_start") handler = fn; } } as never);
-  return handler;
+  return (event, ctx) => handler(event, ctx && { sessionManager: NEW_SESSION, ...ctx });
 }
 
 const SKILLS = "# Skills & Rules\n<skills>\n- adaptive: Android UI adapting\n- hwpx: Reading Korean HWP: 한글, 공문\n- web-perf: Long web performance description\n- cuelo-release-deploy: Long CUELO release description\n</skills>\n";
@@ -126,9 +133,9 @@ describe("prompt-compact", () => {
     const suffix = "\n\n⁂ Context\nKeep this\n⁂ Coop\nKeep that";
     const event = { systemPrompt: ["other", `⁂ Role\n${role}${suffix}`] };
     const agent = { kind: "sub" as const, name: "maker", id: "One", parentId: "Main" };
-    const ctx = { agent, model: { id: "claude-opus-5-5", provider: "anthropic" }, sessionManager: { getSessionId: () => "child" } };
+    const ctx = { agent, model: { id: "claude-opus-5-5", provider: "anthropic" }, sessionManager: { ...NEW_SESSION, getSessionId: () => "child" } };
     const entries: unknown[] = [];
-    const observe = (name: string, data: unknown) => entries.push([name, data]);
+    const observe = (name: string, data: unknown) => { if (name === "maker-prompt-mode") entries.push([name, data]); };
     const run = register(promptCompact, observe)!;
     const prior = process.env.CUELO_MAKER_PROMPT_MODE;
     try {
@@ -159,6 +166,18 @@ describe("prompt-compact", () => {
     const root = join(import.meta.dir, "../..");
     for (const target of TARGETS) {
       expect(freshCopy(readFileSync(join(root, target.source), "utf8"), readFileSync(join(root, target.copy), "utf8"))).toBeDefined();
+    }
+  });
+
+  test("the copy targets load where no package is installed, as the publish workflow loads them", async () => {
+    const bare = mkdtempSync(join(tmpdir(), "prompt-copies-"));
+    try {
+      const file = join(bare, "prompt-copies.ts");
+      writeFileSync(file, readFileSync(join(import.meta.dir, "../lib/prompt-copies.ts")));
+      const copies = await import(file) as typeof import("../lib/prompt-copies");
+      expect(copies.TARGETS.map((target) => target.copy)).toEqual(TARGETS.map((target) => target.copy));
+    } finally {
+      rmSync(bare, { recursive: true, force: true });
     }
   });
 
@@ -342,11 +361,11 @@ describe("prompt-compact", () => {
   test("the catalog covers every compacted block, ignores bullets outside the skills list and keeps other failures", () => {
     type Result = { content: Array<{ type: string; text: string }>; isError: boolean } | undefined;
     const handlers: Record<string, (event: unknown, ctx?: unknown) => unknown> = {};
-    registerFixture({ on: (name: string, fn: never) => { handlers[name] = fn; } } as never);
+    registerFixture({ appendEntry: () => {}, on: (name: string, fn: never) => { handlers[name] = fn; } } as never);
     const read = (text: string, path = "skill://__catalog__") =>
       handlers.tool_result!({ toolName: "read", input: { path }, isError: true, content: [{ type: "text", text }] }) as Result;
     const missing = "Unknown skill: __catalog__\nAvailable: hwpx";
-    const start = (...systemPrompt: string[]) => handlers.before_agent_start!({ systemPrompt }, { agent: { kind: "main", name: "main" }, cwd: fixtureRoot });
+    const start = (...systemPrompt: string[]) => handlers.before_agent_start!({ systemPrompt }, { agent: { kind: "main", name: "main" }, cwd: fixtureRoot, sessionManager: NEW_SESSION });
     start("Formats:\n- docx: Word format\n<skills>\n- hwpx: H\n- docx: Create documents\n</skills>", "<skills>\n- web-perf: W\n- adaptive: A\n</skills>");
     expect(read(missing)?.content[0]!.text.split("\n").slice(1)).toEqual(["- docx: Create documents", "- adaptive: A"]);
     expect(read("Permission denied")).toBeUndefined();
@@ -356,6 +375,31 @@ describe("prompt-compact", () => {
     // An uncompacted prompt does not advertise the catalog, so the core's own failure stands.
     start("<skills>\n- unmapped: U\n</skills>");
     expect(read(missing)).toBeUndefined();
+  });
+
+  test("a release that rewords the rules leaves a running conversation's prompt alone until its cache is cold", () => {
+    const copy = join(fixtureRoot, "prompt-copies/RULES.en.md");
+    const shipped = readFileSync(copy, "utf8");
+    const model = getBundledModel("anthropic", "claude-opus-5-6");
+    const manager = SessionManager.inMemory(fixtureRoot);
+    const turn = (repliedAt: number) => {
+      const run = register(registerFixture, (name, data) => { manager.appendCustomEntry(name, data); });
+      const { systemPrompt } = run({ systemPrompt: [SHIPPED_GENERIC] }, { agent: { kind: "main", name: "main" }, cwd: fixtureRoot, model, sessionManager: manager })!;
+      manager.appendMessage({ role: "user", content: "fixture", timestamp: repliedAt });
+      manager.appendMessage({
+        role: "assistant", content: [{ type: "text", text: "ok" }], api: model.api, provider: model.provider, model: model.id, stopReason: "stop", timestamp: repliedAt,
+        usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 9000, totalTokens: 9002, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+      });
+      return systemPrompt;
+    };
+    try {
+      const first = turn(Date.now());
+      writeFileSync(copy, `${shipped.trimEnd()}\n- A rule of the next release.\n`);
+      expect(turn(Date.now() - 2 * 3_600_000)).toEqual(first);
+      expect(turn(Date.now())[0]).toContain("- A rule of the next release.");
+    } finally {
+      writeFileSync(copy, shipped);
+    }
   });
 
   test("main-only markers vanish for Main and take their span for a Maker", () => {
@@ -444,14 +488,12 @@ describe("prompt-compact", () => {
     const notices: string[] = [];
     console.warn = (message: unknown) => { notices.push(String(message)); };
     try {
-      const source = readFileSync(join(import.meta.dir, "../prompt-compact.ts"), "utf8");
       for (const [index, config] of [undefined, "skills: {}", "skills: [invalid"].entries()) {
         const agent = join(root, `agent-${index}`);
-        mkdirSync(join(agent, "extensions"), { recursive: true });
-        writeFileSync(join(agent, "extensions/prompt-compact.ts"), source);
+        const extension = installExtension(agent);
         if (config !== undefined) writeFileSync(join(agent, "config.yml"), config);
         // Runtime-generated module location exercises import.meta.dir config loading.
-        const { default: registerFixture } = await import(join(agent, "extensions/prompt-compact.ts"));
+        const { default: registerFixture } = await import(extension);
         let handler: Handler | undefined;
         registerFixture({ on: (_name: string, fn: Handler) => { handler = fn; } } as never);
         expect(handler!({ systemPrompt: [SKILLS] }, { agent: { kind: "sub", name: "maker" } })!.systemPrompt[0]).toBe(SKILLS);

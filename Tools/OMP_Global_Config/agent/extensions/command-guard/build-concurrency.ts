@@ -224,16 +224,19 @@ export function buildConcurrencyBlockReason(
   reservation?: { cwd: string; sessionId: string; callId: string; store: BuildReservationStore },
 ): string | undefined {
   if (!isHeavyBuildCommand(command, reservation?.cwd)) return undefined;
+  // A build left running in the background outlives its call, so it is claimed under an id the call's end does not release: it expires instead.
+  // Quoted text is data unless it is the build itself, as in bash -c '… &'.
+  const outlives = /(?<![&>|<])&(?![&>])/.test(withoutQuoted(command, (text) => isHeavyBuildCommand(text)));
+  const claim = `${outlives ? "background:" : ""}${reservation?.callId}`;
+  // Claim before looking: the claim of a dead process is void, and only a later look at /proc shows a build it left running.
+  const pending = reservation?.store.reserve({ cwd: reservation.cwd, sessionId: reservation.sessionId }, claim);
   const resources = readBuildResources(readers);
+  if (!pending) {
+    if (resources?.builds.length === 0 && resources.availableBytes >= MIN_BUILD_AVAILABLE_BYTES) return undefined;
+    reservation?.store.release(claim);
+  }
   if (!resources) return undefined;
   const { builds, availableBytes } = resources;
-  // A build left running in the background outlives its call, so its reservation expires instead of ending with the call. Quoted text is
-  // data unless it is the build itself, as in bash -c '… &'.
-  const outlives = /(?<![&>|<])&(?![&>])/.test(withoutQuoted(command, (text) => isHeavyBuildCommand(text)));
-  const pending = builds.length === 0 && availableBytes >= MIN_BUILD_AVAILABLE_BYTES && reservation
-    ? reservation.store.reserve({ cwd: reservation.cwd, sessionId: reservation.sessionId }, outlives ? undefined : reservation.callId)
-    : undefined;
-  if (builds.length === 0 && availableBytes >= MIN_BUILD_AVAILABLE_BYTES && !pending) return undefined;
   const running = builds.length > 0
     ? builds.map((build) => `- pid=${build.pid} cwd=${build.cwd} 시작=${build.startedAt}${build.distDir ? ` dist=${build.distDir}` : ""} 명령=${build.command}`).join("\n")
     : pending
@@ -242,7 +245,7 @@ export function buildConcurrencyBlockReason(
   const minimumGiB = MIN_BUILD_AVAILABLE_BYTES / 1024 ** 3;
   return `[BuildConcurrencyGuard] 프로덕션 빌드 명령을 차단했습니다: ${command}\n` +
     `${running}\nMemAvailable=${(availableBytes / 1024 ** 3).toFixed(2)} GiB (최소 ${minimumGiB} GiB).\n` +
-    (pending
+    (pending && builds.length === 0
       ? `표시된 예약은 그 빌드 명령이 끝나면 바로, 늦어도 만료 시각에 풀립니다. 그 뒤 가용 메모리가 ${minimumGiB} GiB 이상일 때 다시 실행하세요. `
       : `실행 중인 빌드가 끝나고 가용 메모리가 ${minimumGiB} GiB 이상일 때 다시 실행하세요. `) +
     (builds[0] ? `끝나기를 기다리려면 \`pidwait -p ${builds[0].pid}\`를 쓰세요. ` : "") +

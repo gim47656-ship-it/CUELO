@@ -1,6 +1,7 @@
 import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { processAlive } from "../lib/turn-jobs";
 
 export const BUILD_RESERVATION_MS = 120_000;
 export const BUILD_TOMBSTONE_RETENTION_MS = 24 * 60 * 60 * 1000;
@@ -9,6 +10,8 @@ export interface BuildReservation {
   createdAt: number;
   cwd: string;
   sessionId: string;
+  /** The process that claimed it. Once that is gone the claim is void: a build it left running shows up in /proc. */
+  pid?: number;
   /** The build call ended before the reservation expired. */
   released?: true;
 }
@@ -75,11 +78,11 @@ export function createBuildReservationStore(
               log(`[BuildConcurrencyGuard] 손상된 빌드 예약 ${revision}을 건너뜁니다: ${String(error)}`);
               last = undefined;
             }
-            if (last && !last.released && now() - last.createdAt < BUILD_RESERVATION_MS) return last;
+            if (last && !last.released && now() - last.createdAt < BUILD_RESERVATION_MS && (last.pid === undefined || processAlive(last.pid))) return last;
           }
           temporary = mkdtempSync(join(directory, ".claim-"));
           const source = join(temporary, "reservation.json");
-          const reservation: BuildReservation = { ...build, createdAt: now() };
+          const reservation: BuildReservation = { ...build, pid: process.pid, createdAt: now() };
           writeFileSync(source, JSON.stringify(reservation), { flag: "wx", mode: 0o600 });
           try {
             publish(source, join(directory, `${revision + 1}.json`));

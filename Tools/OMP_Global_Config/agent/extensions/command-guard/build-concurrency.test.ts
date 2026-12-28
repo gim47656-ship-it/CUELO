@@ -189,6 +189,26 @@ describe("machine-wide production build guard", () => {
     }
   });
 
+  test("a build left running by a session that died just now still holds the next one back", () => {
+    const dir = mkdtempSync(join(tmpdir(), "build-guard-"));
+    try {
+      const store = createBuildReservationStore(dir);
+      let proc = fakeProc();
+      const readers = { ...proc.readers, listPids: () => proc.readers.listPids(), readFile: (path: string) => proc.readers.readFile(path) };
+      const reserve: typeof store.reserve = (build, callId) => {
+        // The other session claims, starts its build and dies right before this one asks for its claim.
+        writeFileSync(join(dir, "1.json"), JSON.stringify({ cwd: "/other", sessionId: "died", pid: Bun.spawnSync(["true"]).pid, createdAt: Date.now() }));
+        proc = fakeProc({ argv: [buildArgv] });
+        return store.reserve(build, callId);
+      };
+      expect(buildConcurrencyBlockReason("next build", readers, { cwd: dir, sessionId: "next", callId: "call", store: { ...store, reserve } })).toContain("pidwait -p 100");
+      proc = fakeProc();
+      expect(buildConcurrencyBlockReason("next build", readers, { cwd: dir, sessionId: "third", callId: "call", store: createBuildReservationStore(dir) })).toBeUndefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("vanished PID metadata does not block a new build", () => {
     for (const fail of ["/proc/100/cwd", "/proc/100/environ"]) for (const code of ["ENOENT", "ESRCH"]) {
       const proc = fakeProc({ argv: [buildArgv], fail, code });
@@ -242,11 +262,16 @@ describe("package build scripts", () => {
     mkdirSync(join(root, path), { recursive: true });
     writeFileSync(join(root, path, "package.json"), path === "unreadable" ? "{" : JSON.stringify(manifest));
   }
-  // A running Next build and 1 GiB left: every heavy build is refused here.
-  const reason = (command: string, project: string) => buildConcurrencyBlockReason(command, fakeProc({ bytes: 1024 ** 3, argv: [buildArgv] }).readers, {
-    cwd: join(root, project), sessionId: "s", callId: "c",
-    store: { reserve: () => { throw new Error("a refused or light build takes no reservation"); }, release: () => {} },
-  });
+  // A running Next build and 1 GiB left: every heavy build is refused here, and nothing may stay reserved.
+  const reason = (command: string, project: string) => {
+    let claims = 0;
+    const result = buildConcurrencyBlockReason(command, fakeProc({ bytes: 1024 ** 3, argv: [buildArgv] }).readers, {
+      cwd: join(root, project), sessionId: "s", callId: "c",
+      store: { reserve: () => { claims += 1; return undefined; }, release: () => { claims -= 1; } },
+    });
+    expect(claims).toBe(0);
+    return result;
+  };
 
   for (const [command, project] of [
     ["bun run build", "app"],

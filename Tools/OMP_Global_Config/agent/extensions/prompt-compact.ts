@@ -5,21 +5,10 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import type { ExtensionAPI } from "@oh-my-pi/pi-coding-agent";
+import { freshCopy, TARGETS, type CompactTarget } from "./lib/prompt-copies";
+import { sentText } from "./lib/sent-text";
 
 const AGENT_DIR = join(import.meta.dir, "..");
-const HEADER = /^<!-- source-fingerprint: ([0-9a-f]+) -->\r?\n/;
-
-/** 원문 지문. 줄바꿈 차이와 앞뒤 공백은 무시한다. 사본 갱신 시 이 값을 사본 첫 줄에 적는다. */
-export function sourceFingerprint(text: string): string {
-  return Bun.hash(text.replace(/\r\n/g, "\n").trim()).toString(16);
-}
-
-/** 사본이 현재 원문에서 만든 것이면 본문을, 아니면 undefined를 돌려준다. */
-export function freshCopy(source: string, copy: string): string | undefined {
-  const header = HEADER.exec(copy);
-  if (!header || header[1] !== sourceFingerprint(source)) return undefined;
-  return copy.slice(header[0].length).trim();
-}
 
 /** block 안에서 open 태그 뒤부터 close 태그 앞까지를 body로 바꾼다. 태그가 없으면 block을 그대로 돌려준다. */
 export function replaceBetween(block: string, open: string, close: string, body: string): string {
@@ -30,19 +19,6 @@ export function replaceBetween(block: string, open: string, close: string, body:
   if (end < 0) return block;
   return `${block.slice(0, from)}\n${body}\n${block.slice(end)}`;
 }
-
-export interface CompactTarget {
-  source: string;
-  copy: string;
-  open: string;
-  close: string;
-}
-
-export const TARGETS: readonly CompactTarget[] = [
-  // 코어는 전역 AGENTS.md를 <file path="…"> 안에 싣고 표 공백을 다듬는다. 경로 태그로 찾아 본문만 바꾼다.
-  { source: "AGENTS.md", copy: "prompt-copies/AGENTS.en.md", open: `<file path="${join(AGENT_DIR, "AGENTS.md")}">`, close: "</file>" },
-  { source: "RULES.md", copy: "prompt-copies/RULES.en.md", open: "<generic-rules>", close: "</generic-rules>" },
-];
 
 export function loadSwaps(agentDir: string, targets: readonly CompactTarget[]): Array<CompactTarget & { body: string }> {
   return targets.flatMap((target) => {
@@ -200,6 +176,7 @@ export default function promptCompact(pi: ExtensionAPI): void {
   const makerBodies = swaps.map((swap) => applyMainOnly(swap.body, true));
   const { catalog, makerPromptMode } = loadPromptConfig();
   const copy = loadMakerCopy();
+  const sent = sentText(pi);
   let lastObservation: string | undefined;
   // Undefined until a block is compacted: only then does the prompt advertise the catalog.
   let unlisted: string[] | undefined;
@@ -216,13 +193,10 @@ export default function promptCompact(pi: ExtensionAPI): void {
     // Resolve only for a skills block, once per turn. A repaired package can change the next turn's project.
     let triggers: SkillTriggers | undefined;
     const bodies = maker ? makerBodies : mainBodies;
-    unlisted = undefined;
-    const systemPrompt = event.systemPrompt.map((block) => {
+    let systemPrompt = event.systemPrompt.map((block) => {
       const swapped = swaps.reduce((current, swap, index) => replaceBetween(current, swap.open, swap.close, bodies[index]!), block);
       if (catalog && !triggers && swapped.includes(SKILLS_OPEN)) triggers = skillTriggers(ctx?.cwd ?? process.cwd(), catalog);
-      const compacted = compactSkills(swapped, triggers);
-      if (compacted !== swapped) (unlisted ??= []).push(...unlistedSkills(swapped, compacted));
-      return applyComputerWindowRule(compacted);
+      return applyComputerWindowRule(compactSkills(swapped, triggers));
     });
     const searchBlock = systemPrompt.findIndex(block => block.includes(FIND_FIRST));
     if (searchBlock >= 0) {
@@ -267,7 +241,14 @@ export default function promptCompact(pi: ExtensionAPI): void {
           }
         }
       }
+    } else if (ctx?.agent?.kind === "main") {
+      // This text follows from the base prompt and the release's files, so a release alone must not change it mid-conversation.
+      systemPrompt = sent(ctx, `prompt:${Bun.hash(JSON.stringify([ctx.cwd, event.systemPrompt])).toString(16)}`, systemPrompt);
     }
+    unlisted = undefined;
+    systemPrompt.forEach((block, index) => {
+      if (block.includes(SKILL_CATALOG_POINTER)) (unlisted ??= []).push(...unlistedSkills(event.systemPrompt[index]!, block));
+    });
     return { systemPrompt };
   });
 }

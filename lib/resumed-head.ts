@@ -1,0 +1,20 @@
+import type { AgentSession } from "@oh-my-pi/pi-coding-agent";
+
+/**
+ * Core holds a changed head (base prompt, tool descriptions) while the prompt cache is warm, until a turn's extension prompt
+ * differs from the previous turn's. A resumed process has no previous turn, so its first one always counted as different: one
+ * reworded tool description in a release re-sent the whole conversation and dropped the model's earlier reasoning. Skip that
+ * one event, unless the prefix has moved since the resume: `/reload` relies on this event to bring in reworded descriptions.
+ */
+export function keepResumedHead(session: AgentSession): void {
+  const epoch = () => (session.model ? session.sentFormEpochFor(session.model) : undefined);
+  const resumed = epoch();
+  const note = session.noteExtensionPrefixRewrite;
+  session.noteExtensionPrefixRewrite = (event, extensions) => {
+    if (event === "before_agent_start") {
+      session.noteExtensionPrefixRewrite = note;
+      if (epoch() === resumed) return;
+    }
+    note.call(session, event, extensions);
+  };
+}

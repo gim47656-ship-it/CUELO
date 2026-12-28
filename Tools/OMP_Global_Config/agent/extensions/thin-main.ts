@@ -8,6 +8,7 @@ import { extractGuardBlock, isPathOwned, parseOwnedPaths, readGuardField } from 
 import { collectSessionRuns } from "./cross-review";
 import { delegationHint, warmDelegationRouter } from "./lib/delegation-router";
 import { superModeTask } from "./lib/super-mode";
+import { sentText } from "./lib/sent-text";
 import { chainOf, collectChanges, collectStatus, currentInputBlobs, isCodeFile, isGateTarget, isTestFile, ledgerPath, nextReview, passedResolvesInRoot, publicationHold, retainReviewObligations, reviewRequirements, type Exec, type NextReview } from "./lib/cross-review";
 import { readCrossReviewRecords, type CrossReviewFile, type CrossReviewRecord } from "./lib/routing-ledger";
 
@@ -544,6 +545,7 @@ export default function thinMain(pi: ExtensionAPI): void {
   const baselines = new WeakMap<Manager, Promise<Baseline>>();
   const lastReviewRefusal = new WeakMap<Manager, string>();
   const rejectedYields = new Map<string, string>();
+  const sent = sentText(pi);
   function refuse(call: Call & { toolCallId: string }, reason: string) {
     if (call.toolName !== "yield") return { block: true, reason };
     // The core treats a blocked yield as a non-error terminal result. Instead, let
@@ -610,7 +612,7 @@ export default function thinMain(pi: ExtensionAPI): void {
     turnLevels.set(ctx.sessionManager, level);
     if (level === "off") return;
     if (entry === undefined) pi.appendEntry(MODE, level);
-    const systemPrompt = [...event.systemPrompt, level === "strict" ? STRICT_GUIDANCE : SMALL_GUIDANCE];
+    const systemPrompt = [...event.systemPrompt, ...sent(ctx, `thin-main:${level}`, [level === "strict" ? STRICT_GUIDANCE : SMALL_GUIDANCE])];
     if (level !== "small" || event.reason !== "prompt" || !event.prompt.trim()) return { systemPrompt };
     // The standing instruction already covers a small task. Classify the request, not the UI's list of operating steps.
     return delegationHint(superModeTask(event.prompt)).then(message =>
