@@ -154,7 +154,7 @@ const MAX_CHECK_OUTPUT = 64 * 1024;
 export async function runDeclaredCheck({ command, cwd, checkBinding }: DeclaredCheck, signal: AbortSignal, timeoutMs = CHECK_RUN_TIMEOUT_MS): Promise<SessionRun | undefined> {
   const dirs = commandDirs(command, cwd);
   // The guard also admits these per call (one build at a time, a notice before the live server stops): leave them to the Bash tool.
-  if (process.platform === "win32" || !dirs || liveRestartTarget(command) !== undefined || isHeavyBuildCommand(command)
+  if (process.platform === "win32" || !dirs || liveRestartTarget(command) !== undefined || isHeavyBuildCommand(command, cwd)
     || matchUserEgoAppCdp(command, readUserEgoDevToolsPort) || matchBlockedCommand(command, { cwd, isSessionRepository: () => true })) return undefined;
   signal.throwIfAborted();
   const startedAt = Date.now();

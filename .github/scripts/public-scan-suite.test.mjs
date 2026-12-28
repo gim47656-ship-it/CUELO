@@ -17,6 +17,8 @@ const env = {
 };
 // Assembled at run time: the published source must not contain a refused string itself.
 const BAD = `const p = '${["", "home", "u", "x"].join("/")}';\n`;
+// ci-local's status for files that the scan rejects: git_finalize stops the other checks and does not rerun it. A tool error stays 1.
+const FOUND = 65;
 
 function repo(files) {
   if (".publicignore" in files) {
@@ -44,7 +46,7 @@ test("a staged personal path is refused even when the working copy is clean; sta
   try {
     r.write("lib/a.txt", "clean\n");
     const refused = r.scan();
-    assert.equal(refused.code, 1);
+    assert.equal(refused.code, FOUND);
     assert.match(refused.out, /lib\/a\.txt:1: user folder in a path/);
     r.git("add", "lib/a.txt");
     assert.equal(r.scan().code, 0);
@@ -64,7 +66,7 @@ test("the staged denylist checks generated public strings without printing a mat
     mkdirSync(join(home, ".config/git"), { recursive: true });
     writeFileSync(join(home, ".config/git/ignore"), "lib/bytes.ts\n");
     const refused = r.scan({ HOME: home });
-    assert.equal(refused.code, 1);
+    assert.equal(refused.code, FOUND);
     assert.match(refused.out, /\.publicdeny matched "lib\/bytes\.ts"/);
     assert.doesNotMatch(refused.out, /fixture|notes\.md|local\.txt/i);
     r.git("add", "lib/bytes.ts");
@@ -93,7 +95,7 @@ test("finalize scans the proposed checkout, including new files, without staging
     r.write("lib/new.ts", "fixturexyzq\n");
     r.write(".git/info/exclude", "/lib/new.ts\n");
     const refused = r.scan(finalize);
-    assert.equal(refused.code, 1);
+    assert.equal(refused.code, FOUND);
     assert.match(refused.out, /\.publicdeny matched "lib\/new\.ts"/);
     assert.doesNotMatch(refused.out, /lib\/bytes\.ts/);
     assert.deepEqual(index(), staged);
@@ -102,7 +104,7 @@ test("finalize scans the proposed checkout, including new files, without staging
     r.write("test-home/.config/git/ignore", "lib/new.ts\n");
     const intent = index();
     const excluded = r.scan({ ...finalize, HOME: home, XDG_CONFIG_HOME: "" });
-    assert.equal(excluded.code, 1);
+    assert.equal(excluded.code, FOUND);
     assert.match(excluded.out, /\.publicdeny matched "lib\/new\.ts"/);
     assert.deepEqual(index(), intent);
     assert.match(r.scan().out, /\.publicdeny matched "lib\/bytes\.ts"/);
@@ -116,7 +118,7 @@ test("finalize checks changed bytes even if the checkout marks a path assume-unc
     r.git("update-index", "--assume-unchanged", "lib/bytes.ts");
     r.write("lib/bytes.ts", "fixtureabcd\n");
     const result = r.scan({ OMP_FINALIZE_RUN_ID: "publication-candidate" });
-    assert.equal(result.code, 1);
+    assert.equal(result.code, FOUND);
     assert.match(result.out, /\.publicdeny matched "lib\/bytes\.ts"/);
     assert.equal(r.scan().code, 0);
   } finally { r.done(); }
@@ -148,7 +150,7 @@ test("finalize retains absent sparse files and skips an uninitialized gitlink di
     rmSync(join(r.dir, "lib/sparse.ts"));
     const finalize = { OMP_FINALIZE_RUN_ID: "publication-candidate" };
     const refused = r.scan(finalize);
-    assert.equal(refused.code, 1);
+    assert.equal(refused.code, FOUND);
     assert.match(refused.out, /lib\/sparse\.ts:1: user folder in a path/);
     r.write(".publicignore", "/.publicdeny\n/lib/sparse.ts\n");
     const clean = r.scan(finalize);
@@ -165,7 +167,7 @@ test("the staged .publicignore decides the selection, not the working copy", () 
   const r = repo({ ".publicignore": "/doc/\n", ".github/workflows/publish-public.yml": "", "lib/leak.txt": BAD });
   try {
     r.write(".publicignore", "/doc/\n/lib/leak.txt\n");
-    assert.equal(r.scan().code, 1);
+    assert.equal(r.scan().code, FOUND);
     r.write(".publicignore", "/doc/\n");
     r.git("add", ".publicignore");
     r.write(".publicignore", "/doc/\n");
@@ -216,7 +218,7 @@ test("a tracked path the archive omits (export-ignore) is not scanned and does n
     r.write("lib/kept.txt", BAD);
     r.git("add", "lib/kept.txt");
     const refused = r.scan();
-    assert.equal(refused.code, 1);
+    assert.equal(refused.code, FOUND);
     assert.match(refused.out, /lib\/kept\.txt:1: user folder in a path/);
     assert.doesNotMatch(refused.out, /tool error/);
   } finally { r.done(); }
@@ -233,12 +235,32 @@ test("odd published file names are all scanned: newline, leading dash, space, no
       r.write(name, BAD);
       r.git("add", "--", name);
       const refused = r.scan();
-      assert.equal(refused.code, 1, `${JSON.stringify(name)} must be scanned`);
+      assert.equal(refused.code, FOUND, `${JSON.stringify(name)} must be scanned`);
       assert.match(refused.out, /user folder in a path/);
       assert.doesNotMatch(refused.out, /tool error/);
       r.write(name, "clean\n");
       r.git("add", "--", name);
     }
+  } finally { r.done(); }
+});
+
+test("addresses are found anywhere in a line, and a long base64 line without one does not hold the scan up", { timeout: 60_000 }, () => {
+  const at = "@", long = "QUJD".repeat(100_000);
+  const r = repo({
+    ".publicignore": "/doc/\n", ".github/workflows/publish-public.yml": "", "lib/wasm.ts": `${long}\n`,
+    "lib/ok.txt": `git${at}github.com:o/r a${at}example.com node${at}24.0.1 ${at}types/node a${at}example.com${at}corp.io\n`,
+  });
+  try {
+    // Two minutes for four such lines before 2026-12-29.
+    const clean = r.scan();
+    assert.equal(clean.code, 0, clean.out);
+    r.write("lib/wasm.ts", `${long}\n${long};me${at}corp.io;${long}\n`);
+    r.write("lib/ok.txt", `xgit${at}github.com\n`);
+    r.git("add", "lib");
+    const refused = r.scan();
+    assert.equal(refused.code, FOUND);
+    assert.match(refused.out, /lib\/wasm\.ts:2: e-mail address/);
+    assert.match(refused.out, /lib\/ok\.txt:1: e-mail address/);
   } finally { r.done(); }
 });
 
@@ -266,7 +288,7 @@ test("a tracked file the mirror's git add -A drops because .gitignore ignores it
     assert.match(clean.out, /2 gitignored/);
     r.write("lib/kept.txt", BAD);
     r.git("add", "lib/kept.txt");
-    assert.equal(r.scan().code, 1);
+    assert.equal(r.scan().code, FOUND);
   } finally { r.done(); }
 });
 
@@ -279,7 +301,7 @@ test("a staged gitlink (submodule pointer) is skipped, not reported as a missing
     assert.doesNotMatch(result.out, /tool error/);
     r.write("lib/kept.txt", BAD);
     r.git("add", "lib/kept.txt");
-    assert.equal(r.scan().code, 1);
+    assert.equal(r.scan().code, FOUND);
   } finally { r.done(); }
 });
 
@@ -300,7 +322,7 @@ test("only the extracted tree's own .gitignore files drop a file: user, config a
       const r = repo({ ".publicignore": "/doc/\n", ".github/workflows/publish-public.yml": "", "lib/leak.txt": BAD });
       try {
         const refused = r.scan(extra);
-        assert.equal(refused.code, 1, `${label}: ${refused.out}`);
+        assert.equal(refused.code, FOUND, `${label}: ${refused.out}`);
         assert.match(refused.out, /lib\/leak\.txt:1: user folder in a path/, label);
       } finally { r.done(); }
     }
@@ -314,7 +336,7 @@ test("a nested .gitignore with a negation pattern behaves as git does", () => {
   });
   try {
     const refused = r.scan();
-    assert.equal(refused.code, 1);
+    assert.equal(refused.code, FOUND);
     assert.match(refused.out, /sub\/keep\.txt:1: user folder in a path/);
     assert.doesNotMatch(refused.out, /sub\/drop\.txt/);
     assert.match(refused.out, /1 gitignored/);

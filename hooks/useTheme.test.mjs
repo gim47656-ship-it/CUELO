@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import test, { after } from "node:test";
 import { mock } from "bun:test";
 
 // The theme store is module-global and the store is exercised through the same
@@ -82,6 +82,17 @@ function setWindow({ systemDark }) {
     innerHeight: 800,
   };
 }
+
+// bun runs the test files in one process: without this, later files mount their components on the stubs.
+const react = { ...(await import("react")) };
+const globals = ["document", "localStorage", "window"].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+after(() => {
+  mock.module("react", () => react);
+  for (const [key, descriptor] of globals) {
+    if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+    else delete globalThis[key];
+  }
+});
 
 mock.module("react", () => ({
   useCallback: (fn) => fn,

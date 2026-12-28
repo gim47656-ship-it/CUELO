@@ -111,6 +111,8 @@ export const WORKER_SOURCE = String.raw`
 const fs = require("node:fs");
 const { spawn } = require("node:child_process");
 const job = JSON.parse(process.argv[1]);
+// An analyze takes about 100 s on 2.5 cores while someone works on this PC. Its processes inherit the lowest priority.
+try { require("node:os").setPriority(19); } catch {}
 const log = (line) => { try { fs.appendFileSync(job.logPath, new Date().toISOString() + " " + line + "\n"); } catch {} };
 const release = () => {
   try {

@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs";
-import { devNull, tmpdir } from "node:os";
+import { devNull, tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import type { Effort } from "@oh-my-pi/pi-ai";
 import { chainOf, commandDirs, coveredBlobs, markDuplicates, MAX_WORK_UNIT_CALLS, MAX_WORK_UNIT_REVIEW_SECONDS, nextReview, openSessionChains, ReviewerCallError, runGate, runResolve, runReview, spawnExec, workUnitReviews, type Lane, type ReviewDeps, type ReviewInput } from "../lib/cross-review";
@@ -508,7 +508,7 @@ test.each(["delta", "initial"] as const)("shared ledger prevents concurrent %s r
   }
   const lockId = kind === "delta" ? parent.reviewId : `initial\0${f.deps.sessionId}\0${realpathSync(f.cwd)}\0a.ts`;
   const key = createHash("sha256").update(`${realpathSync(f.ledger)}\0${lockId}`).digest("hex");
-  const path = join(dirname(f.ledger), `.cross-review-${key}`);
+  const path = join("/tmp", `cuelo-review-locks-${userInfo().uid}`, key);
   const alias = `${f.deps.snapshotRoot}/ledger-alias`;
   symlinkSync(dirname(f.ledger), alias, "junction");
   f.deps.reviewLedgerPath = join(alias, "ledger.jsonl");

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { devNull, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { devNull, homedir, tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
 import { commandDirs, coveredBlobs, runGate, runResolve, runReview, spawnExec, type ResolveInput, type ReviewInput, type RunDeclaredCheck, type SessionRun } from "../lib/cross-review";
 import { collectSessionRuns, OWN_CHECK_ENTRY, runDeclaredCheck } from "../cross-review";
 import { createRoutingLedger, readCrossReviewRecords } from "../lib/routing-ledger";
@@ -177,12 +177,13 @@ test("2: symlinked check directory outside the repo is refused, including after 
 
 test.each([
   ["absolute cd declared and run from outside", (cwd: string) => `cd ${cwd} && bash check.sh`, "outside"],
+  ["home-relative cd declared and run from outside", (cwd: string) => `cd ~/${relative(homedir(), cwd)} && bash check.sh`, "outside"],
   ["relative cd declared, bare command run in the repository", () => "cd repo && bash check.sh", "root"],
   ["cd into a subdirectory", () => "cd repo/work && bash check.sh", "outside"],
   ["cd into a subdirectory, bare command run there", () => "cd repo/work && bash check.sh", "work"],
 ] as const)("2: a session outside the repository can declare and run a check: %s", async (_mode, declare, where) => {
   // A space above the repository must not matter to a relative cd.
-  const r = fixture(_mode.startsWith("absolute") ? undefined : "cross review 411-");
+  const r = fixture(/^(?:absolute|home)/.test(_mode) ? undefined : "cross review 411-");
   const outside = dirname(r.cwd);
   for (const path of ["check.sh", "work/check.sh"]) r.put(path, "exit 0\n");
   const declared = declare(r.cwd);

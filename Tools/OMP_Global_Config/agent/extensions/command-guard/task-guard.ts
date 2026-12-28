@@ -249,17 +249,20 @@ export function readGuardField(block: string, name: string): string | undefined 
 export const WORK_CLASSES = ["feature", "maintenance", "diagnostic"] as const;
 const PURPOSES = ["primary", "rework"] as const;
 
+const GUARD_FIELD = "[\\t ]*(?:WORK_CLASS|PURPOSE|BLOCKS_PRIMARY|PRIMARY_DELIVERABLE|OWNED_PATHS|FINDING_ID|USER_REQUEST)[\\t ]*:[^\\r\\n]*";
+const FIELD_LINE = new RegExp(`^${GUARD_FIELD}$`, "i");
+// 2026-12-22에 표지의 콜론이 빠지거나, 뒤에 제목이 붙거나, 표지가 없어 같은 발주가 일곱 번 거절됐다. 그중 여섯 번은 OWNED_PATHS 줄이 있었다.
+const LOOSE_MARKER = new RegExp(`^(?:[\\t ]*TASK_GUARD\\b[^\\r\\n]*\\r?\\n\\s*)?(?=(?:${GUARD_FIELD}\\r?\\n)*[\\t ]*OWNED_PATHS[\\t ]*:)`, "im");
+
 /**
  * TASK_GUARD marker 바로 뒤에서 연속된 정본 필드만 읽는다. LLM이 빈 줄 없이
  * character marker나 과제 본문을 이어 붙여도 그 후속 본문은 guard 블록이 아니다.
  * SpawnGuard와 task 발주의 블록 경계는 이 함수가 정한다.
  */
 export function extractGuardBlock(task: string): { block: string; span: { start: number; end: number } } | null {
-  const marker = /^\s*TASK_GUARD\s*:\s*$/im.exec(task);
+  const marker = /^\s*TASK_GUARD\s*:\s*$/im.exec(task) ?? LOOSE_MARKER.exec(task);
   if (!marker) return null;
 
-  const fieldLine =
-    /^[\t ]*(?:WORK_CLASS|PURPOSE|BLOCKS_PRIMARY|PRIMARY_DELIVERABLE|OWNED_PATHS|FINDING_ID|USER_REQUEST)[\t ]*:[^\r\n]*$/i;
   let cursor = marker.index + marker[0].length;
   if (task[cursor] === "\r") cursor += 1;
   if (task[cursor] === "\n") cursor += 1;
@@ -271,7 +274,7 @@ export function extractGuardBlock(task: string): { block: string; span: { start:
     const contentEnd = physicalEnd > cursor && task[physicalEnd - 1] === "\r"
       ? physicalEnd - 1
       : physicalEnd;
-    if (!fieldLine.test(task.slice(cursor, contentEnd))) break;
+    if (!FIELD_LINE.test(task.slice(cursor, contentEnd))) break;
     blockEnd = contentEnd;
     cursor = newline === -1 ? task.length : newline + 1;
   }

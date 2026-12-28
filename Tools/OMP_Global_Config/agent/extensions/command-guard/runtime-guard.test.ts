@@ -58,7 +58,7 @@ function createGuardHarness(
   createCommandGuard({
     ownershipOutsideLog: options.outsideLog ?? join(OUTSIDE_LOG_DIR, "default.jsonl"),
     buildResourceReaders: options.buildResourceReaders,
-    buildReservationStore: options.buildReservationStore ?? { reserve: () => undefined },
+    buildReservationStore: options.buildReservationStore ?? { reserve: () => undefined, release: () => {} },
   })(pi as never);
   let sessionId = options.sessionId ?? "runtime-guard-session";
   const runningJobs = options.runningJobs;
@@ -158,6 +158,17 @@ test("a cell without a deadline, or one longer than a review round, may run the 
   expect(await harness.emit("tool_call", { toolName: "cross_review", toolCallId: "g-inner", parentToolCallId: "inner", input: {} })).toMatchObject({ block: true });
 });
 
+test("a cell whose own code calls a gate runs without a deadline; one inside a short cell still cannot", async () => {
+  const harness = createGuardHarness();
+  const input = { language: "py", code: "r = await tool.git_finalize({})", timeout: 120 };
+  const gate = (parentToolCallId: string) => harness.emit("tool_call", { toolName: "git_finalize", toolCallId: `g-${parentToolCallId}`, parentToolCallId, input: {} });
+  expect(await harness.emit("tool_call", { toolName: "eval", toolCallId: "cell", input })).toEqual({ input: { ...input, timeout: 0 } });
+  expect(await gate("cell")).toBeUndefined();
+  await harness.emit("tool_call", { toolName: "eval", toolCallId: "short", input: { language: "py", code: "1" } });
+  expect(await harness.emit("tool_call", { toolName: "eval", toolCallId: "nested", parentToolCallId: "short", input })).toBeUndefined();
+  expect(await gate("nested")).toMatchObject({ block: true, reason: expect.stringContaining("[EvalGateGuard]") });
+});
+
 test("an eval ID survives the call's end, a call dispatched under eval passes the origin on, and the set drops the oldest past 1000", async () => {
   const harness = createGuardHarness();
   const gate = (parentToolCallId: string) => harness.emit("tool_call", { toolName: "git_integrate", toolCallId: `g-${parentToolCallId}`, parentToolCallId, input: {} });
@@ -229,6 +240,39 @@ test("separate guard sessions atomically reserve the build start and expire the 
   expect(refused.reason).toContain("예약 session=first cwd=/work/first");
   now += BUILD_RESERVATION_MS;
   expect(await second.emit("tool_call", event)).toBeUndefined();
+});
+
+test("a finished build frees the next one at once; a build still running in the background keeps its reservation", async () => {
+  const directory = await mkdtemp(join(OUTSIDE_LOG_DIR, "build-release-"));
+  const readers: BuildResourceReaders = {
+    listPids: () => [],
+    readFile: () => `MemAvailable: ${MIN_BUILD_AVAILABLE_BYTES / 1024} kB\n`,
+    readLink: () => { throw new Error("no processes"); },
+    currentPid: 999,
+    log: () => { throw new Error("probe should succeed"); },
+  };
+  let now = 1700000000000;
+  const session = (sessionId: string) => createGuardHarness({
+    sessionId, buildResourceReaders: readers, buildReservationStore: createBuildReservationStore(directory, () => now),
+  });
+  const first = session("first");
+  const second = session("second");
+  const build = (toolCallId: string, command = "next build") => ({ toolName: "bash", toolCallId, input: { command } });
+  const end = (harness: typeof first, toolCallId: string, details: unknown) => harness.emit("tool_result", { ...build(toolCallId), isError: false, content: [], details });
+  expect(await first.emit("tool_call", build("a", "next build && echo 'A&B'"))).toBeUndefined();
+  await end(first, "a", { async: { state: "running", jobId: "sh-1" } });
+  expect(await second.emit("tool_call", build("b"))).toMatchObject({ block: true });
+  await end(first, "a", { exitCode: 1 });
+  expect(await second.emit("tool_call", build("b"))).toBeUndefined();
+  // A call a later guard refuses ends without a tool_result.
+  await second.emit("tool_execution_end", { toolName: "bash", toolCallId: "b", isError: true, result: {} });
+  // A build the command itself leaves behind (`&`) is not over when the call ends.
+  for (const command of ["(next build > /tmp/log 2>&1) & sleep 0.3", "bash -c 'next build > /tmp/log 2>&1 &'"]) {
+    expect(await first.emit("tool_call", build("c", command))).toBeUndefined();
+    await end(first, "c", { exitCode: 0 });
+    expect(await second.emit("tool_call", build("d"))).toMatchObject({ block: true });
+    now += BUILD_RESERVATION_MS;
+  }
 });
 
 for (const command of [

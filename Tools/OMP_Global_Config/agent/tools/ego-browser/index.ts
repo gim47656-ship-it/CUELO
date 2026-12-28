@@ -267,6 +267,9 @@ const page = task.page("p1");
 }
 
 const BODY_FAILURE_PREFIX = "cuelo-ego-body-failure: ";
+/** 공식 CLI는 스크립트를 모듈로 돌린다. 본문은 함수 안에 들어가므로 맨 앞에 적은 정적 import만 모듈 바깥 수준에 둔다. */
+const LEADING_IMPORTS = /^(?:\s*(?:\/\/[^\n]*\n|import\b\s*(?:[\w$*{][^;"'`()]*\bfrom\s*)?(?:"[^"\n]*"|'[^'\n]*')[ \t]*;?))+/;
+const HANDED_OFF = "TaskSpace는 닫지 않았다: `task.handOff()`로 사용자에게 넘겼다.";
 
 /**
  * 본문은 머리말과 다른 블록에서 돈다. 11-14~11-19 Linux 9세션이 ego 가이드 예제대로 첫 호출에
@@ -277,10 +280,12 @@ const BODY_FAILURE_PREFIX = "cuelo-ego-body-failure: ";
  * 본문은 `taskSpace`를 매개변수로 받는 안쪽 함수의 블록에서 돈다. 본문의 `const`·`let`·`var` 선언(`task`, `page`, `taskSpace` 포함)이
  * 머리말과 겹치지 않고, 대체 함수는 머리말 범위에 묶여 본문 선언에 흔들리지 않는다. 본문의 `return` 값은 Linux 앱 SDK에는 그대로 돌려주고,
  * 공식 ego lite에는 출력한다. 공식 Linux CLI(0.6.6.20)는 바깥 수준 `return`이 있으면 스크립트를 모듈로 못 읽어 `await`부터 SyntaxError를 낸다.
- * finish가 true면 스크립트가 던져도 공간을 정리한다.
+ * finish가 true면 스크립트가 던져도 공간을 정리한다. 공식 SDK에서는 본문이 `task.finish`로 이미 끝냈거나 `task.handOff`로 사용자에게 넘긴 공간을
+ * 다시 닫지 않는다(끝낸 공간에는 없는 공간이라고, 넘긴 공간에는 사용자 차례라고 던진다).
  */
 export function buildScript(name: string, profile: EgoProfile, body: string, finish: boolean, host: EgoHost = "official", reportFailure = false): string {
-  const prelude = `${buildPrelude(name, profile, host)}const __egoTask = task;
+  const imports = host === "official" ? LEADING_IMPORTS.exec(body)?.[0] ?? "" : "";
+  const prelude = `${imports && `${imports}\n`}${buildPrelude(name, profile, host)}const __egoTask = task;
 const __egoTaskSpace = typeof taskSpace === "function" ? taskSpace : undefined;
 const __egoNamedTaskSpace = (nameOrId, ...rest) => typeof nameOrId === "string" && rest.every((value) => value === undefined || (typeof value === "object" && value !== null && Object.values(value).every((option) => option === undefined)))
   ? Promise.resolve(__egoTask)
@@ -289,13 +294,20 @@ const __egoNamedTaskSpace = (nameOrId, ...rest) => typeof nameOrId === "string" 
   const result = host === "official"
     ? "const __egoReturned = await __egoUserScript(__egoNamedTaskSpace);\nif (__egoReturned !== undefined) console.log(__egoReturned);"
     : "return await __egoUserScript(__egoNamedTaskSpace);";
-  const bodyCall = `const __egoUserScript = async (taskSpace) => {\n{\n${body}\n}\n};\n${result}`;
+  const bodyCall = `const __egoUserScript = async (taskSpace) => {\n{\n${body.slice(imports.length)}\n}\n};\n${result}`;
   const run = reportFailure
     ? `try {\n${bodyCall}\n} catch (error) { __egoFailure = { error }; throw error; }\n`
     : bodyCall;
-  const finishCall = `await task.finish({ keep: [] });${reportFailure ? " __egoClosed = true;" : ""}`;
+  const finishCall = `await task.finish({ keep: [] }); __egoEnded = "finish";`;
   const scoped = !finish ? run
-    : host === "official" ? `try {\n${run}\n} finally {\n  ${finishCall}\n}\n`
+    : host === "official" ? `for (const method of ["finish", "handOff"]) {
+  const end = task[method]?.bind(task);
+  if (end) task[method] = async (...args) => { const ended = await end(...args); __egoEnded = method; return ended; };
+}
+try {\n${run}\n} finally {
+  if (!__egoEnded) await task.finish({ keep: [] });
+  if (__egoEnded === "handOff") console.log(${JSON.stringify(HANDED_OFF)});
+}\n`
     : `let __egoBodyFailed = false;
 try {
   ${run}
@@ -311,18 +323,18 @@ try {
   }
 }
 `;
-  if (!reportFailure) return `${prelude}${scoped}\n`;
+  if (!reportFailure) return `${prelude}let __egoEnded;\n${scoped}\n`;
   // Report only the terminal body exception. A startup/cleanup failure has no
   // record; keeping the original stack in it also preserves SDK diagnostics.
-  return `${prelude}let __egoFailure, __egoClosed = false;
+  return `${prelude}let __egoFailure, __egoEnded;
 try {
   ${scoped}
 } catch (error) {
-  if (__egoFailure && Object.is(error, __egoFailure.error) && (!${finish} || __egoClosed)) {
+  if (__egoFailure && Object.is(error, __egoFailure.error) && (!${finish} || __egoEnded)) {
     const diagnostic = error?.stack || error?.message || String(error);
     const value = error === null || (typeof error !== "object" && typeof error !== "function");
     const code = typeof error?.error_code === "string" ? error.error_code : undefined;
-    const stack = ${JSON.stringify(BODY_FAILURE_PREFIX)} + JSON.stringify({ diagnostic, value, code, finished: __egoClosed });
+    const stack = ${JSON.stringify(BODY_FAILURE_PREFIX)} + JSON.stringify({ diagnostic, value, code, finished: __egoEnded === "finish" });
     throw Object.assign(new Error(stack), { stack });
   }
   throw error;
@@ -362,7 +374,7 @@ export function isUnavailable(error: unknown): boolean {
   return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT";
 }
 
-type EgoOutcome = { scriptError: true } | { refused: { by: "ego-profile" | "ego-user-control" } };
+type EgoOutcome = { scriptError: true; ran?: false } | { refused: { by: "ego-profile" | "ego-user-control" } };
 
 export interface EgoRun {
   text: string;
@@ -390,7 +402,9 @@ export function misuseHint(raw: string, host: EgoHost = "official"): string {
   if (global) hints.push(`스크립트 본문은 Node에서 돈다. 페이지의 \`${global}\`는 \`page.evaluate(...)\` 안에서만 쓴다(주소는 \`await page.evaluate('location.href')\`).`);
   const missing = /TypeError: page\.([\w$]+) is not a function/.exec(raw)?.[1];
   if (missing === "cdp" && host === "linux") hints.push("Linux ego의 `page`에는 `cdp`가 없다. raw CDP는 전역 `cdp(method, params)`로 부른다(TaskSpace 탭에 적용된다). Linux ego 앱에는 `Page.printToPDF`가 없다.");
-  else if (missing) hints.push(`\`page\`에는 \`${missing}\`가 없다. 요소 입력·클릭은 \`page.locator('@N' 또는 CSS 선택자)\`의 \`click\`·\`fill\`·\`press\`로 하고, 다른 API는 도구 설명의 ego-browser 가이드에서 이름을 확인한 뒤 쓴다.`);
+  else if (missing && host === "linux") hints.push(`\`page\`에는 \`${missing}\`가 없다. 요소 입력·클릭은 \`page.locator('@N' 또는 CSS 선택자)\`의 \`click\`·\`fill\`·\`press\`로 하고, 다른 API는 도구 설명의 ego-browser 가이드에서 이름을 확인한 뒤 쓴다.`);
+  // 공식 SDK(0.6.6.20)의 Page에는 locator가 없다. 예전 안내가 그 이름을 권해 같은 실패가 되풀이됐다.
+  else if (missing) hints.push(`\`page\`에는 \`${missing}\`가 없다. 선택자(CSS나 snapshot의 \`@N\`)를 바로 넘긴다: \`page.click(선택자)\`, \`page.fill(선택자, 글)\`, \`page.press(선택자, 키)\`, dblclick, hover, focus, selectOption, setInputFiles. 보기와 기다리기는 snapshot, screenshot, evaluate, waitForSelector, waitForFunction, waitForTimeout이다.`);
   if (host === "linux" && raw.includes("SyntaxError: Cannot use import statement outside a module")) {
     hints.push('Linux scripts run in a Node async function, not a module. Use `const fs = await import("node:fs")` instead of a static import. Do not replay side effects from earlier calls.');
   }
@@ -403,18 +417,34 @@ export function misuseHint(raw: string, host: EgoHost = "official"): string {
   return hints.length ? `\n${hints.join("\n")}` : "";
 }
 
-const USER_CONTROL = /^The user has taken control of this task space(?:, so browser commands are paused\.| and ended the task, so it is no longer assigned to the agent and browser commands are paused\.)\r?\nThis is a hard stop,/;
+// SDK 판마다 문구가 다르다. 0.6.6.20은 「Control of this task space is with the user, …」로 시작한다.
+const USER_CONTROL = /^(?:The user has taken control of this task space(?:, so browser commands are paused\.| and ended the task, so it is no longer assigned to the agent and browser commands are paused\.)|Control of this task space is with the user, [^\r\n]*, so browser commands are paused\.)\r?\nThis is a hard stop,/;
 
 function prefixOutcome(outcome: EgoOutcome, reason: string): string {
-  return "refused" in outcome
-    ? `[refused by ${outcome.refused.by}] Not executed.\n${reason}`
-    : `[script error] The script threw; the tool itself worked.\n${reason}`;
+  if ("refused" in outcome) return `[refused by ${outcome.refused.by}] Not executed.\n${reason}`;
+  return `[script error] ${outcome.ran === false ? "The script does not parse, so nothing ran." : "The script threw; the tool itself worked."}\n${reason}`;
+}
+
+/** 스크립트가 파싱되지 않을 때 공식 CLI가 stderr에 남기는 전부. 모듈로 못 읽어 CommonJS로 다시 읽다 난 오류라 실제 원인을 말하지 않는다. */
+const UNPARSED = /^SyntaxError: [^\r\n]* at node:internal\/vm:\d+$/;
+
+/** 본문을 실행하지 않고 파싱만 해서 실제 문법 오류와 그 줄을 찾는다. 맨 앞 import는 `buildScript`가 본문 밖에 두므로 빈칸으로 바꾼다. */
+function syntaxError(body: string): string | undefined {
+  try {
+    const inside = body.replace(LEADING_IMPORTS, (imports) => imports.replace(/[^\n]/g, " "));
+    new Bun.Transpiler({ loader: "js" }).transformSync(`async () => {\n${inside}\n}`);
+  } catch (error) {
+    const first = ((error as AggregateError).errors?.[0] ?? error) as { message: string; position?: { line: number; lineText: string } | null };
+    const at = first.position && ` (line ${first.position.line - 1}: ${first.position.lineText.trim().slice(0, 200)})`;
+    return `SyntaxError: ${first.message}${at || ""}${/^\s*import\b/.test(first.position?.lineText ?? "") ? ". A static import works only at the top of the script; elsewhere use await import(...)." : ""}`;
+  }
 }
 
 type BodyFailure = { diagnostic: string; value: boolean; finished: boolean; code?: string };
 
+// 뒤에는 Node 판 표시(Linux 앱)나 종료 안내(공식 CLI 0.6.6.20)가 붙는다.
 function readBodyFailure(stderr: string): { failure: BodyFailure; stderr: string } | undefined {
-  const end = stderr.trimEnd().match(/(?:^|\r?\n)cuelo-ego-body-failure: ([^\r\n]+)(?:\r?\n(?:\r?\n)?Node\.js v[^\r\n]+)?$/);
+  const end = stderr.trimEnd().match(/(?:^|\r?\n)cuelo-ego-body-failure: ([^\r\n]+)(?:(?:\r?\n)+(?:Node\.js v[^\r\n]+|ego's nodejs process exited with code \d+\.))*$/);
   if (!end) return;
   let value: BodyFailure;
   try { value = JSON.parse(end[1]); } catch { return; }
@@ -733,12 +763,19 @@ async function runIntent(params: EgoBrowserParams, deps: EgoDeps, profile: EgoPr
   return done(automation, { result, finished: finish && result.code === 0 && !result.killed && !outcome, ...(outcome && { outcome }) });
 }
 
+/** 동작이 하나도 없는 intent는 아무 입력도 요청하지 않는다. */
+const isBlankIntent = (intent: unknown) => Array.isArray((intent as EgoIntent | null)?.actions) && (intent as EgoIntent).actions.length === 0;
+
 export async function runEgoBrowser(params: EgoBrowserParams, deps: EgoDeps, signal?: AbortSignal): Promise<EgoRun> {
-  if (params.intent !== undefined && params.script !== undefined) throw new Error("ego_browser: give either script or intent, not both.");
   const profile: EgoProfile = params.profile ?? "user";
   if (profile !== "user" && profile !== "verify") throw new Error(`ego_browser: profile은 "user" 또는 "verify"다: ${String(profile)}`);
-  if (params.intent !== undefined) return runIntent(params, deps, profile, signal);
-  if (!params.script || !params.script.trim()) throw new Error("ego_browser: script가 비어 있다.");
+  // 선택 항목을 모두 채워 보내는 모델이 있다. 빈 intent와 빈 script는 주지 않은 것으로 본다.
+  const scripted = !!params.script?.trim();
+  if (params.intent !== undefined && !(scripted && isBlankIntent(params.intent))) {
+    if (scripted) throw new Error("ego_browser: give either script or intent, not both.");
+    return runIntent(params, deps, profile, signal);
+  }
+  if (!params.script || !scripted) throw new Error("ego_browser: script가 비어 있다.");
   const host: EgoHost = deps.host ?? "official";
   const name = spaceName(deps.sessionId, profile);
   if (host === "linux" && profile === "verify") {
@@ -772,7 +809,8 @@ export async function runEgoBrowser(params: EgoBrowserParams, deps: EgoDeps, sig
   if (result.killed) {
     throw new Error(`ego_browser: ${Math.round(timeoutMs / 1000)}초 안에 끝나지 않아 중단했다(또는 취소됨). ${label}은 남아 있을 수 있다. 같은 공간에서 다시 시도하거나 finish: true로 정리한다.${body ? `\n${body}` : ""}`);
   }
-  const outcome = classifyExit(result, reported?.failure);
+  const unparsed = host === "official" && result.code === 1 && UNPARSED.test(result.stderr.trim());
+  const outcome: EgoOutcome | undefined = unparsed ? { scriptError: true, ran: false } : classifyExit(result, reported?.failure);
   if (result.code !== 0) {
     // 권한 팝업은 브라우저가 띄운 것이라 사용자만 처리할 수 있다(ego-browser skill 「User control and completion」).
     // 10-30 감사: 같은 스크립트 4회 재전송과 takeOverTaskSpace 우회 3회가 모두 실패했다.
@@ -781,11 +819,12 @@ export async function runEgoBrowser(params: EgoBrowserParams, deps: EgoDeps, sig
     const hint = /permission prompt for .+ has appeared/i.test(raw)
       ? "\n권한 팝업은 사용자가 허용·거부해야 한다. 같은 스크립트를 다시 보내거나 우회하지 않는다. `await task.handOff()`로 넘기고 사용자에게 무엇을 눌러야 하는지 알린 뒤, 사용자가 계속하라고 하면 이어 간다."
       : "";
-    const reason = `ego_browser: exit ${result.code}. ${label}${body ? `\n${body}` : ""}${hint}${misuseHint(raw, host)}`;
+    const shown = unparsed ? syntaxError(params.script) ?? body : body;
+    const reason = `ego_browser: exit ${result.code}. ${label}${shown ? `\n${shown}` : ""}${hint}${misuseHint(raw, host)}`;
     if (!outcome) throw new Error(reason);
     return { text: prefixOutcome(outcome, reason), spaceName: name, profile, finished: reported?.failure.finished ?? false, result, outcome };
   }
-  const finished = finish && !outcome;
+  const finished = finish && !outcome && !body.includes(HANDED_OFF);
   const text = `${label}${finished ? " — 정리됨" : ""}\n${body || "(출력 없음)"}`;
   return { text: outcome ? prefixOutcome(outcome, text) : text, spaceName: name, profile, finished, result, outcome };
 }

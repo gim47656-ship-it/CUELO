@@ -28,6 +28,8 @@ async function run(w: Awaited<ReturnType<typeof startWorker>>, argv:string[], cw
   return {out,err,code};
 }
 const readonly = `import errno,sys\nfor f in sys.argv[1:]:\n try: open(f,'ab')\n except OSError as e: assert e.errno==errno.EROFS,(f,e)\n else: sys.exit('unexpected writable path: '+f)`;
+// Only this process starts bwrap, so its bwrap children are the workspaces under test.
+const bwraps = () => new Set(Bun.spawnSync(['/usr/bin/pgrep','-P',String(process.pid),'-x','bwrap']).stdout.toString().split('\n').filter(Boolean));
 
 async function verifyScopeWorker() {
   if(process.platform!=='linux') return;
@@ -79,6 +81,16 @@ async function verifyScopeWorker() {
       const js=Bun.spawn({...spec,ipc:(msg:string)=>received.resolve(msg),serialization:'advanced',stdout:'ignore',stderr:'inherit',stdin:'ignore'});
       try { js.send(paths[0]); expect(await Promise.race([received.promise,js.exited.then(c=>{throw Error('JS exit '+c)})])).toBe('EROFS'); }
       finally { js.kill(); await js.exited; }
+      if (mode!=='directories') {
+        // No namespace init here: the command has to end although its client is still connected.
+        const held=await worker.launch(['/usr/bin/flock','-x','own/lock','/bin/sh','-c','echo ready; exec /bin/sleep 30'],f.cwd,f.env);
+        const client=Bun.spawn({...held,stdout:'pipe',stderr:'ignore',stdin:'ignore'});
+        expect(new TextDecoder().decode((await client.stdout.getReader().read()).value)).toContain('ready');
+        const outer=[...bwraps()];expect(outer).toHaveLength(1);
+        process.kill(Number(outer[0]),'SIGKILL');
+        expect(await client.exited).toBe(137);
+        expect(Bun.spawnSync(['/usr/bin/flock','-w','1',join(f.cwd,'own/lock'),'/bin/true']).exitCode).toBe(0);
+      }
     }
     const {ScopeAdmission}=await import('../agent/extensions/command-guard/scope-admission');
     const {bindScope,resumeScope}=await import(join(import.meta.dirname,'../../CUELO_Setup/linux/scope-runtime.mjs')); // private file: a literal path fails the mirror's type check
@@ -109,8 +121,7 @@ async function verifyScopeWorker() {
       const after=await bindScope('beta',{...spec,parent:b});await after.close();
       // A crashed worker frees its lease once namespace init is gone; the next call re-admits.
       const c=owner.register('Gamma',f.cwd,['own/']), d=owner.register('Delta',f.cwd,['own/']);
-      const bwraps=()=>new Set(Bun.spawnSync(['/usr/bin/pgrep','-P',String(process.pid),'-x','bwrap']).stdout.toString().split('\n').filter(Boolean));
-      // Only this process starts bwrap, so the single new child since `prior` is the worker under test.
+      // The single new child since `prior` is the worker under test.
       const killNew=(prior:Set<string>)=>{const fresh=[...bwraps()].filter(p=>!prior.has(p));expect(fresh).toHaveLength(1);process.kill(Number(fresh[0]),'SIGKILL');};
       const until=async(ok:()=>unknown,what:string)=>{for(const end=Date.now()+5000;!ok();await Bun.sleep(10))if(Date.now()>end)throw Error(`timed out waiting for ${what}`);};
       const before=bwraps();

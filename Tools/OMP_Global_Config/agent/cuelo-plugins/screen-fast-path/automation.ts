@@ -38,6 +38,8 @@ function withoutQuotedData(command: string, runner: string) {
 }
 const runsBrowser = (command: string) => BROWSER_LIB.test(withoutQuotedData(command, String.raw`${SHELL}|python[\d.]*|node|bun`))
   || BROWSER_RUN.test(withoutQuotedData(withoutPictureOpens(command), SHELL));
+// A cell that can run a program may name the browser in text.
+const SPAWNS = /\b(?:subprocess|child_process|pty)\b|\bos\s*\.\s*(?:system|popen|exec|spawn|posix_spawn)|\bspawn|\$\s*`/;
 const VM_REF = /@[\w-]+:e\d+\b/g;
 const VM_CALL = /(?:^|[\n;&|(`])([^\n;&|(`]*?)vm-desktop\.sh["']?[ \t]+([\w-]+)(?![\w=-])/g;
 // The rest of one shell command, quoted separators included.
@@ -56,7 +58,8 @@ const TEXT_IN = {
 // What scripts do to pictures, files and queries: `sheet.paste(im, (x, y))`, `shutil.move(a, b)`, `db.select(...)`. A window pastes with
 // named options and selects from its menu.
 const SCRIPT_CALL = /\bshutil\s*\.\s*move\s*\(|(?<!\bmenu\s*)\.\s*select\s*\(|\.\s*paste\s*\((?:[^(),{]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))+,\s*(?=[([\d]|(?:box|mask|pos\w*|xy|offset)\b)/g;
-const CALLS_DESKTOP = /\b(?:computer|desktop)\s*[.[]|\.run_bound\s*\(/;
+// `desktop` exists only as the argument of a computer.run callback; any other variable of that name is the cell's own.
+const callsDesktop = (bare: string) => /\bcomputer\s*[.[]|\.run_bound\s*\(/.test(bare) || /\bdesktop\s*[.[]/.test(bare) && /[{(,]\s*desktop\s*[,})]/.test(bare);
 // The code inside a template or an f-string. One value that is more than a plain expression makes the whole text count.
 const INNER = String.raw`(?:[^{}"'` + "`" + String.raw`\\]|\[(?:'\w*'|"\w*")\])*\}`;
 const TEMPLATE = { all: /\$\{/g, plain: new RegExp(String.raw`\$\{${INNER}`, "g") };
@@ -65,13 +68,18 @@ function inserted(text: string, { all, plain }: typeof TEMPLATE) {
   const values = text.match(plain) ?? [];
   return values.length === (text.match(all)?.length ?? 0) ? values.join(" ") : text;
 }
-// The calls a cell makes itself. Text counts too where the cell may run it as code. Otherwise one quoted word stays, as in
-// win['click'](x, y).
-function ownCalls(code: string, language: unknown) {
-  const direct = code.replace(/\?\.\s*(?=\()/g, "");
-  const runsText = CALLS_DESKTOP.test(code) || /(?<!\.)\b(?:eval|exec)\s*\(|\bFunction\s*\(/.test(code);
-  return (runsText ? direct : direct.replace(TEXT_IN[language === "py" ? "py" : "js"], text =>
-    text[0] === "`" ? inserted(text, TEMPLATE) : /^\w?f/i.test(text) ? inserted(text, F_STRING) : /^["']\w*["']$/.test(text) ? text : "''")).replace(SCRIPT_CALL, "");
+// The code a cell runs itself: comments, regular expressions and text are blanked, such as a path "native/desktop.ts" or notes naming a
+// browser. A name a call goes by stays, as in win['click'](x, y) or import("playwright").
+const NAMED_CALL = /[\w$)\]](?:\?\.)?\[\s*$|(?:\bfrom|\bimport\s*\(?|\b(?:require|import_module|__import__)\s*\()\s*$/;
+function bareCode(code: string, language: unknown) {
+  return code.replace(/\?\.\s*(?=\()/g, "").replace(TEXT_IN[language === "py" ? "py" : "js"], (text: string, at: number, all: string) =>
+    text[0] === "`" ? inserted(text, TEMPLATE) : /^\w?f/i.test(text) ? inserted(text, F_STRING)
+      : NAMED_CALL.test(all.slice(Math.max(0, at - 40), at)) ? text : "''");
+}
+// The calls a cell makes itself. Text counts too where the cell may run it as code.
+function ownCalls(code: string, bare: string) {
+  const runsText = callsDesktop(bare) || /(?<!\.)\b(?:eval|exec)\s*\(|\bFunction\s*\(/.test(bare);
+  return (runsText ? code.replace(/\?\.\s*(?=\()/g, "") : bare).replace(SCRIPT_CALL, "");
 }
 const TEXT = String.raw`(?:"[^"\\\n]*"|'[^'\\\n]*'|` + "`[^`$\\\\\\n]*`)";
 const FIELD = String.raw`(?:app|title|wait)\s*`;
@@ -80,15 +88,30 @@ const TARGET = new RegExp(String.raw`^(["'` + "`" + String.raw`]?\d+["'` + "`" +
 const VIEWERS = `${REMOTE.source}|${VM.source}`;
 // Kinds of viewer windows, matched against "app\ntitle". An RDP client on WinBoat's port of this PC shows the VM, not another PC.
 const KINDS = { winboat: String.raw`^[^\n]*(?:${VM.source})|^[^\n]*rdp[^\n]*\n(?:windows vm|(?:freerdp: ?)?(?:127\.0\.0\.1|localhost):473\d\d)$`, remote: String.raw`^[^\n]*(?:${REMOTE.source})` };
-// Dismissing a dialog only cancels it, and a page it has stopped cannot be read before that.
-const EGO_LOOK = /^(?:dismissDialog|\w*snapshot\w*|screenshot|title|url|textContent|innerText|inputValue|getAttribute|isVisible|isEnabled|isChecked|count|content|allTextContents|allInnerTexts)$/i;
-const EGO_PLAIN = /^(?:locator|getBy\w+|first|last|nth|waitFor|waitForSelector|waitForTimeout|waitForLoadState|waitForURL|log|stringify|slice|trim|join|map|filter|if|for|await|async|return|String|Number)$/;
+// What a script calls to look at a page. Dismissing a dialog only cancels it, and a page it has stopped cannot be read before that.
+const EGO_LOOK = /^(?:dismissDialog|\w*snapshot\w*|screenshot|title|url|info|text|textContent|innerText|inputValue|getAttribute|isVisible|isEnabled|isChecked|count|content|allTextContents|allInnerTexts|evaluate)$/i;
+// None of these sends input to a page: finding and waiting, opening an address, reading the DOM, handling values, saving what was read
+// and passing the TaskSpace between the agent and the user.
+const EGO_PLAIN = new Set(`locator first last nth waitFor waitForSelector waitForTimeout waitForLoadState waitForURL waitForFunction goto page
+  pages tabs userPage listTaskSpaces listSharedUserTabs takeOverTaskSpace takeOver handOff finish querySelector querySelectorAll getElementById
+  getElementsByClassName getElementsByTagName closest matches contains getComputedStyle getPropertyValue getBoundingClientRect getClientRects
+  getEntriesByType getEntriesByName elementFromPoint elementsFromPoint checkVisibility scrollTo scrollBy scrollIntoView
+  scrollIntoViewIfNeeded log error warn stringify parse slice trim join map filter find findIndex findLast some every includes startsWith
+  endsWith indexOf lastIndexOf split replace replaceAll match matchAll test forEach reduce sort reverse flat flatMap concat push at keys
+  values entries fromEntries from isArray has get add round floor ceil abs max min toFixed toString toISOString toLowerCase toUpperCase
+  toLocaleString padStart padEnd repeat now all race resolve then catch finally setTimeout parseInt parseFloat readFile readFileSync
+  writeFile writeFileSync copyFile copyFileSync mkdir mkdirSync existsSync statSync assert equal deepEqual ok if for while switch await async
+  return function of in typeof String Number Boolean Array Object Set Map Date RegExp Error Promise`.split(/\s+/));
+const EGO_ASSIGN = /[\w$\])]\s*\.\s*[\w$]+\s*(?:[-+*/%&|^]|\*\*|\|\||&&|\?\?)?=(?![=>])/;
+// A page of the agent's own test server or a local file. The user's own CUELO and AGY servers answer on this PC too.
+const ADDRESS = /\b(?:https?|file):\/\/(?!www\.w3\.org\/)(?:\[[\da-f:]+\])?[^\s"'`\\)>,\]]*/gi;
+const TEST_PAGE = /^(?:file:|https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::(?!(?:30141|3015[12])(?!\d))\d+)?(?:[/?#]|$))/i;
 type Environment = "remote" | "pixel" | "linux" | "winboat" | "web" | "shared";
 type Route = "ego-lite" | "AX" | "UIA" | "template" | "ocr" | "clipboard" | "general" | "bound";
 type Status = "verified" | "observed" | "miss" | "uncertain" | "stopped";
 type Log = (record: Record<string, unknown>) => void;
 type Call = { toolName: string; toolCallId: string; input: Record<string, unknown> };
-type Receipt = { route: Route; input: boolean; start: number; result?: string; key?: string; handle?: string; from?: Environment; guard?: { marker: string; lookup: string } };
+type Receipt = { route: Route; input: boolean; start: number; result?: string; key?: string; handle?: string; from?: Environment; guard?: { marker: string; lookup: string }; opensTest?: boolean };
 const isViewer = (env?: Environment) => env === "remote" || env === "winboat";
 const opaque = (lookup: string) => createHash("sha256").update(lookup).digest("hex");
 type Step = { type?: string; click?: string; clickTemplate?: string; verify?: string; verifyTemplate?: string; findTemplate?: string; waitChange?: boolean; waitMs?: number };
@@ -107,10 +130,17 @@ export function screenRequest(prompt: string) {
   return Boolean(environment(prompt) || SCREEN_REQUEST.test(prompt) || VISUAL.test(prompt));
 }
 
-// Read-only when every call is a known read or plain helper; anything unknown counts as input.
-function egoReads(script: string) {
-  const calls = Array.from(script.matchAll(/([\w$]+)\s*\(/g), m => m[1]);
-  return !/\]\s*\(/.test(script) && calls.some(name => EGO_LOOK.test(name)) && calls.every(name => EGO_LOOK.test(name) || EGO_PLAIN.test(name));
+// Every call must be a known look, a plain helper or a function the script itself defines; anything unknown counts as input. Without a look,
+// as when it only hands the TaskSpace over or lists tabs, a script shows nothing of a page either.
+function egoAct(script: string): "input" | "look" | "neither" {
+  const code = script.replace(/\bimport\s*\(\s*(["'`])node:[\w/]+\1\s*\)/g, "").replace(/\?\.\s*(?=\()/g, "");
+  const own = new Set(Array.from(code.matchAll(/\bfunction\s+([\w$]+)|(?<![\w$.])([\w$]+)\s*=\s*(?:async\b\s*)?(?:function\b|\([^()]*\)\s*=>|[\w$]+\s*=>)/g), m => m[1] ?? m[2]));
+  // Not the `text` of the selector button:has-text("…").
+  const calls = Array.from(code.matchAll(/(?<![:\w$-])([\w$]+)\s*\(/g), m => m[1]);
+  const known = calls.every(name => EGO_LOOK.test(name) || EGO_PLAIN.has(name) || /^getBy\w+$/.test(name) || own.has(name));
+  // page["click"](…) and (page.click)(…) hide the name.
+  if (!known || /\]\s*\(|\([^()]*\.[\w$]+\s*\)\s*\(/.test(code) || EGO_ASSIGN.test(code)) return "input";
+  return calls.some(name => EGO_LOOK.test(name)) ? "look" : "neither";
 }
 
 // Showing the user a saved picture in the desktop viewer replaces no browser. Drops those opens so the rest of the
@@ -178,6 +208,10 @@ export class Automation {
   private nearRemote: boolean;
   // The session has listed or looked at a remote viewer, so a variable of its kernel may hold that window.
   private viewerSeen: boolean;
+  // The session has called computer, so a variable of its kernel may hold a window.
+  private windowSeen: boolean;
+  // Per profile, whether its TaskSpace shows the agent's own test pages and local files only. Missing: not used yet.
+  private readonly testSpaces: Map<string, boolean>;
 
   constructor(prompt: string, private log: Log, previous?: Automation) {
     const frame = FRAME.test(prompt);
@@ -191,6 +225,8 @@ export class Automation {
     if (isViewer(this.env)) this.env = undefined;
     this.captures = before?.showsRemote ? { from: before.captures?.from ?? before.begun, until: this.begun } : before?.captures;
     this.viewerSeen = !!previous?.viewerSeen;
+    this.windowSeen = !!previous?.windowSeen;
+    this.testSpaces = new Map(previous?.testSpaces);
     this.attached = /<chrome-tab target=/.test(prompt);
     this.named = !!this.env && this.env !== "web";
   }
@@ -320,6 +356,19 @@ export class Automation {
     return this.finish(sent ? "uncertain" : "miss", routes);
   }
 
+  // Records what a script leaves open. Only opening a test page makes a space one: an address may also be text for a form of another site.
+  // True: the space showed something else, so it counts once the script has run through. Until then its input may have gone to that page.
+  private noteTestPage(profile: string, script: string) {
+    const addresses = script.match(ADDRESS);
+    const local = !!addresses?.every(address => TEST_PAGE.test(address));
+    const opens = script.search(/\b(?:goto|navigate)\b/);
+    const known = this.testSpaces.get(profile);
+    if (known && (local || !addresses && opens < 0)) return false;
+    const arrives = local && opens >= 0;
+    this.testSpaces.set(profile, arrives && known === undefined && egoAct(script.slice(0, opens)) !== "input");
+    return arrives;
+  }
+
   call(call: Call) { return this.guarded(call.toolCallId, () => this.route(call)); }
 
   private route({ toolName, toolCallId: id, input }: Call) {
@@ -327,28 +376,39 @@ export class Automation {
     if (toolName === "browser" && this.env && !relay) return blocked(LOCK);
     if (toolName === "computer" && (this.env || this.nearRemote)) return blocked(FAST);
     if (toolName === "ego_browser") {
-      if (this.env && !this.web && !this.movable) return blocked(LOCK);
-      const intent = input.intent as { targetId?: string } | undefined;
+      // Some models fill every optional field: an intent without actions beside a script asks for nothing.
+      const given = input.intent as { targetId?: string; actions?: unknown[] } | undefined;
+      const script = String(input.script ?? "");
+      const intent = script.trim() && Array.isArray(given?.actions) && !given.actions.length ? undefined : given;
+      const act = intent ? "input" : egoAct(script);
       const profile = String(input.profile ?? "user");
       const tab = intent?.targetId;
-      const list = /^\s*(?:console\.log\(\s*)?await listSharedUserTabs\(\)\s*\)?;?\s*$/.test(String(input.script));
-      if (this.profile && profile !== this.profile || this.tab && this.tab !== tab || this.env === "shared" && !tab && !list || /useSharedUserTab/.test(String(input.script))) return blocked(LOCK + " Use intent.targetId for a shared tab.");
-      const script = String(input.script ?? "");
-      const denied = this.start(id, "ego-lite", !list && (!!intent || !egoReads(script)), list ? { result: "list" } : {});
-      if (denied) return denied;
+      // Looking something up on the web replaces no window, and settles nothing about it either.
+      if (this.env && !this.web && !this.movable) return act === "input" ? blocked(LOCK) : undefined;
+      const list = act === "neither" && /\blistSharedUserTabs\s*\(/.test(script);
+      const switched = !!this.profile && profile !== this.profile && (this.named || this.frozen || !!this.tab);
+      if (/useSharedUserTab/.test(script) || !list && (switched || this.tab && this.tab !== tab || this.env === "shared" && !tab)) return blocked(LOCK + " Use intent.targetId for a shared tab.");
+      const denied = this.start(id, "ego-lite", act === "input", act === "neither" ? { result: "list" } : {});
+      // A list of the shared tabs chooses none of them.
+      if (denied || list) return denied;
+      this.pending!.opensTest = this.noteTestPage(profile, script);
       this.profile = profile;
       this.tab = tab;
-      this.env = tab || list ? "shared" : "web";
+      this.env = tab ? "shared" : "web";
       return;
     }
     if (toolName !== "eval" && toolName !== "bash") return;
     const code = String(toolName === "eval" ? input.code : input.command);
     if ((this.env || this.nearRemote || this.frozen) && NATIVE_INPUT.test(code)) return blocked(FAST);
-    if (this.env && !relay && (toolName === "bash" ? runsBrowser(code) : BROWSER.test(code))) {
+    const bare = toolName === "eval" ? bareCode(code, input.language) : code;
+    // command-guard lets a headless run through only with a stated reason, for what ego cannot do; it shows no page of the user's.
+    const headless = this.env === "web" && /\bCUELO_HEADLESS_REASON=["']?[^\s"']/.test(code) && /--headless\b/.test(code);
+    if (this.env && !relay && !headless && (toolName === "bash" ? runsBrowser(code) : BROWSER.test(SPAWNS.test(code) ? code : bare))) {
       return blocked(LOCK + " Use ego_browser only for web. To show the user a saved picture, run xdg-open in bash with the path written out, not in a variable.");
     }
     if (relay && toolName === "eval" && code.startsWith("// cuelo-ax ")) return blocked(LOCK);
-    if (relay && !/\b(?:computer|desktop)\s*[.[]/.test(code)) return;
+    const desktop = callsDesktop(bare);
+    if (relay && !desktop) return;
     if (toolName === "bash") {
       const calls = this.vmCalls(code);
       if (!calls.length) return;
@@ -376,15 +436,17 @@ export class Automation {
       if (!this.frameOnly) this.env = undefined;
     }
     if (code.startsWith("// cuelo-ax ")) return this.ax(id, input, code.slice(12));
-    const calls = ownCalls(code, input.language);
-    const desktop = CALLS_DESKTOP.test(code);
+    const calls = ownCalls(code, bare);
     if (desktop && isViewer(environment(code))) this.nearRemote = this.viewerSeen = true;
-    // Without a computer call a cell may still reach a window through a variable. Near a target every capture and input call counts
-    // as that, whatever it is called on. Input does for the rest of the session once a remote viewer came up.
-    const near = !!this.env || this.nearRemote;
-    const pixels = (desktop || near || /\b(?:win|w|ad|window|screen)\s*\??[.[]/.test(code)) && PIXELS.test(calls);
+    if (/\bcomputer\b/.test(bare)) this.windowSeen = true;
+    // Without a computer call a cell may still reach a window through a variable of an earlier cell. Near a target every capture and
+    // input call counts as that, whatever it is called on. Input does for the rest of the session once a remote viewer came up.
+    const near = this.nearRemote || !!this.env && this.windowSeen;
+    const pixels = (desktop || near || this.windowSeen && /\b(?:win|w|ad|window|screen)\s*\??[.[]/.test(bare)) && PIXELS.test(calls);
     const acts = (desktop || near || this.viewerSeen) && INPUT.test(calls);
     if (!desktop && !pixels && !acts) return;
+    // A list of windows shows and touches none of them.
+    if (!pixels && !acts && !/\bcomputer\s*(?:\?\.|[.[])(?!\s*windows\s*\()|\bdesktop\s*[.[]|\.run_bound\s*\(/.test(bare)) return;
     if (this.web && (!this.attached || pixels || acts)) return blocked(LOCK + " Use ego_browser.");
     if (/\.run_bound\s*\(/.test(code)) {
       const match = code.match(/^await ([^\n]+\.run_bound\(computer,\s*(\w+),[^\n]+\))\s*$/m);
@@ -482,8 +544,9 @@ export class Automation {
   private ax(id: string, input: Record<string, unknown>, json: string) {
     let p;
     try { p = JSON.parse(json); } catch { return blocked("Expected // cuelo-ax followed by JSON."); }
-    if (input.language !== "js" || !isId(p?.xid) || !isId(p.pid) || this.web || this.remote) return blocked(LOCK);
-    const inspect = p.action === "inspect";
+    const inspect = p?.action === "inspect";
+    // After web work of the agent's own a window may be looked at, not operated.
+    if (input.language !== "js" || !isId(p?.xid) || !isId(p.pid) || this.web && !(inspect && this.movable && this.profile) || this.remote) return blocked(LOCK);
     if (this.frameOnly && !inspect && p.action !== "verify") return blocked(FAST);
     if (!inspect && (this.env === "pixel" || !["press", "verify"].includes(p.action) || typeof p.verify !== "string" || !p.verify.trim() || (p.action === "press" && (typeof p.target !== "string" || !p.target.trim())))) return blocked(FAST);
     const conflict = this.conflict(`${p.xid}:${p.pid}`, p.action === "press");
@@ -520,8 +583,15 @@ export class Automation {
     const p = this.pending;
     if (!p || p.id !== id) return;
     const text = output();
-    const d = details as { automation?: {status: Status}; refused?: unknown; scriptError?: boolean; exitCode?: number } | undefined;
+    const d = details as { automation?: {status: Status}; refused?: unknown; scriptError?: boolean; ran?: boolean; exitCode?: number } | undefined;
     const failed = error || !!d?.scriptError || !!d?.exitCode;
+    if (p.route === "ego-lite" && !d?.refused) {
+      // A script that does not parse, refused arguments or no browser: nothing ran. A run that started names its TaskSpace.
+      if (d?.ran === false || error && /^ego_browser: /.test(text) && !/\bTaskSpace \S/.test(text)) return this.finish("miss", []);
+      if (p.opensTest && !failed) this.testSpaces.set(this.profile ?? "", true);
+      // On a test page the words are the page's own, and a failed script says itself where it stopped: nothing there needs a second look first.
+      if (!this.tab && this.testSpaces.get(this.profile ?? "")) return this.finish(d?.automation && d.automation.status !== "uncertain" ? d.automation.status : "observed");
+    }
     // Text a read shows ("access denied" in a dialog) is content; only failures and input receipts are verdicts.
     if (d?.refused || (failed || p.input) && STOP.test(text)) {
       return this.finish("stopped", undefined, d?.refused ? "PermissionDenied" : failed || p.route === "UIA" ? text : text.match(INTERVENED)?.[0]);

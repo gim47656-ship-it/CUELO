@@ -40,8 +40,9 @@ async function phase(category, name, body) {
     outcome = "success";
     return value;
   } catch (error) {
-    // tsc exits 2 on type errors; for ESLint 2 is a crash.
-    if (category === "gate" && (error.failure === "exit 1" || (name === "typecheck" && error.failure === "exit 2"))) error.finding = true;
+    // tsc exits 2 on type errors; for ESLint 2 is a crash. The public scan runs in this process and marks what it found by its message.
+    if (category === "gate" && (error.failure === "exit 1" || (name === "typecheck" && error.failure === "exit 2")
+      || error.message.startsWith("public content scan:"))) error.finding = true;
     throw error;
   } finally {
     if (checksFile) {
@@ -428,7 +429,8 @@ async function runCore(env, signal, shard) {
       ? process.env.CUELO_CI_CORE_FIRST : undefined;
     await runCoreQueue(runs, parallel, signal, first, async test => {
       const started = performance.now();
-      test.failure = await withTestScratch(env, test.name, (testEnv) => coreTest(test.file, test.log, testEnv, signal));
+      const testEnv = { ...env, OMP_DAEMON_DIR: join(env.OMP_DAEMON_DIR, test.name) };
+      test.failure = await withTestScratch(testEnv, test.name, (scratchEnv) => coreTest(test.file, test.log, scratchEnv, signal));
       test.seconds = ((performance.now() - started) / 1000).toFixed(1);
     });
     const failed = [];
@@ -726,6 +728,25 @@ async function runPrivateFiles(env, signal, installCache, runId) {
   } else console.log("skipped: .publicignore absent (public mirror): push path filter tests");
 }
 
+/** Ends the daemons, and whatever else a test left running, that were started with a daemon directory of this run. */
+async function stopProcessesUsing(directory) {
+  if (process.platform !== "linux") return;
+  const left = () => readdirSync("/proc").filter((pid) => {
+    if (!/^\d+$/.test(pid)) return false;
+    try {
+      const entry = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").find(e => e.startsWith("OMP_DAEMON_DIR="));
+      return entry !== undefined && `${entry}/`.startsWith(`OMP_DAEMON_DIR=${directory}/`);
+    } catch { return false; } // It ended meanwhile, or belongs to another user.
+  });
+  // Three seconds to end, then a kill. git_finalize kills an interrupted run after ten.
+  for (let pids, tries = 0; tries < 50 && (pids = left()).length; tries++) {
+    if (tries === 0 || tries >= 30) {
+      for (const pid of pids) try { process.kill(Number(pid), tries ? "SIGKILL" : "SIGTERM"); } catch { /* It ended meanwhile. */ }
+    }
+    await new Promise(done => setTimeout(done, 100));
+  }
+}
+
 async function main(args) {
   const selected = parseSuites(args);
   if (!selected.length) {
@@ -752,6 +773,10 @@ async function main(args) {
   const signals = process.platform === "win32" ? ["SIGINT", "SIGTERM"] : ["SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM"];
   const handlers = signals.map((name) => [name, () => stop(name)]);
   for (const [name, handler] of handlers) process.on(name, handler);
+  // The omp daemon moves to any newer build that connects, and the core a run installs is always the newest: without a directory
+  // of its own each run left the user's live daemon on files the run then deleted (32 times in five days, 2026-12-29).
+  const daemons = mkdtempSync(join(tmpdir(), "cuelo-daemon-"));
+  env.OMP_DAEMON_DIR = daemons;
   let preparedHarness;
   let harnessPreparationError;
   try {
@@ -799,8 +824,10 @@ async function main(args) {
       }
     }
   } finally {
-    for (const [name, handler] of handlers) process.removeListener(name, handler);
     if (preparedHarness) rmSync(preparedHarness.scratch, { recursive: true, force: true });
+    await stopProcessesUsing(daemons);
+    rmSync(daemons, { recursive: true, force: true });
+    for (const [name, handler] of handlers) process.removeListener(name, handler);
     console.log("\nCI-only checks not run here: next build, private-file job.");
   }
 }

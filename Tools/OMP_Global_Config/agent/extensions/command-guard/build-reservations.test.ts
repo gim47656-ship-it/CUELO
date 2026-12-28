@@ -22,6 +22,26 @@ test("back-to-back sessions refuse until the exact reservation expiry, then allo
   expect(first.reserve(owner)?.sessionId).toBe("second");
 });
 
+test("the end of the build call frees its reservation, and only its own", () => {
+  let now = 1700000000000;
+  const directory = join(root, "release");
+  const first = createBuildReservationStore(directory, () => now);
+  const second = createBuildReservationStore(directory, () => now);
+  const owner = { cwd: "/work/first", sessionId: "first" };
+  const other = { cwd: "/work/second", sessionId: "second" };
+  expect(first.reserve(owner, "call-1")).toBeUndefined();
+  first.release("call-2");
+  second.release("call-1");
+  expect(second.reserve(other, "call-3")?.sessionId).toBe("first");
+  first.release("call-1");
+  expect(second.reserve(other, "call-3")).toBeUndefined();
+  // The claim of call-3 expired and call-4 took over: its late end must not free the newer one.
+  now += BUILD_RESERVATION_MS;
+  expect(first.reserve(owner, "call-4")).toBeUndefined();
+  second.release("call-3");
+  expect(second.reserve(other, "call-5")?.sessionId).toBe("first");
+});
+
 test("independent OS processes claim one reservation, including reclaim of an expired revision", async () => {
   const directory = join(root, "concurrent");
   const old = createBuildReservationStore(directory, () => 1);

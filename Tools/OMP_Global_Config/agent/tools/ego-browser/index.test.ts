@@ -37,17 +37,38 @@ describe("runEgoBrowser script assembly", () => {
   });
 
   test("finish closes the space even when the script throws; without finish nothing is closed", async () => {
-    const execute = async (finish: boolean, body: string) => {
+    const execute = async (finish: boolean, body: string, report = false) => {
       const finished: unknown[] = [];
-      const task = { page: () => ({}), finish: async (options: unknown) => { finished.push(options); } };
-      const source = buildScript("n", "user", body, finish);
-      const outcome = await new Function("taskSpace", `return (async () => { ${source} })()`)(async () => task).then(() => "ok", (error: Error) => error.message);
+      const task = { page: () => ({}), handOff: async () => { finished.push("user"); }, finish: async (options: unknown) => { finished.push(options); } };
+      const source = buildScript("n", "user", body, finish, "official", report);
+      const outcome = await new Function("taskSpace", "console", `return (async () => { ${source} })()`)(async () => task, { log() {} }).then(() => "ok", (error: Error) => error.message);
       return { finished, outcome };
     };
     expect(await execute(true, "throw new Error('script failed')")).toEqual({ finished: [{ keep: [] }], outcome: "script failed" });
     expect(await execute(true, "const note = 1;")).toEqual({ finished: [{ keep: [] }], outcome: "ok" });
+    // The official SDK throws on a second finish, so a script that ended its space itself is left alone.
+    expect(await execute(true, "await task.finish({ keep: ['p1'] });")).toEqual({ finished: [{ keep: ["p1"] }], outcome: "ok" });
+    expect(await execute(true, "const task = await taskSpace('n'); await task.finish({ keep: [] }); throw new Error('later');")).toEqual({ finished: [{ keep: [] }], outcome: "later" });
+    // A space the user took over is not the script's to close, and an error after either end is still the script's own.
+    expect(await execute(true, "await task.handOff();")).toEqual({ finished: ["user"], outcome: "ok" });
+    for (const [end, closed] of [["finish", true], ["handOff", false]] as const) {
+      const { outcome } = await execute(true, `await task.${end}(); throw new Error('later');`, true);
+      expect(JSON.parse(outcome.slice("cuelo-ego-body-failure: ".length))).toMatchObject({ finished: closed, diagnostic: expect.stringContaining("later") });
+    }
     expect(await execute(false, "throw new Error('script failed')")).toEqual({ finished: [], outcome: "script failed" });
     expect(await execute(false, "const task2 = task; void task2;")).toEqual({ finished: [], outcome: "ok" });
+  });
+
+  test("static imports at the top of a script stay at module level; other text that looks like one is untouched", () => {
+    const lead = "// tools\nimport fs from 'node:fs';import { a as b } from \"x\"\nimport * as path from 'node:path';";
+    const source = buildScript("n", "user", `${lead}\nconsole.log(fs, b, path);`, true);
+    expect(source.startsWith(lead)).toBe(true);
+    expect(source.split("import ")).toHaveLength(4);
+    expect(() => new Bun.Transpiler({ loader: "js" }).transformSync(source)).not.toThrow();
+    for (const body of ["const m = await import('x');", "import('x').then(console.log);", "write(`\nimport fs from 'node:fs';\n`);"]) {
+      expect(buildScript("n", "user", body, false)).toContain(`{\n${body}\n}`);
+    }
+    expect(buildScript("n", "user", `${lead}\n1;`, false, "linux")).toContain(`{\n${lead}\n1;\n}`);
   });
 
   test("a named taskSpace call in the script returns the session's task; a numeric id or options still reach ego; the body result is printed", async () => {
@@ -153,12 +174,14 @@ describe("runEgoBrowser results", () => {
   });
 
   test("Node-side page globals and missing page methods get the correct call next to the error; other failures get none", async () => {
-    const run = async (stderr: string) => String(await runEgoBrowser({ script: "1" }, { exec: fakeExec({ code: 1, stdout: "", stderr, killed: false }).exec, sessionId: "s" }).catch((e: Error) => e));
+    const run = async (stderr: string, host: "official" | "linux" = "official") => String(await runEgoBrowser({ script: "1" }, { exec: fakeExec({ code: 1, stdout: "", stderr, killed: false }).exec, sessionId: "s", host }).catch((e: Error) => e));
     const global = await run("ReferenceError: location is not defined\n    at script.mjs:3:1");
     expect(global).toContain("`location`는 `page.evaluate(...)` 안에서만");
-    const method = await run("TypeError: page.fill is not a function");
-    expect(method).toContain("`page`에는 `fill`가 없다");
-    expect(method).toContain("page.locator(");
+    const method = await run("TypeError: page.locator is not a function");
+    expect(method).toContain("`page`에는 `locator`가 없다");
+    expect(method).toContain("`page.click(선택자)`");
+    expect(method).not.toContain("page.locator(");
+    expect(await run("TypeError: page.fill is not a function", "linux")).toContain("page.locator(");
     expect(await run("TypeError: page.$eval is not a function")).toContain("`page`에는 `$eval`가 없다");
     const other = await run("ReferenceError: foo is not defined\nTypeError: locator.fill is not a function");
     expect(other).not.toContain("page.evaluate(...)");
@@ -288,8 +311,39 @@ describe("session tool lifecycle", () => {
     await expect(tool.execute("2", { script: "1" }, undefined, ctx(UUID_A))).rejects.toThrow("in host module");
   });
 
-  test.each([0, 1])("preserves the SDK user-control hard stop at exit %d", async (code) => {
-    const reason = "The user has taken control of this task space, so browser commands are paused.\nThis is a hard stop, not an obstacle to route around — do not retry and do not take control back on your own.";
+  test("reads the official CLI's failure record in front of its own exit notice", async () => {
+    const diagnostic = "TypeError: page.locator is not a function\n    at __egoUserScript (file:///work/[eval2]:14:12)";
+    const record = `cuelo-ego-body-failure: ${JSON.stringify({ diagnostic, value: false, finished: true })}`;
+    const { tool } = setup([{ code: 1, stdout: "before", stderr: `${record}\nego's nodejs process exited with code 1.\n`, killed: false }]);
+    const result = await tool.execute("1", { script: "page.locator('a')", finish: true }, undefined, ctx(UUID_A));
+    expect(result).toMatchObject({ isError: false, details: { scriptError: true, finished: true } });
+    expect(result.content[0].text).toContain(diagnostic);
+    expect(result.content[0].text).not.toContain("cuelo-ego-body-failure");
+  });
+
+  test("a script the official CLI cannot parse is reported with its real error and as not run", async () => {
+    const stderr = "SyntaxError: await is only valid in async functions and the top level bodies of modules at node:internal/vm:203\n";
+    const run = async (script: string, host: "official" | "linux" = "official") =>
+      runEgoBrowser({ script }, { exec: fakeExec({ code: 1, stdout: "", stderr, killed: false }).exec, sessionId: "s", host });
+    const typo = await run("await page.goto('http://127.0.0.1/');\nconst profiles list = 1;");
+    expect(typo.outcome).toEqual({ scriptError: true, ran: false });
+    expect(typo.text).toContain("nothing ran");
+    expect(typo.text).toContain('Expected ";" but found "list" (line 2: const profiles list = 1;)');
+    expect(typo.text).not.toContain("await is only valid");
+    expect((await run("1;\nimport fs from 'node:fs';")).text).toContain("only at the top of the script");
+    expect((await run("import fs from 'node:fs';\nimport os from 'node:os'; const my os = 1;")).text).toContain("(line 2: const my os = 1;)");
+    // Nothing wrong with the text itself: the CLI's own words stay.
+    expect((await run("1;")).text).toContain("await is only valid");
+    await expect(run("const profiles list = 1;", "linux")).rejects.toThrow("await is only valid");
+  });
+
+  test.each([
+    [0, "The user has taken control of this task space, so browser commands are paused."],
+    [1, "The user has taken control of this task space, so browser commands are paused."],
+    [0, "Control of this task space is with the user, either through task.handOff() or a takeover in the browser, so browser commands are paused."],
+    [1, "Control of this task space is with the user, either through task.handOff() or a takeover in the browser, so browser commands are paused."],
+  ])("preserves the SDK user-control hard stop at exit %d: %s", async (code, words) => {
+    const reason = `${words}\nThis is a hard stop, not an obstacle to route around — do not retry and do not take control back on your own.`;
     const { tool } = setup([{ code, stdout: code === 0 ? reason : "", stderr: code === 1 ? `Error: ${reason}` : "", killed: false }]);
     const result = await tool.execute("1", { script: "1" }, undefined, ctx(UUID_A));
     expect(result).toMatchObject({ isError: false, details: { refused: { by: "ego-user-control" } } });
@@ -1526,6 +1580,18 @@ describe("ego_browser intent", () => {
     await expect(runEgoBrowser({ intent: { ...intent, actions: [{ kind: "eval", selector: "#a" } as never] } }, deps(exec))).rejects.toThrow("kind");
     await expect(runEgoBrowser({ intent: { ...intent, actions: [{ kind: "click", selector: "#a" }, , ] as never } }, deps(exec))).rejects.toThrow("actions[1].kind");
     expect(calls).toHaveLength(0);
+  });
+
+  test("an optional argument sent empty counts as not given", async () => {
+    const { exec, calls } = fakeExec(ok("ran"));
+    const blank = { actions: [], postcondition: { kind: "selector", selector: "body", includes: "" }, targetId: "", waitMs: 0 } as never;
+    expect((await runEgoBrowser({ script: "console.log('ran')", intent: blank }, deps(exec))).text).toContain("ran");
+    expect(calls[0].input).toContain("console.log('ran')");
+    const intent = { actions: [{ kind: "click" as const, selector: "#a" }], postcondition: { kind: "selector" as const, selector: "#b" } };
+    expect((await runEgoBrowser({ script: " ", intent }, deps(exec))).automation).toBeDefined();
+    await expect(runEgoBrowser({ script: "", intent: blank }, deps(exec))).rejects.toThrow("targetId");
+    await expect(runEgoBrowser({ script: "" }, deps(exec))).rejects.toThrow("script");
+    expect(calls).toHaveLength(2);
   });
 
   const clickDone = { actions: [{ kind: "click" as const, selector: "#save" }], postcondition: { kind: "selector" as const, selector: "#done" } };

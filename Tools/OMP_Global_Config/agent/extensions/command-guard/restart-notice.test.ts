@@ -1,6 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 
-import { createRestartNoticeGate, liveRestartTarget, RESTART_NOTICE_TYPE, UPDATE_NOTICE } from "./restart-notice";
+import { createRestartNoticeGate, IDLE_UPDATE_NOTICE, liveRestartTarget, RESTART_NOTICE_TYPE, UPDATE_NOTICE } from "./restart-notice";
 
 // Same loader boundary as runtime-guard.test.ts: the mirror has no OMP runtime package.
 mock.module("@oh-my-pi/pi-coding-agent", () => ({
@@ -14,7 +14,7 @@ function wired(agent: Record<string, unknown>) {
   const handlers: Record<string, Handler[]> = {};
   const sent: unknown[] = [];
   const pi = { on: (name: string, handler: Handler) => void (handlers[name] ??= []).push(handler), sendMessage: (message: unknown) => void sent.push(message) };
-  createCommandGuard({ buildReservationStore: { reserve: () => undefined } })(pi as never);
+  createCommandGuard({ buildReservationStore: { reserve: () => undefined, release: () => {} } })(pi as never);
   const ctx = { cwd: process.cwd(), agent, sessionManager: { getSessionId: () => "wired" } };
   const emit = async (name: string, event: unknown) => {
     let result: unknown;
@@ -37,6 +37,11 @@ describe("restart notice gate", () => {
     expect(gate.check("s", SYSTEMD_RUN)).toBeUndefined();
     // An announced update must not let an immediate stop through.
     expect(gate.check("s", "systemctl --user stop cuelo-30141")).toHaveProperty("block");
+  });
+
+  test("an update that waits for other sessions says so", () => {
+    const command = SYSTEMD_RUN.replace("update.sh abc123", "update.sh --after-ci --when-idle abc123");
+    expect(createRestartNoticeGate().check("s", command)).toEqual({ notice: IDLE_UPDATE_NOTICE });
   });
 
   test("(2) direct bash and direct execution are triggers", () => {

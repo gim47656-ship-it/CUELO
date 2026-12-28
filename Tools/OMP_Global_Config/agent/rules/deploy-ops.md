@@ -17,6 +17,7 @@ description: After publication: CI, deploy, restart, Windows sync.
   `systemd-run --user --unit=cuelo-update-$(date +%s) --collect bash ~/cuelo-run/Tools/CUELO_Setup/linux/update.sh --after-ci <비공개 main 전체 SHA> "$PI_SESSION_ID"`를 쓴다. 재시작 알림은 가드가 화면에 띄운다.
   `--after-ci`는 비공개 CI, 게시, 공개 CI를 확인하는 동안 새 버전을 미리 빌드하고, 모두 성공한 뒤에만 세션을 멈추고 교체한다. 실패하거나 확인하지 못하면 라이브를 그대로 두고 exit 1로 끝난다. 이때 CI를 따로 기다리지 않는다.
   CI를 이미 확인한 revision이나 공개 트리가 그대로인 push는 `--after-ci` 없이 부른다. 2026-12-22 이전 트리의 스크립트는 이 옵션을 몰라 아무것도 바꾸지 않고 거절하므로 CI 확인 뒤 옵션 없이 부른다.
+  다른 세션이 실행 중이면 재시작할 때를 묻지 않는다. `--when-idle`을 함께 붙이고 턴을 마친다. 준비가 끝나고 다른 세션이 30초 동안 쉬면 교체한 뒤 이 세션을 깨운다. 4시간 안에 쉬지 않으면 라이브를 그대로 두고 exit 1로 끝난다. 2026-12-29 이전 트리의 스크립트는 이 옵션을 몰라 아무것도 바꾸지 않고 거절한다.
   `~/cuelo-run`에 `linux/update.sh`가 아직 없는 PC(2026-12-08 이전 트리)는 그 한 번만 옛 경로 `wsl/update.sh`로 부른다.
   현재 세션 id는 반드시 두 번째 인자로 넘긴다. drain, 빌드, 프로필 반영, 재시작과 복귀는 스크립트가 소유한다.
   서비스는 `linux/launch.sh`로 돌아온다.

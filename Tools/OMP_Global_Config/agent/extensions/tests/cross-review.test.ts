@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Effort } from "@oh-my-pi/pi-ai";
 import { AuthStorage, ModelRegistry, SessionManager, type ExtensionAPI, type ExtensionContext } from "@oh-my-pi/pi-coding-agent";
@@ -4749,7 +4749,8 @@ describe("정답 기준 실행과 막지 않는 지적", () => {
     mkdirSync(join(root, "..build"));
     expect(commandDirs("cd ..build && bun test && git -C missing status", root)).toEqual([root, join(root, "..build"), join(root, "..build", "missing")]);
     expect(commandDirs("bun --cwd=.. test", root)).toEqual([root, dirname(root)]);
-    for (const unknown of ["cd ~/x && t", "cd \"a b\" && t", "cd - && t", "popd && t", "cd"]) expect(commandDirs(unknown, root)).toBeUndefined();
+    expect(commandDirs("cd ~/..build && t", root)).toEqual([root, join(homedir(), "..build")]);
+    for (const unknown of ["cd ~other/x && t", "bun --cwd=~/x test", "cd \"a b\" && t", "cd - && t", "popd && t", "cd"]) expect(commandDirs(unknown, root)).toBeUndefined();
     const run = { ...ACCEPTANCE_RUN, command: "./c" };
     expect(passingCheckRuns([{ ...run, dirs: [join(root, "..build")] }, { ...run, dirs: [root, dirname(root)] }, { ...run, dirs: [] }], ["./c"], 0, root)).toHaveLength(1);
   });

@@ -24,6 +24,7 @@ import { createBuildReservationStore, type BuildReservationStore } from "./build
 import {
   createEgoLiteProbe,
   createLinuxEgoProbe,
+  evalNeedsGateTime,
   evalOutlastsGate,
   matchBlockedEvalGateOrigin,
   matchBlockedEvalModelBridge,
@@ -630,6 +631,11 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
   const taskGuard = createTaskGuardState();
   const ownership = createOwnershipState();
   const buildReservations = deps.buildReservationStore ?? createBuildReservationStore();
+  /** 빌드 명령이 끝나면 예약을 바로 푼다. 백그라운드로 넘어간 빌드는 아직 돌고 있으므로 만료에 맡긴다. */
+  const endBuildReservation = (callId: string, details: unknown): void => {
+    const job = details && typeof details === "object" && "async" in details ? details.async : undefined;
+    if (!(job && typeof job === "object" && "state" in job && job.state === "running")) buildReservations.release(callId);
+  };
   const restartNotice = createRestartNoticeGate();
   // One unattended request suppresses questions, never grants permission.
   let unattended = false;
@@ -936,7 +942,9 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
       if(admit)await admit(ctx.sessionManager?.getSessionId?.());
     }
     catch(error) { return {block:true, reason:String(error)}; }
-    if ((event.toolName === "eval" && !evalOutlastsGate(event.input)) || (event.parentToolCallId !== undefined && evalCallIds.has(event.parentToolCallId))) {
+    const underShortEval = event.parentToolCallId !== undefined && evalCallIds.has(event.parentToolCallId);
+    const needsGateTime = event.toolName === "eval" && !underShortEval && evalNeedsGateTime(event.input);
+    if (underShortEval || (event.toolName === "eval" && !needsGateTime && !evalOutlastsGate(event.input))) {
       evalCallIds.add(event.toolCallId);
       if (evalCallIds.size > 1000) evalCallIds.delete(evalCallIds.values().next().value!);
     }
@@ -987,7 +995,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
         matchUserEgoAppCdp(event.input.code, readUserEgoDevToolsPort) ??
         (await matchRelayBrowserOpen(event.input, egoLiteAvailable));
       if (reason) return { block: true, reason };
-      return;
+      return needsGateTime ? { input: { ...event.input, timeout: 0 } } : undefined;
     }
 
     if (!isToolCallEventType("bash", event)) return;
@@ -1054,7 +1062,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     }
     if (reason) return { block: true, reason };
     const buildReason = buildConcurrencyBlockReason(event.input.command, deps.buildResourceReaders, {
-      cwd, sessionId: ctx.sessionManager.getSessionId(), store: buildReservations,
+      cwd, sessionId: ctx.sessionManager.getSessionId(), callId: event.toolCallId, store: buildReservations,
     });
     if (buildReason) return { block: true, reason: buildReason };
     // 라이브 CUELO 재시작은 사용자 입력마다 한 번 알린다(Maker·다른 agent는 대상이 아니다).
@@ -1096,6 +1104,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     }
 
     if (event.toolName === "bash") {
+      endBuildReservation(event.toolCallId, event.details);
       if (outcome === "refused" || outcome === "scriptError") return;
       const command = typeof event.input.command === "string" ? event.input.command : "";
       const output = event.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
@@ -1138,6 +1147,7 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
     const result: unknown = event.result;
     const details = result && typeof result === "object" && "details" in result ? result.details : undefined;
     const unsuccessful = didNotSucceed({ isError: event.isError, details });
+    if (event.toolName === "bash") endBuildReservation(event.toolCallId, details);
     if (event.toolName !== "task") return;
     settleTaskOutcome(
       event.toolCallId,

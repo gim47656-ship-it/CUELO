@@ -1,6 +1,6 @@
 
 import type { AsyncJobSnapshot, ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { invokedCommandLines } from "./command-guard/matcher";
+import { invokedCommandLines, withoutQuoted } from "./command-guard/matcher";
 import { extractGuardBlock, parseOwnedPaths, readGuardField } from "./command-guard/task-guard";
 import { CLAUDE_HIGH_MAKER_WARN_ABOVE, EXPENSIVE_MAKER_WARN_ABOVE, expensiveMakerOverflow, registerMakerRouting, workspaceOf, type Owner } from "./lib/maker-routing";
 import { createQuietDelivery } from "./lib/quiet-delivery";
@@ -106,10 +106,20 @@ function textContent(content: unknown): string {
 // 정리 대상과 자기 명령의 경로 leaf 또는 glob prefix만 비교한다. 범용 자연어 유사성은 차단 근거가 아니다.
 type CleanupTarget = { leaf: string; prefix: boolean };
 
+// A command that ends something is taking its own work down: `pkill -f serve; rm -rf x`, `adb emu kill; …`. In 38 of 45 refusals over eight
+// days this command or this reply was already ending the job (doc/history/2026/12/29-work-friction).
+const STOPS = /^(?:p|task)?kill(?:all)?$/u;
+
+/** The jobs a command ends by name: `: > proc://x/kill`. Quoted text is no redirect. */
+function killedByName(command: string): string[] {
+  return Array.from(withoutQuoted(command).matchAll(/>[ \t]*proc:\/\/([^/\s;&|]+)\/kill(?=[\s;&|)]|$)/gu), (match) => match[1]!);
+}
+
 function cleanupTargets(command: string): CleanupTarget[] {
   const targets: CleanupTarget[] = [];
   for (const { word, args } of invokedCommandLines(command)) {
     const verb = word.replace(/\\/gu, "/").split("/").at(-1)!.toLowerCase();
+    if (STOPS.test(verb) ? !args.includes("-0") : verb === "adb" && args.at(-1) === "kill" && args.at(-2) === "emu") return [];
     if (!/^(?:rm|remove-item|rd|rmdir)$/u.test(verb)) continue;
     if (verb === "rm" && !args.some((arg) => /^(?:-[a-z]*r[a-z]*|--recursive)$/iu.test(arg))) continue;
     const pathFlag = args.findIndex((arg) => /^-(?:LiteralPath|Path)$/iu.test(arg));
@@ -321,6 +331,8 @@ export function createMakerRuntime(deps: MakerRuntimeDeps = {}) {
     const pendingBashCommands = new Map<string, string>();
     const bashJobs = new Map<string, string>();
     const bashServices = new LiveServices();
+    /** Kills on their way, by call id. A cleanup in the same reply arrives before its kill has ended. */
+    const killing = new Map<string, string>();
     const scheduleCancelPoll = deps.scheduleCancelPoll ?? ((callback, delayMs) => {
       const timer = setTimeout(callback, delayMs);
       timer.unref?.();
@@ -995,6 +1007,7 @@ export function createMakerRuntime(deps: MakerRuntimeDeps = {}) {
         const command = typeof input.command === "string" ? input.command : "";
         const targets = cleanupTargets(command);
         if (targets.length > 0) {
+          const ending = new Set([...killing.values(), ...killedByName(command)]);
           const running = new Set((ctx.getAsyncJobSnapshot?.()?.running ?? [])
             .filter((job) => job.type === "bash" && job.status === "running").map((job) => job.id));
           for (const [id, jobCommand] of bashJobs) {
@@ -1002,12 +1015,12 @@ export function createMakerRuntime(deps: MakerRuntimeDeps = {}) {
               bashJobs.delete(id);
               continue;
             }
-            if (targets.some((target) => jobMentionsTarget(jobCommand, target))) {
+            if (!ending.has(id) && targets.some((target) => jobMentionsTarget(jobCommand, target))) {
               return { block: true, reason: `자기 실행 중 bash job ${id}의 명령에 정리 대상이 들어 있습니다. 먼저 그 job을 끝내거나 write proc://${id}/kill하라. 정리 호출은 실행하지 않았습니다.` };
             }
           }
           for (const [name, serviceCommand] of bashServices.entries()) {
-            if (targets.some((target) => jobMentionsTarget(serviceCommand, target))) {
+            if (!ending.has(name) && targets.some((target) => jobMentionsTarget(serviceCommand, target))) {
               return { block: true, reason: `자기 실행 중 bash 서비스 ${name}의 명령에 정리 대상이 들어 있습니다. 먼저 그 job을 끝내거나 write proc://${name}/kill하라. 정리 호출은 실행하지 않았습니다.` };
             }
           }
@@ -1018,6 +1031,8 @@ export function createMakerRuntime(deps: MakerRuntimeDeps = {}) {
       if (event.toolName === "write") {
         const input = event.input as Record<string, unknown>;
         const path = typeof input.path === "string" ? input.path.trim() : "";
+        const stopped = PROC_KILL_URL.exec(path)?.[1];
+        if (stopped) killing.set(event.toolCallId, stopped);
         const target = AGENT_URL.exec(path)?.[1] ?? "";
         if (target && /(?:^|\n)\s*REWORK\s+task_id=\S+/i.test(String(input.content ?? ""))) {
           // 전송 전에 그 actor의 running/recent jobId를 캡처한다. 재개 새 job은 이 집합과의 차집합에서만 고른다.
@@ -1039,6 +1054,7 @@ export function createMakerRuntime(deps: MakerRuntimeDeps = {}) {
     // core는 실행한 호출·block·승인 거부·abort·skip 모두에 tool_execution_end를 낸다. 하류 guard 거절처럼 tool_result가 없는
     // task 호출의 예약은 여기서 그 호출 것만 푼다. spawn 성공은 tool_result(wrapper 안)가 먼저 끝나 이미 owner로 넘어갔다.
     pi.on("tool_execution_end", (event) => {
+      killing.delete(event.toolCallId);
       if (event.toolName === "task") routing.releaseCall(event.toolCallId);
     });
 

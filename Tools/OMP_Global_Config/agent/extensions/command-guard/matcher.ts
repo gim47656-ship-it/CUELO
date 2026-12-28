@@ -97,6 +97,8 @@ interface ShellSegment {
   separatorBefore?: Separator;
   /** 괄호 subshell 깊이. `cd`의 효과는 같은 깊이 이하로만 이어진다. */
   depth: number;
+  /** 열려 있는 괄호들의 번호(바깥부터). 깊이가 같아도 번호가 다르면 다른 subshell이다. */
+  groups: readonly number[];
   /** 따옴표 밖·큰따옴표 안 `$(…)`·백틱 명령 치환의 본문(작은따옴표 안과 `\$`는 제외). */
   substitutions: string[];
   /** 이 세그먼트의 stdin으로 들어가는 heredoc. */
@@ -699,7 +701,8 @@ function tokenizeShell(command: string): TokenizedShell {
   let tokenQuoted = false;
   let quote: "'" | '"' | undefined;
   let separatorBefore: Separator | undefined;
-  let depth = 0;
+  let groups: readonly number[] = [];
+  let opened = 0;
 
   const endToken = (): void => {
     if (!tokenStarted) return;
@@ -728,7 +731,8 @@ function tokenizeShell(command: string): TokenizedShell {
         segments.push({
           tokens: executableTokens,
           separatorBefore,
-          depth,
+          depth: groups.length,
+          groups,
           substitutions,
           heredocs,
           hereStrings: hereStrings(),
@@ -883,7 +887,7 @@ function tokenizeShell(command: string): TokenizedShell {
 
     if (character === "(" || character === ")") {
       endSegment(";");
-      depth = character === "(" ? depth + 1 : Math.max(0, depth - 1);
+      groups = character === "(" ? [...groups, ++opened] : groups.slice(0, -1);
       continue;
     }
 
@@ -2384,57 +2388,109 @@ function nestedScripts(
  */
 type InvocationPlace = { pipeline: string; depth: number };
 
+/** 그 호출이 도는 위치와 그때까지 대입한 변수로 경로 인자를 푼다. 명령의 글만으로 정할 수 없으면 undefined다. */
+type PathResolver = (path: string) => string | undefined;
+
+/** `a || b`의 b는 a가 성공하면 건너뛰고, 파이프·백그라운드의 원소는 subshell에서 돌아 뒤 세그먼트의 위치·변수를 바꾸지 못한다. */
+function mayNotReachLater(segments: readonly ShellSegment[], index: number): boolean {
+  const before = index > 0 ? segments[index]!.separatorBefore : undefined;
+  const after = segments[index + 1]?.separatorBefore;
+  return before === "||" || before === "|" || before === "&" || after === "|" || after === "&";
+}
+
 /**
  * 명령이 실제로 부르는 호출마다 부르는 낱말(따옴표를 벗긴 첫 낱말)과 인자를 넘긴다. 따옴표 안 언급·주석·heredoc 본문의
  * 글자는 호출이 아니고, 명령 치환·`bash -c '…'`·래퍼 뒤의 명령은 호출이다. `assigned`는 그 호출까지 같은 명령에서 `S=…`로 대입한 값이다.
  * `place`는 호출 자신의 자리이고(중첩 스크립트는 바깥과 다른 스크립트 번호), `outer`는 그 호출을 품은 맨 바깥 세그먼트의 자리다
- * (중첩되지 않은 호출은 `place`와 같다).
+ * (중첩되지 않은 호출은 `place`와 같다). `at`은 `cwd`에서 시작해 앞선 `cd`가 성공했다고 보고 푼다: 그 호출이 어디서 도는지
+ * 찾는 데만 쓰고, 허용의 증명에는 matchBlockedCommandInternal의 엄격한 추적을 쓴다.
  */
 function walkInvocations(
   command: string,
-  onInvocation: (word: string, args: string[], assigned: readonly string[], place: InvocationPlace, outer: InvocationPlace) => void,
+  onInvocation: (word: string, args: string[], assigned: readonly string[], place: InvocationPlace, outer: InvocationPlace, at: PathResolver) => void,
+  cwd?: string,
 ): void {
   const assigned: string[] = [];
+  let variables: ReadonlyMap<string, string> = new Map([["HOME", homedir()]]);
   let visits = 0;
-  const visit = (text: string, depth: number, outer: InvocationPlace | undefined): void => {
-    const tokenized = tokenizeShell(text);
+  const visit = (text: string, depth: number, outer: InvocationPlace | undefined, start: string | undefined): void => {
+    const { loose, segments } = tokenizeShell(text);
     const visitId = visits++;
     let group = 0;
-    const descend = (script: string, enclosing: InvocationPlace | undefined): void => {
-      if (depth < MAX_NESTING) visit(script, depth + 1, enclosing);
+    const descend = (script: string, enclosing: InvocationPlace | undefined, directory: string | undefined): void => {
+      if (depth < MAX_NESTING) visit(script, depth + 1, enclosing, directory);
     };
-    tokenized.loose.forEach((script) => descend(script, outer));
-    tokenized.segments.forEach((segment, index) => {
+    loose.forEach((script) => descend(script, outer, start));
+    // 열린 괄호마다 지금 위치. 새로 열린 괄호는 바깥 위치에서 시작하고, 읽을 수 없는 `cd` 뒤로는 undefined다.
+    const directories = [start];
+    let open: readonly number[] = [];
+    segments.forEach((segment, index) => {
       if (index > 0 && segment.separatorBefore !== "|") group += 1;
       for (const token of segment.tokens) {
         if (!isEnvironmentAssignment(token.value)) break;
         assigned.push(token.value.slice(token.value.indexOf("=") + 1));
       }
+      const changed = segment.groups.findIndex((id, level) => id !== open[level]);
+      open = segment.groups;
+      directories.length = Math.min(directories.length, (changed < 0 ? segment.depth : changed) + 1);
+      while (directories.length <= segment.depth) directories.push(directories.at(-1));
+      const here = directories[segment.depth];
+      const known = variables;
+      const expand = (path: string) => expandPath(path.replace(/^~(?=\/|$)/, () => "$HOME"), known);
+      const at: PathResolver = (path) => {
+        const expanded = expand(path);
+        return expanded === undefined ? undefined : resolveFrom(here, expanded);
+      };
       const place = { pipeline: `${visitId}.${group}`, depth: segment.depth };
       const invocation = resolveInvocation(segment.tokens);
-      nestedScripts(segment, invocation, tokenized.segments[index - 1]).forEach((script) => descend(script, outer ?? place));
+      nestedScripts(segment, invocation, segments[index - 1]).forEach((script) => descend(script, outer ?? place, here));
+      const lost = mayNotReachLater(segments, index);
+      if (!invocation || ASSIGNING_BUILTINS[invocation.name]) {
+        for (const { value } of segment.tokens) {
+          if (!isEnvironmentAssignment(value)) continue;
+          const name = /^\w+/.exec(value)![0];
+          // `D+=…`·`D[0]=…`는 앞 값에 기대므로 모르는 값이다.
+          const path = lost || value[name.length] !== "=" ? undefined : expand(value.slice(name.length + 1));
+          const next = new Map(variables);
+          if (path === undefined) next.delete(name);
+          else next.set(name, path);
+          variables = next;
+        }
+      }
       if (!invocation) return;
       const values = segment.tokens.map((token) => token.value);
-      onInvocation(values[invocation.index]!, values.slice(invocation.index + 1), assigned, place, outer ?? place);
+      const args = values.slice(invocation.index + 1);
+      onInvocation(values[invocation.index]!, args, assigned, place, outer ?? place, at);
+      if (invocation.name === "cd" || invocation.name === "pushd" || invocation.name === "popd") {
+        const target = args.find((value) => value !== "-L" && value !== "-P" && value !== "--") ?? (invocation.name === "cd" ? "~" : "-");
+        directories[segment.depth] = lost || invocation.name === "popd" || target === "-" ? undefined : at(target);
+      }
     });
   };
-  visit(command, 0, undefined);
+  visit(command, 0, undefined, cwd);
 }
 
-type CommandLine = { word: string; args: string[]; pipeline: string; depth: number; outer: InvocationPlace };
+type CommandLine = { word: string; args: string[]; pipeline: string; depth: number; outer: InvocationPlace; at: PathResolver };
 
 /**
  * 명령이 실제로 부르는 호출마다 부르는 낱말과 인자, 실행 순서대로. 부르는 낱말이 `"$R"`처럼 변수면, 같은 명령에서 앞서 대입한 값마다
  * 같은 인자로 부른 호출 후보를 함께 돌려준다. 빌드·검사·재시작·정리 명령을 인자까지 보고 알아보는 데 쓴다.
- * `pipeline`과 `depth`는 호출 자신의 자리, `outer`는 그것을 품은 맨 바깥 세그먼트의 자리다({@link walkInvocations}).
+ * `pipeline`과 `depth`는 호출 자신의 자리, `outer`는 그것을 품은 맨 바깥 세그먼트의 자리, `at`은 `cwd`에서 시작해 그 호출이 보는
+ * 경로를 푸는 함수다({@link walkInvocations}).
  */
-export function invokedCommandLines(command: string): CommandLine[] {
+export function invokedCommandLines(command: string, cwd?: string): CommandLine[] {
   const lines: CommandLine[] = [];
-  walkInvocations(command, (word, args, assigned, place, outer) => {
-    lines.push({ word, args, pipeline: place.pipeline, depth: place.depth, outer });
-    if (word.startsWith("$")) lines.push(...assigned.map((value) => ({ word: value, args, pipeline: place.pipeline, depth: place.depth, outer })));
-  });
+  walkInvocations(command, (word, args, assigned, place, outer, at) => {
+    const line = { word, args, pipeline: place.pipeline, depth: place.depth, outer, at };
+    lines.push(line);
+    if (word.startsWith("$")) lines.push(...assigned.map((value) => ({ ...line, word: value })));
+  }, cwd);
   return lines;
+}
+
+/** 따옴표 안의 글을 비운 명령. `&`나 `>` 같은 연산자가 실제로 쓰였는지 볼 때 쓴다. `keep`이 참인 글은 실행되는 것으로 보고 남긴다. */
+export function withoutQuoted(command: string, keep: (text: string) => boolean = () => false): string {
+  return command.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g, (text) => (keep(text.slice(1, -1)) ? text : "''"));
 }
 
 /** 같은 명령에서 `NAME=…`로 대입한 값 중 경로로 쓸 수 있는 것. 대입 시점의 위치(`cwd`)에 기대는 mktemp 결과만 미리 푼다. */
@@ -2622,10 +2678,7 @@ function matchBlockedCommandInternal(
       for (const name of conditional) scope.delete(name);
       conditional.clear();
     }
-    // `a || b`의 b는 a가 성공하면 건너뛰고, 파이프·백그라운드의 원소는 subshell에서 돌아 뒤 세그먼트의 위치·변수를 바꾸지 못한다.
-    const following = segments[index + 1]?.separatorBefore;
-    const unreliable =
-      separator === "||" || separator === "|" || separator === "&" || following === "|" || following === "&";
+    const unreliable = mayNotReachLater(segments, index);
 
     const invocation = resolveInvocation(segment.tokens);
     const segmentCwd = cwds[segment.depth];
@@ -2771,6 +2824,11 @@ function unescapePosix(command: string): string {
       if (read) pending.push(read.heredoc);
       result += command.slice(index, wordEnd);
       index = wordEnd - 1;
+      continue;
+    }
+    // `\'`와 `\"`는 글자 그대로의 따옴표다. 역슬래시만 빼면 따옴표가 열려 `'awk '\''/start|release/'\'''`의 패턴이 명령으로 읽힌다.
+    if (character === "\\" && (command[index + 1] === "'" || command[index + 1] === '"')) {
+      result += character + command[(index += 1)];
       continue;
     }
     if (character === "\\" && index + 1 < command.length && !/[\r\n$`]/.test(command[index + 1]!)) {

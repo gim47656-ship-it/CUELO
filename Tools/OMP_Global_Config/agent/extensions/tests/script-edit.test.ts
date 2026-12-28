@@ -20,7 +20,9 @@ function harness(kind = "main", model = "claude-opus-5-6", branch: unknown[] = [
   return {
     sent,
     wait(minutes: number) { clock += minutes * 60_000; },
-    run(toolName: string, input: Record<string, unknown>) { emit("tool_result", { toolName, toolCallId: "t", input }); },
+    run(toolName: string, input: Record<string, unknown>, changes: unknown = [{ tool: "edit", args: { path: "/repo/a.ts" } }]) {
+      emit("tool_result", { toolName, toolCallId: "t", input, details: { changes } });
+    },
   };
 }
 
@@ -37,6 +39,8 @@ test("text replaced through a script counts, reads and CP949 files do not", () =
 test("Opus 5.6 Main is reminded from bash and eval, at most once in ten minutes", () => {
   const h = harness();
   h.run("bash", { command: "ls" });
+  // A throwaway script, a data dump or a new file is not a file edited the long way.
+  for (const changes of [undefined, [], [{ tool: "edit", args: { path: "/tmp/probe.ts" } }], [{ tool: "write", args: { path: "/repo/new.ts" } }]]) h.run("bash", { command: edit }, changes ?? null);
   expect(h.sent).toEqual([]);
   h.run("eval", { code: edit });
   expect(h.sent).toEqual([{ deliverAs: "aside" }]);

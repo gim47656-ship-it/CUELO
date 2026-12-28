@@ -33,7 +33,7 @@ test("the registered tool_call handler blocks an unnamed bash pty call before an
   const handlers: Handler[] = [];
   createCommandGuard({
     ownershipOutsideLog: join(scratch, "outside.jsonl"),
-    buildReservationStore: { reserve: () => undefined },
+    buildReservationStore: { reserve: () => undefined, release: () => {} },
   })({ on: (name: string, handler: Handler) => { if (name === "tool_call") handlers.push(handler); }, sendMessage() {} } as never);
   const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => "pty-guard-session" } };
   const bash = async (input: Record<string, unknown>) => {

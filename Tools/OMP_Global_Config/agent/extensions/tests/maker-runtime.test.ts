@@ -1806,6 +1806,39 @@ describe("Maker live-resource cleanup guard", () => {
       kill.mockRestore();
     }
   });
+
+  test("같은 응답이나 같은 명령에서 끄는 작업의 폴더 정리는 막지 않는다", async () => {
+    const harness = createHarness({ asyncJobs: [{ id: "bash-1", type: "bash", status: "running" }] });
+    const service = "bun serve.ts /tmp/preview-site";
+    await harness.emit("tool_call", { ...bashCall("svc", service), input: { command: service, name: "preview" } });
+    await harness.emit("tool_result", { toolCallId: "svc", toolName: "bash", isError: false, details: { service: { name: "preview", state: "ready" } } });
+    const job = "node watch.mjs /tmp/watch-out";
+    await harness.emit("tool_call", bashCall("job", job));
+    await harness.emit("tool_result", { toolCallId: "job", toolName: "bash", isError: false, details: { async: { state: "running", jobId: "bash-1", type: "bash" } } });
+
+    for (const command of [
+      "pkill -f serve.ts; rm -rf /tmp/preview-site",
+      "A=~/sdk/adb; $A -s emulator-5580 emu kill; sleep 4; rm -rf /tmp/preview-site",
+      ": > proc://preview/kill; sleep 1; rm -rf /tmp/preview-site",
+    ]) expect(await harness.emit("tool_call", bashCall("stops", command))).toBeUndefined();
+    for (const command of [
+      "rm -rf /tmp/preview-site",
+      "echo kill; rm -rf /tmp/watch-out",
+      "echo '> proc://preview/kill'; rm -rf /tmp/preview-site",
+      ": > proc://other/kill; rm -rf /tmp/preview-site",
+      "kill -0 4242 && rm -rf /tmp/preview-site",
+      "printf '%s\\n' 'emu' 'kill'; rm -rf /tmp/preview-site",
+      ": > proc://preview/kill.bak; rm -rf /tmp/preview-site",
+    ]) expect(await harness.emit("tool_call", bashCall("in-use", command))).toMatchObject({ block: true });
+
+    const clean = () => harness.emit("tool_call", bashCall("clean", "rm -rf /tmp/preview-site /tmp/watch-out"));
+    const kills = ["preview", "bash-1"].map((id) => ({ toolCallId: `kill-${id}`, toolName: "write", input: { path: `proc://${id}/kill`, content: "" } }));
+    for (const kill of kills) await harness.emit("tool_call", { type: "tool_call", ...kill });
+    expect(await clean()).toBeUndefined();
+    // Neither kill worked, so the next reply finds both still running.
+    for (const kill of kills) await harness.emit("tool_execution_end", { type: "tool_execution_end", ...kill, result: { content: [] }, isError: true });
+    expect(await clean()).toMatchObject({ block: true });
+  });
 });
 
 // 2026-12-25 사용자 결정: 완료 알림(pre-review)은 없앴고 원장 정산만 남았다.

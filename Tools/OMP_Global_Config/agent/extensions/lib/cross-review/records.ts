@@ -1,5 +1,6 @@
 // 원장 기록의 모양과 해석: 체인, 지적의 차단 여부, 검사 실행 증거, 통과가 묶이는 파일.
 import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join, posix, resolve } from "node:path";
 import type {
   CrossReviewFile, CrossReviewFinding, CrossReviewLedgerRecord, CrossReviewRecord, CrossReviewResolution, CrossReviewResolveRecord,
@@ -321,9 +322,15 @@ function checkProblem(check: string): string | undefined {
 const DIR_OPTIONS: Record<string, true> = { "-C": true, "--cwd": true, "--dir": true, "--directory": true, "--prefix": true };
 const PLAIN_PATH = /^[\w./@+,:=-]+$/;
 
+/** 글자만으로 정해지는 cd·-C 대상. 낱말 맨 앞의 `~/`는 셸처럼 홈 폴더로 바꾼다. */
+function plainTarget(word: string | undefined): string | undefined {
+  const path = word?.replace(/^~(?=\/)/, homedir());
+  return path !== undefined && PLAIN_PATH.test(path) && !path.startsWith("-") ? path : undefined;
+}
+
 /**
  * 명령이 도는 실제 디렉터리: 시작 디렉터리, `&&`로 이은 단계의 cd·pushd 대상(다음 단계의 기준이 된다), -C·--cwd 같은 옵션의 대상.
- * 있는 경로는 realpath로, 아직 없는 경로는 글자 그대로 푼다. 대상을 글자만으로 정할 수 없으면(인자 없는 cd, `cd -`, popd, ~·$·따옴표) undefined다.
+ * 있는 경로는 realpath로, 아직 없는 경로는 글자 그대로 푼다. 대상을 글자만으로 정할 수 없으면(인자 없는 cd, `cd -`, popd, `~user`·$·따옴표) undefined다.
  * `bash -c`, 서브셸, 스크립트 안의 cd는 보지 못한다(사고 방지용이며 악의적인 명령을 막지는 못한다).
  */
 export function commandDirs(command: string, start: string): string[] | undefined {
@@ -338,8 +345,9 @@ export function commandDirs(command: string, start: string): string[] | undefine
       const moves = index === 0 && (word === "cd" || word === "pushd" || word === "popd");
       const inline = /^(?:--cwd|--dir|--directory|--prefix)=(.*)$/.exec(word);
       if (!moves && !inline && !Object.hasOwn(DIR_OPTIONS, word)) continue;
-      const target = inline ? inline[1] : words[index + 1];
-      if (word === "popd" || target === undefined || !PLAIN_PATH.test(target) || target.startsWith("-")) return undefined;
+      // `--cwd=~/x`의 ~는 셸이 풀지 않는다.
+      const target = inline?.[1]?.startsWith("~") ? undefined : plainTarget(inline ? inline[1] : words[index + 1]);
+      if (word === "popd" || target === undefined) return undefined;
       const next = realOf(resolve(here, target)) ?? resolve(here, target);
       dirs.push(next);
       if (moves) { here = next; break; }
@@ -360,7 +368,7 @@ export function acceptedChecks(given: readonly string[] | undefined, inherited: 
     let problem = checkProblem(raw);
     if (!problem && where) {
       const dirs = commandDirs(raw, where.cwd);
-      if (!dirs) problem = "changes directory in a way that cannot be checked (cd or pushd without one plain path, popd, ~, $ or quotes): use plain paths inside the reviewed repository.";
+      if (!dirs) problem = "changes directory in a way that cannot be checked (cd or pushd without one plain path, popd, ~user, $ or quotes): use plain paths inside the reviewed repository.";
       else if (!(enteringCd(raw.trim(), dirs[0]!, top!) ? dirs.slice(1) : dirs).every((dir) => within(top!, dir))) {
         problem = `runs outside the reviewed repository (a cd, pushd, -C or --cwd target leaves it): a check must run inside the repository whose change it proves.${within(top!, dirs[0]!) ? "" : ` This session works outside it, so start the check with one cd into ${top}: \`cd <path> && <command>\`.`}`;
       }
@@ -375,9 +383,9 @@ export function acceptedChecks(given: readonly string[] | undefined, inherited: 
 /** Split only one literal leading cd. The remaining command is compared byte for byte. */
 export function leadingCd(command: string, root: string): { dir: string; command: string } | undefined {
   const match = /^cd (\S+) && (.+)$/.exec(command);
-  if (!match || !PLAIN_PATH.test(match[1]!) || match[1]!.startsWith("-") ||
-      /(?:^|&&)[ \t]*(?:cd|pushd|popd)(?:[ \t]|$)/.test(match[2]!)) return;
-  const path = resolve(root, match[1]!);
+  const target = plainTarget(match?.[1]);
+  if (!match || target === undefined || /(?:^|&&)[ \t]*(?:cd|pushd|popd)(?:[ \t]|$)/.test(match[2]!)) return;
+  const path = resolve(root, target);
   // Use the same physical directory as commandDirs, even when rejecting an out-of-root target.
   return { dir: realOf(path) ?? path, command: match[2]! };
 }

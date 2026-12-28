@@ -2,6 +2,7 @@
 import { isUtf8 } from "node:buffer";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { dirname, join, posix, sep } from "node:path";
 import { tryAcquireFileLock } from "@oh-my-pi/pi-utils";
 import type {
@@ -753,14 +754,18 @@ export function acquirePrecheckLock(deps: PrecheckDeps, root: string, paths: Ite
   }
 }
 
+// Every lock leaves an empty file, about 1,500 a day (15,805 had piled up in the agent folder by 2026-12-29). They mean nothing once their
+// process is gone, so they live where the system clears old files. Not $TMPDIR, which can differ between two processes of the same user.
+const LOCK_DIR = join(process.platform === "win32" ? tmpdir() : "/tmp", `cuelo-review-locks-${userInfo().uid}`);
+
 export function acquireReviewLock(deps: ReviewDeps, key: string, busy: string): () => void {
   const dir = deps.reviewLedgerPath ? dirname(deps.reviewLedgerPath) : deps.snapshotRoot;
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const needed of [dir, LOCK_DIR]) mkdirSync(needed, { recursive: true, mode: 0o700 });
   const canonicalDir = realpathSync(dir);
   const scope = deps.reviewLedgerPath
     ? realOf(deps.reviewLedgerPath) ?? join(canonicalDir, posix.basename(deps.reviewLedgerPath.split(sep).join("/")))
     : canonicalDir;
-  const lock = tryAcquireFileLock(join(deps.reviewLedgerPath ? dirname(scope) : canonicalDir, `.cross-review-${digest(`${pathKey(scope)}\0${key}`)}`));
+  const lock = tryAcquireFileLock(join(LOCK_DIR, digest(`${pathKey(scope)}\0${key}`)));
   if (!lock) throw new CrossReviewRefusal(busy);
   return () => lock.release();
 }

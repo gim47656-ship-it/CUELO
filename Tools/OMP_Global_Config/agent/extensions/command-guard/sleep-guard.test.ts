@@ -44,7 +44,7 @@ test("the registered handler reads the session's running jobs", async () => {
   const handlers: Handler[] = [];
   createCommandGuard({
     ownershipOutsideLog: join(scratch, "outside.jsonl"),
-    buildReservationStore: { reserve: () => undefined },
+    buildReservationStore: { reserve: () => undefined, release: () => {} },
   })({ on: (name: string, handler: Handler) => { if (name === "tool_call") handlers.push(handler); }, sendMessage() {} } as never);
   const call = async (running: { id: string }[]) => {
     const ctx = { cwd: process.cwd(), agent: { kind: "sub", name: "maker" }, sessionManager: { getSessionId: () => "sleep-guard" }, getAsyncJobSnapshot: () => ({ running }) };

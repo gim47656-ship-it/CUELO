@@ -55,7 +55,7 @@ describe("draft PDF 백엔드", () => {
     expect(input).toMatch(/taskSpace\("cuelo-draft-pdf-[0-9a-f]{8}"\)/);
     expect(input).not.toContain("profileId");
     expect(input).toContain('"Page.printToPDF", { printBackground: true, preferCSSPageSize: true, displayHeaderFooter: false }');
-    expect(input).toMatch(/\} finally \{\n\s+await task\.finish\(\{ keep: \[\] \}\);/);
+    expect(input).toMatch(/\} finally \{\n[^}]*await task\.finish\(\{ keep: \[\] \}\);/);
     // 임시 HTML은 끝나면 지워진다.
     expect(existsSync(h.dirOf())).toBe(false);
   });

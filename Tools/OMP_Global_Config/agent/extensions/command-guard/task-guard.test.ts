@@ -15,6 +15,7 @@ import {
   createWriterClaimState,
   decideOwnerWrite,
   diffTreeSnapshots,
+  extractGuardBlock,
   getTaskGuardUsage,
   hasUnreportedChildren,
   isPathOwned,
@@ -1292,6 +1293,19 @@ describe("TASK_GUARD 파생", () => {
     expect(body).toContain("PRIMARY_DELIVERABLE: Arena에서 A/B 토론을 실행할 수 있다");
     // 블록이 두 번 생기지 않는다.
     expect(body.match(/^TASK_GUARD:$/gm)?.length).toBe(1);
+  });
+
+  test("표지의 콜론이 빠지거나 제목이 붙거나 표지가 없어도 소유 경로가 있으면 발주한다", () => {
+    for (const [index, head] of ["TASK_GUARD\n", "TASK_GUARD: 코어 이식 2단계\n", "TASK_GUARD\nMODEL: x\nSCOPE: y\n", "# Target\n본문.\n\n", ""].entries()) {
+      const decision = reserveTaskCall(lockedState(), `loose-${index}`, flat("maker", `${head}OWNED_PATHS: a.ts, b.ts\nTASK_TITLE: 발주\n\n본문은 보존된다.`));
+      expect(decision.ok).toBe(true);
+      const body = rewrittenTask(decision) ?? "";
+      expect(body).toContain("OWNED_PATHS: a.ts,b.ts\nTASK_TITLE: 발주\n\n본문은 보존된다.");
+      expect(body.match(/^TASK_GUARD:$/gm)?.length).toBe(1);
+      // 다시 읽어도 같은 블록이다.
+      expect(extractGuardBlock(body)?.block).toMatch(/^WORK_CLASS: \w+\n[\s\S]*\nOWNED_PATHS: a\.ts,b\.ts$/);
+    }
+    expect(extractGuardBlock("TASK_GUARD 계약을 확인한다.\nOWNED_PATHS는 Main이 정한다.")).toBeNull();
   });
 
   test("빈 줄 없이 이어진 라우팅 이유와 과제 본문을 guard 파생에서 보존한다", () => {

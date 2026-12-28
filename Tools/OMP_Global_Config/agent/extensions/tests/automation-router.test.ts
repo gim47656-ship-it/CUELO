@@ -402,6 +402,100 @@ test("shared tab and profile remain pinned after miss",async()=>{
   expect(web.call("ego_browser",{script:"await page.dismissDialog(); console.log(await page.snapshot())"})?.block).not.toBe(true);
 });
 
+const failed="ego_browser: exit 1. TaskSpace cuelo-s-user (사용자 기본 프로필)\n[stderr]\nError: page.waitForSelector timed out";
+const refuses=(h:ReturnType<typeof harness>,input:Args|string)=>h.call("ego_browser",typeof input==="string"?{script:input}:input)?.block===true;
+const press="await page.click('#a')", title="console.log(await page.title())";
+
+test("a failed script holds the next input on another site or a live server, not on the agent's own test page",()=>{
+  for(const [address,held] of [["http://127.0.0.1:41782/",false],["file:///tmp/a.html",false],["http://localhost/a",false],["http://[::1]:8080",false],
+    ["https://example.org/",true],["http://127.0.0.1:30141/?session=1",true],["http://localhost:30151",true],["http://127.0.0.1.example.org/",true]] as const) {
+    const h=harness("이 함수 고쳐줘");
+    expect(refuses(h,`await page.goto("${address}"); ${press}`)).toBe(false);
+    h.result(failed,true);
+    // The next request still finds the TaskSpace on that page.
+    h.prompt("계속해");
+    expect(refuses(h,press)).toBe(false);
+    h.result(failed,true);
+    expect([address,refuses(h,press)]).toEqual([address,held]);
+  }
+  const elsewhere=()=>{
+    const h=harness("이 함수 고쳐줘");
+    expect(refuses(h,`await page.goto("https://example.org/"); ${title}`)).toBe(false);
+    h.result("Example");
+    return h;
+  };
+  // An address typed into a form of another site does not make that site a test page.
+  const form=elsewhere();
+  expect(refuses(form,"await page.fill('#redirect','http://localhost:3000/callback')")).toBe(false);
+  form.result(failed,true);
+  expect(refuses(form,press)).toBe(true);
+  // Nor does a script that acts on the open page before it moves on, until it has arrived.
+  const local="await page.goto('http://localhost:4000/')";
+  for(const [first,script,arrives,held] of [["https://example.org/",`${press}; ${local}`,false,true],["https://example.org/",`${press}; ${local}`,true,false],
+    ["",`${press}; ${local}`,false,true],["",`${local}; await page.goto(next); ${press}`,false,false],["http://localhost:4000/","await page.goto(next)",true,true]] as const) {
+    const h=first.startsWith("https")?elsewhere():harness("이 함수 고쳐줘");
+    if(first.startsWith("http:")) { h.call("ego_browser",{script:`await page.goto('${first}')`}); h.result("opened"); }
+    expect(refuses(h,script)).toBe(false);
+    h.result(arrives?"done":failed,!arrives);
+    h.call("ego_browser",{script:press}); h.result(failed,true);
+    expect([first,script,arrives,refuses(h,press)]).toEqual([first,script,arrives,held]);
+  }
+});
+
+test("after input that may not have arrived, a look reopens the page and handing it over does not",()=>{
+  const h=harness("이 함수 고쳐줘");
+  h.call("ego_browser",{script:press});
+  h.result(failed,true);
+  for(const script of [press,"await page.click?.('#a')","await (page.click)('#a')","await page.evaluate(\"document.querySelector('a').click()\")","await page.evaluate(()=>{document.querySelector('input').value='x'})",
+    "await page.evaluate(()=>document.forms[0]['submit']())","await page.evaluate(()=>fetch('/save'))","await run(page)"]) expect([script,refuses(h,script)]).toEqual([script,true]);
+  for(const script of ["await task.handOff()","await takeOverTaskSpace('s')","const t=await listSharedUserTabs().catch(e=>String(e)); console.log(JSON.stringify(t).slice(0,300))","await task.finish({keep:[]})"]) {
+    expect([script,refuses(h,script)]).toEqual([script,false]);
+    h.result("done");
+    expect([script,refuses(h,press)]).toEqual([script,true]);
+  }
+  // Nothing ran: refused arguments, or a script that does not parse.
+  expect(refuses(h,title)).toBe(false);
+  h.result("ego_browser: script가 비어 있다.",true);
+  expect(refuses(h,press)).toBe(true);
+  const blank={actions:[],postcondition:{kind:"selector",selector:"body",includes:""},targetId:"",waitMs:0};
+  const read="const p=task.page('p2'); const rows=()=>p.evaluate(()=>[...document.querySelectorAll('button:has-text(\"OK\")')].map(e=>e.textContent.trim())); console.log(await rows())";
+  expect(refuses(h,{script:read,intent:blank})).toBe(false);
+  h.result("[]");
+  for(const [text,details] of [["ego_browser: give either script or intent, not both.",undefined],["ego_browser: exit 1. TaskSpace cuelo-s-user\nSyntaxError: x",{scriptError:true,ran:false}]] as const) {
+    expect(refuses(h,press)).toBe(false);
+    h.result(text,!details,details);
+  }
+  expect(refuses(h,press)).toBe(false);
+});
+
+test("the agent's own web work may change profile, list tabs and look at a window; a named or unsettled target stays",async()=>{
+  const h=harness("이 함수 고쳐줘");
+  for(const profile of ["verify","user","verify"]) { expect(refuses(h,{script:title,profile})).toBe(false); h.result("title"); }
+  expect(refuses(h,"console.log(JSON.stringify(await listSharedUserTabs()))")).toBe(false);
+  h.result("[]");
+  expect(refuses(h,title)).toBe(false);
+  h.result("title");
+  const ax=(action:string)=>h.eval("// cuelo-ax "+JSON.stringify({action,xid:123,pid:456,target:"OK",verify:"Done"}));
+  expect(ax("press")?.block).toBe(true);
+  expect(ax("inspect")?.input?.code).toContain("w.screenshot");
+  h.result("inspected");
+  expect(refuses(h,{script:press,profile:"user"})).toBe(false);
+  h.result(failed,true);
+  expect(refuses(h,{script:title,profile:"verify"})).toBe(true);
+  const shared=harness("공유 탭");
+  expect(refuses(shared,"console.log(await listSharedUserTabs())")).toBe(false);
+  shared.result("[]");
+  expect(refuses(shared,title)).toBe(true);
+  // A look at the web during window work sends that window nothing and says nothing about it.
+  const remoteWork=harness("애니데스크에 배포해줘");
+  expect(await cell(remoteWork,shot)).toBe("screenshot");
+  expect(await cell(remoteWork,click,remote,"UserIntervened")).toBe("failed");
+  expect(refuses(remoteWork,`await page.goto("https://example.org/"); ${title}`)).toBe(false);
+  remoteWork.result("Example");
+  expect(refuses(remoteWork,press)).toBe(true);
+  expect(await cell(remoteWork,click)).toBe("blocked");
+});
+
 test("local browser frame screenshots bind one window without granting input", async () => {
   const inspect = '// cuelo-ax {"action":"inspect","xid":123,"pid":456}';
   for (const prompt of ["ego lite beta 창 왼쪽 위 버튼 스샷 찍어봐", "한번스샷찍어서보셈", "화면캡쳐해바", "크롬 제목 표시줄 스크린샷 찍어줘", "크롬 제목 표시줄을 캡처해줘"]) {
@@ -667,6 +761,26 @@ test("a browser name in a path, a search or test data is not a browser being ope
     "echo \"$(msedge https://example.org)\"","if true; then firefox; fi","\"/usr/bin/firefox\" https://example.org","cd /tmp; '/opt/chromium' a.html","python3 -c 'import playwright'",
     "bun - <<'E'\nimport { chromium } from 'playwright'\nE","node -e \"require('puppeteer')\"","command firefox","python3 -u -c 'import webbrowser; webbrowser.open(\"https://example.org\")'"])
     expect([command,blocked(command)]).toEqual([command,true]);
+});
+
+test("a cell counts by the code it runs, not by a browser or desktop named in its text",()=>{
+  // 12-27: file paths and evidence notes locked half a day of work on a desktop app's code.
+  const h=harness("이 함수 고쳐줘");
+  h.call("ego_browser",{script:"console.log(await page.title())"});
+  h.result("title");
+  const blocked=(code:string,language="js")=>h.call("eval",{code,language})?.block===true;
+  for(const code of ["const files=['native/desktop.ts','apps/desktop.rs']; console.log(files.filter(p=>/desktop\\.(?:ts|rs)/.test(p)))","const env={runtime:'ego lite Chromium 160 verify'}; await Bun.write('/tmp/a.json',JSON.stringify(env))",
+    "const ui=async(...ops)=>{const result=await desktop.act(...ops);return result.ok}; await ui(['click','#a'])","b.focus();press(b,'F7'); // browser.open"]) expect([code,blocked(code)]).toEqual([code,false]);
+  for(const code of ["pic=Image.open('/tmp/x/desktop.png');pic.thumbnail((820,600));print(pic)","import importlib.util\nprint([importlib.util.find_spec(x) for x in ['jiwer','playwright','selenium']])","t='import x from \"./native/desktop\"; browser.rs'"])
+    expect([code,blocked(code,"py")]).toEqual([code,false]);
+  for(const code of ["const {chromium}=await import('playwright')","const p=require(\"puppeteer\")","await browser.open({url:'https://example.org'})","Bun.spawn(['chromium','https://example.org'])","await Bun.$`firefox https://example.org`","computer.run(async({desktop})=>desktop.screenshot())"])
+    expect([code,blocked(code)]).toEqual([code,true]);
+  for(const code of ["from playwright.sync_api import sync_playwright","import subprocess; subprocess.run(['firefox','https://example.org'])","import importlib; importlib.import_module('selenium')","import webbrowser; webbrowser.open('https://example.org')"])
+    expect([code,blocked(code,"py")]).toEqual([code,true]);
+  // command-guard's stated exception for what ego cannot do. It opens no window, and never stands in for a tab the user named.
+  const run="CUELO_HEADLESS_REASON='fake microphone' chromium --headless=new --use-fake-device-for-media-stream http://127.0.0.1:4000";
+  for(const [command,refused] of [[run,false],[run.replace("--headless=new ",""),true],[run.replace(/^\S+ \S+ /,""),true]] as const) expect([command,h.call("bash",{command})?.block===true]).toEqual([command,refused]);
+  expect(harness("공유 탭").call("bash",{command:run})?.block).toBe(true);
 });
 
 test("classifies worker and bound stops relative to delivery",async()=>{

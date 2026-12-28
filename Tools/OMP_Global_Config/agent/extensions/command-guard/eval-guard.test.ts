@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { createEgoLiteProbe, createLinuxEgoProbe, matchBlockedEvalModelBridge, matchHeadlessBash, matchRelayBrowserOpen } from "./eval-guard";
+import { createEgoLiteProbe, createLinuxEgoProbe, evalNeedsGateTime, matchBlockedEvalModelBridge, matchHeadlessBash, matchRelayBrowserOpen } from "./eval-guard";
 
 describe("eval spawn bypass", () => {
   test("eval의 child 생성 호출과 흔한 alias 우회를 차단한다", () => {
@@ -29,8 +29,8 @@ describe("eval spawn bypass", () => {
     }
   });
 
-  test("eval 안의 Main 게이트 도구 호출은 직접 호출 안내와 함께 차단한다", () => {
-    const blocked = [
+  test("코드에 Main 게이트 도구 호출이 보이는 셀은 시간 제한을 없앨 대상으로 고른다", () => {
+    const calls = [
       "finalize_result=await tool.git_finalize({'i':'x','files':files})",
       'const r = await tool.cross_review({ action: "review", files })',
       "await tool . slop_check({files: [f]})",
@@ -48,12 +48,11 @@ describe("eval spawn bypass", () => {
       "fin = tool.git_finalize\nawait fin({})",
       'await tool.git_integrate({ checks: ["bun test"] })',
     ];
-    for (const code of blocked) {
+    for (const code of calls) {
       for (const language of ["py", "js"] as const) {
-        const reason = matchBlockedEvalModelBridge({ language, code });
-        expect(reason).toMatch(/EvalGateGuard/);
-        expect(reason).toMatch(/직접 호출/);
-        expect(matchBlockedEvalModelBridge({ language, code, timeout: 0 })).toBeUndefined();
+        expect(matchBlockedEvalModelBridge({ language, code })).toBeUndefined();
+        for (const timeout of [undefined, 30, 600]) expect(evalNeedsGateTime({ language, code, timeout })).toBe(true);
+        for (const timeout of [0, 900]) expect(evalNeedsGateTime({ language, code, timeout })).toBe(false);
       }
     }
   });
@@ -71,7 +70,7 @@ describe("eval spawn bypass", () => {
       'const t = tool; completion("Explain cross_review"); const cross_review = 1',
     ];
     for (const code of allowed) {
-      expect(matchBlockedEvalModelBridge({ language: "py", code })).toBeUndefined();
+      expect(evalNeedsGateTime({ language: "py", code })).toBe(false);
     }
   });
 });

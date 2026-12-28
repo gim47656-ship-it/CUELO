@@ -11,7 +11,10 @@ import re
 import sys
 from pathlib import Path
 
-EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
+# Read backwards from the "@": one pattern that begins with the local part retries a long base64 line from each of its
+# characters, which took two minutes on the embedded WASM files.
+DOMAIN = re.compile(r"@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})")
+LOCAL_PART = re.compile(r"[A-Za-z0-9._%+-]+@$")
 # Reserved for documentation and tests (RFC 2606 / RFC 6761), plus GitHub's noreply form.
 ALLOWED_EMAIL_DOMAIN = re.compile(
     r"(^|\.)(example\.(com|org|net)|example|test|invalid|localhost|users\.noreply\.github\.com)$",
@@ -36,6 +39,16 @@ def user_name_allowed(name: str) -> bool:
     return name.lower() in ALLOWED_USER_NAMES or name[0] in "$%{*"
 
 
+def addresses(line: str):
+    end = 0
+    for match in DOMAIN.finditer(line):
+        # 64 characters tell every allowed address apart. An address never reaches back into the one before it.
+        local = LOCAL_PART.search(line, max(end, match.start() - 64), match.start() + 1)
+        if local:
+            end = match.end()
+            yield local.group(0) + match.group(1), match.group(1)
+
+
 def scan(root: Path, paths: list[str]) -> list[str]:
     hits = []
     for rel in paths:
@@ -48,10 +61,9 @@ def scan(root: Path, paths: list[str]) -> list[str]:
             continue
         text = data.decode("utf-8", errors="replace")
         for number, line in enumerate(text.splitlines(), 1):
-            for match in EMAIL.finditer(line):
-                if match.group(0).lower() in ALLOWED_EMAILS or ALLOWED_EMAIL_DOMAIN.search(match.group(1)):
-                    continue
-                hits.append(f"{rel}:{number}: e-mail address")
+            for address, domain in addresses(line):
+                if address.lower() not in ALLOWED_EMAILS and not ALLOWED_EMAIL_DOMAIN.search(domain):
+                    hits.append(f"{rel}:{number}: e-mail address")
             for match in USER_PATH.finditer(line):
                 if not user_name_allowed(match.group(1)):
                     hits.append(f"{rel}:{number}: user folder in a path")

@@ -2205,6 +2205,8 @@ test("대화 복귀 중 전체본 읽기가 실패해도 보이던 대화를 지
   });
   let online = false;
   let hold = false;
+  let running = false;
+  let asked = 0;
   const signals: (AbortSignal | null | undefined)[] = [];
   globalThis.fetch = (async (input: URL | RequestInfo, init: RequestInit = {}) => {
     const url = String(input);
@@ -2213,7 +2215,8 @@ test("대화 복귀 중 전체본 읽기가 실패해도 보이던 대화를 지
       if (hold) return new Promise<Response>((_resolve, reject) => init.signal?.addEventListener("abort", () => reject(init.signal?.reason)));
       return online ? Response.json(transcript("full")) : new Response(null, { status: 503 });
     }
-    if (/\/state$|^\/api\/agent\//.test(url)) return Response.json({ running: false });
+    if (url === "/api/agent/s1" && !init.method) asked += 1;
+    if (/\/state$|^\/api\/agent\//.test(url)) return Response.json({ running });
     return Response.json({ success: true, data: null });
   }) as unknown as typeof fetch;
 
@@ -2264,6 +2267,24 @@ test("대화 복귀 중 전체본 읽기가 실패해도 보이던 대화를 지
   renderer.unmount();
   assert.equal(leaving?.aborted, true, "떠난 대화의 전체본은 더 받지 않는다");
   await settle();
+
+  // 접수된 실행이 아직 응답을 내지 않은 대화를 열었다가 바로 떠난다. 완료는 세션 목록이 알린다.
+  hold = false;
+  running = true;
+  const ended: unknown[] = [];
+  const props = fixtureOptions({
+    session: { id: "s1", name: "Test", cwd: "/tmp" }, newSessionCwd: null, onAgentEnd: (result: unknown) => ended.push(result),
+    initialData: { ...transcript("shown"), preload: { state: Promise.resolve({ running: true, state: { isPromptRunning: true } }), stale: false } } as AgentSessionOptions["initialData"],
+  });
+  renderer.mount(() => { hook = harnessedAgentSession(props); });
+  await settle();
+  assert.equal(hook.agentRunning, true);
+  renderer.unmount();
+  asked = 0;
+  running = false;
+  await new Promise((resolve) => setTimeout(resolve, 1_000));
+  assert.equal(asked, 0, "떠난 대화의 실행은 더 묻지 않는다");
+  assert.deepEqual(ended, [], "완료를 두 번 알리지 않는다");
 });
 
 // 실제 사고: 세션 파일에는 Auto가 처음 해석되기 전까지 thinking_level_change가 없어 context가 기본 "off"를 준다.

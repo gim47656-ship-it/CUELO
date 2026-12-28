@@ -14,21 +14,25 @@ const EVAL_MODEL_BRIDGE_PATTERNS = [
 ] as const;
 
 // 2026-10-29 SJF bg_15: eval cell의 `tool.git_finalize()`가 eval 데드라인(300s)에 걸려 셀이 실패 처리되고
-// 반환값(커밋 SHA)을 잃었다. 길이가 정해지지 않은 Main 게이트 도구는 eval 안에서 부르지 않고 직접
-// 호출한다. 직접 호출에는 eval 셀 데드라인이 없다.
-// 데드라인이 없거나(`timeout: 0`) 검토 한 라운드(600초)보다 넉넉한 셀은 결과를 잃지 않으므로 막지 않는다(2026-12-22: 10일 거절 12건 중 2건은
-// 이미 600초를 준 셀이었다).
+// 반환값(커밋 SHA)을 잃었다. 데드라인이 없거나(`timeout: 0`) 검토 한 라운드(600초)보다 넉넉한 셀은 결과를 잃지 않는다.
+// 코드에 게이트 호출이 보이는 셀은 거절하지 않고 데드라인을 없애 실행한다(2026-12-29: 8일 거절 21건 중 17건이 이런 셀이었다).
+// 앞 셀에서 만든 함수로 부르는 호출은 셀이 이미 시작된 뒤라 `matchBlockedEvalGateOrigin`이 거절한다.
 const EVAL_GATE_SECONDS = 900;
 const EVAL_GATE_TOOL_NAMES = "git_finalize|git_integrate|cross_review|slop_check|deploy_verify|cuelo_fork_release";
 const EVAL_GATE_TOOL_NAME = new RegExp(`^(?:${EVAL_GATE_TOOL_NAMES})$`);
 const EVAL_GATE_REASON =
-  "[EvalGateGuard] eval 안에서 git_finalize/git_integrate/cross_review/slop_check/deploy_verify/cuelo_fork_release를 부르지 마세요. " +
-  "셀 데드라인이 먼저 끝나면 셀이 실패 처리되어 도구 반환값(커밋 SHA·reviewId)을 잃습니다. " +
-  `셀에 timeout: 0(또는 ${EVAL_GATE_SECONDS} 이상)을 주거나 eval 밖에서 직접 호출하세요. 명령으로 제공되는 도구는 bash에서 실행하세요.`;
+  "[EvalGateGuard] 이 셀에는 시간 제한이 있어 git_finalize/git_integrate/cross_review/slop_check/deploy_verify/cuelo_fork_release의 " +
+  "반환값(커밋 SHA·reviewId)을 잃을 수 있습니다. " +
+  `셀에 timeout: 0(또는 ${EVAL_GATE_SECONDS} 이상)을 주고 다시 실행하거나 eval 밖에서 직접 호출하세요. 명령으로 제공되는 도구는 bash에서 실행하세요.`;
 
 export function evalOutlastsGate(input: Record<string, unknown>): boolean {
   const { timeout } = input;
   return typeof timeout === "number" && (timeout === 0 || timeout >= EVAL_GATE_SECONDS);
+}
+
+/** The cell's own code calls a gate tool, and its deadline could end first. */
+export function evalNeedsGateTime(input: EvalCallInput): boolean {
+  return typeof input.code === "string" && !evalOutlastsGate(input) && callsEvalGateTool(input.code);
 }
 
 /**
@@ -71,7 +75,7 @@ export function matchBlockedEvalModelBridge(input: EvalCallInput): string | unde
       "판정 상담용 stateless completion()은 허용합니다."
     );
   }
-  return !evalOutlastsGate(input) && callsEvalGateTool(code) ? EVAL_GATE_REASON : undefined;
+  return undefined;
 }
 
 // 2026-10-31 사용자 결정 「스페이스공간 따로 만들어서 그쪽에다 하는 건 기본으로 두자 하네스정책상」: ego lite PC에서는

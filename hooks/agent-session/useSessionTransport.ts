@@ -22,7 +22,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     completionOutcomeRef, completionAssistantRef, completionBaselineRef, completionGenerationRef,
     bashRunningRef, bashRecoveryIdRef, handleAgentEventRef, serverRunStartRef, serverRunAdoptRef,
     contextUsageRequestIdRef, optimisticUserMessageKeyRef, todoSeqRef, applyTodoSnapshot,
-    loadSession, transcriptMissedRef, clearExtensionDialog,
+    loadSession, openAbortRef, transcriptMissedRef, clearExtensionDialog,
   } = ctx;
 
   const cancelEventStreamGrace = useCallback(() => {
@@ -334,16 +334,19 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
   }, [loadSession, notifyAgentEnd, scheduleEventStreamClose, settleUiStage, completionOutcomeRef, optimisticUserMessageKeyRef, run, sessionIdRef]);
 
   const waitForPromptSettlement = useCallback(async (sid: string, runId?: number) => {
+    // Once this view is closed the session list reports the run's end; asking on would ring for it a second time.
+    const left = () => sessionIdRef.current !== sid || openAbortRef.current?.signal.aborted === true;
     await delay(PROMPT_SETTLE_INITIAL_DELAY_MS);
     const startedAt = Date.now();
 
-    while (run.running && Date.now() - startedAt < PROMPT_SETTLE_MAX_MS) {
+    while (run.running && !left() && Date.now() - startedAt < PROMPT_SETTLE_MAX_MS) {
       if (runId !== undefined && run.id !== runId) return;
       try {
         const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
         if (res.ok) {
           const data = await res.json() as { running?: boolean; state?: AgentStateResponse };
           const state = data.state;
+          if (left()) return;
           if (!data.running || !state || (!state.isStreaming && !state.isPromptRunning)) {
             await finishPromptWithoutStream(sid, runId);
             return;
@@ -354,7 +357,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
       }
       await delay(PROMPT_SETTLE_POLL_MS);
     }
-  }, [finishPromptWithoutStream, run]);
+  }, [finishPromptWithoutStream, openAbortRef, run, sessionIdRef]);
 
   const waitForBashSettlement = useCallback(async (sid: string) => {
     const recoveryId = bashRecoveryIdRef.current + 1;

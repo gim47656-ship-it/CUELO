@@ -1,5 +1,5 @@
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createBuildReservationStore } from "./build-reservations";
@@ -10,7 +10,7 @@ import {
   type BuildResourceReaders,
 } from "./build-concurrency";
 
-function fakeProc(options: { bytes?: number; argv?: string[][]; fail?: string; code?: string; currentPid?: number } = {}) {
+function fakeProc(options: { bytes?: number; argv?: string[][]; cwd?: string; fail?: string; code?: string; currentPid?: number } = {}) {
   const denied = Object.assign(new Error("proc read failed"), { code: options.code ?? "EACCES" });
   const files = new Map<string, string>([
     ["/proc/meminfo", `MemTotal: 32000000 kB\nMemAvailable: ${(options.bytes ?? MIN_BUILD_AVAILABLE_BYTES) / 1024} kB\n`],
@@ -40,7 +40,7 @@ function fakeProc(options: { bytes?: number; argv?: string[][]; fail?: string; c
     },
     readLink: (path) => {
       if (path === options.fail) throw denied;
-      return "/work/other-maker";
+      return options.cwd ?? "/work/other-maker";
     },
     log: (message) => logs.push(message),
   };
@@ -174,7 +174,7 @@ describe("machine-wide production build guard", () => {
       expect(buildConcurrencyBlockReason("next build", low.readers)).toContain("MemAvailable=5.00 GiB");
       const dir = mkdtempSync(join(tmpdir(), "build-guard-"));
       try {
-        const reservation = { cwd: dir, sessionId: "first", store: createBuildReservationStore(dir) };
+        const reservation = { cwd: dir, sessionId: "first", callId: "call", store: createBuildReservationStore(dir) };
         const active = fakeProc({ argv: [buildArgv], fail, code });
         const reason = buildConcurrencyBlockReason("next build", active.readers, reservation);
         expect(reason).toContain("pid=100 cwd=<inaccessible>");
@@ -218,5 +218,76 @@ describe("machine-wide production build guard", () => {
     const reason = buildConcurrencyBlockReason("next build", exited.readers);
     expect(reason).toContain("pid=101");
     expect(reason).not.toContain("pid=100");
+  });
+});
+
+describe("package build scripts", () => {
+  const root = mkdtempSync(join(tmpdir(), "package-build-"));
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+  const projects: Record<string, object> = {
+    app: { scripts: { build: "bun run --cwd apps/desktop build", typecheck: "tsc" } },
+    "app/apps/desktop": { scripts: { build: "bun run build:renderer && bun run build:main", "build:renderer": "vite build", "build:main": "bun build main.ts" } },
+    web: { scripts: { build: "bun --bun next build --webpack" }, dependencies: { next: "16" } },
+    outer: { scripts: { build: "npm --prefix ../web run build" } },
+    wrapped: { scripts: { build: "node build.mjs" }, devDependencies: { next: "16" } },
+    hook: { scripts: { build: "vite build", postbuild: "npx next build" } },
+    filter: { scripts: { build: "bun run --filter '*' build" } },
+    turbo: { scripts: { build: "turbo run build" } },
+    unbuilt: { scripts: { test: "bun test" } },
+    broken: { scripts: { build: "npm --prefix ../unreadable run build" } },
+    unreadable: {},
+    output: { scripts: { build: "vite build --outDir ../unreadable" } },
+  };
+  for (const [path, manifest] of Object.entries(projects)) {
+    mkdirSync(join(root, path), { recursive: true });
+    writeFileSync(join(root, path, "package.json"), path === "unreadable" ? "{" : JSON.stringify(manifest));
+  }
+  // A running Next build and 1 GiB left: every heavy build is refused here.
+  const reason = (command: string, project: string) => buildConcurrencyBlockReason(command, fakeProc({ bytes: 1024 ** 3, argv: [buildArgv] }).readers, {
+    cwd: join(root, project), sessionId: "s", callId: "c",
+    store: { reserve: () => { throw new Error("a refused or light build takes no reservation"); }, release: () => {} },
+  });
+
+  for (const [command, project] of [
+    ["bun run build", "app"],
+    ["npm run build", "app/apps/desktop"],
+    ["bun run --cwd=apps/desktop build", "app"],
+    ["cd apps/desktop && bun run build 2>&1 | tail -5", "app"],
+    [`cd ${root}/app; bun run build`, "web"],
+    [`d=${root}/app; (cd "$d" && bun run build) & wait`, "web"],
+    ["(cd ../web && ls); (bun run build)", "app"],
+    ["bun run build", "output"],
+  ] as const) {
+    test(`a build that never reaches Next runs beside one and on low memory: ${project}: ${command.replace(root, "<root>")}`, () => {
+      expect(reason(command, project)).toBeUndefined();
+    });
+  }
+
+  for (const [command, project] of [
+    ["bun run build", "web"],
+    ["cd ../web && bun run build", "app"],
+    ["bun run --cwd ../web build", "app"],
+    ["bun --bun next build", "app"],
+    ["bun run build", "outer"],
+    ["bun run build", "wrapped"],
+    ["bun run build", "hook"],
+    ["bun run build", "filter"],
+    ["bun run build", "turbo"],
+    ["bun run --filter web build", "app"],
+    ["npm -w web run build", "app"],
+    ["bun run build", "unbuilt"],
+    ["bun run build", "broken"],
+    ["cd \"$SOMEWHERE\" && bun run build", "app"],
+    ["cd not-created-yet && bun run build", "app"],
+  ] as const) {
+    test(`Next, or a build that cannot be read, keeps the rules: ${project}: ${command}`, () => {
+      expect(reason(command, project)).toContain("pidwait -p 100");
+    });
+  }
+
+  test("only a running package build that reaches Next holds others back", () => {
+    const runner = [["bun", "run", "build"]];
+    expect(buildConcurrencyBlockReason("next build", fakeProc({ argv: runner, cwd: join(root, "app") }).readers)).toBeUndefined();
+    expect(buildConcurrencyBlockReason("next build", fakeProc({ argv: runner, cwd: join(root, "web") }).readers)).toContain("pid=100");
   });
 });

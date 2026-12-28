@@ -17,6 +17,14 @@ export function editsByScript(code: string): boolean {
   return !LEGACY.test(code) && (SED_IN_PLACE.test(code) || (REPLACES.test(code) && WRITES.test(code)));
 }
 
+// The core records which files a command changed: `edit` for a file that was there before, `write` for a new one. Half the matching calls
+// only wrote a throwaway script or a data dump (773 of 1,567 in eight days), which `edit` would not have done better.
+const SCRATCH = /^(?:\/var)?\/tmp\//;
+function editedProjectFile(details: unknown): boolean {
+  const { changes } = (details ?? {}) as { changes?: { tool?: string; args?: { path?: string } }[] };
+  return !!changes?.some(({ tool, args }) => tool === "edit" && !!args?.path && !SCRATCH.test(args.path));
+}
+
 const CUSTOM_TYPE = "script-edit";
 
 export function createScriptEdit(now: () => number = Date.now) {
@@ -30,7 +38,7 @@ export function createScriptEdit(now: () => number = Date.now) {
     pi.on("tool_result", (event, ctx) => {
       if (ctx.agent?.kind !== "main" || ctx.model?.id !== "claude-opus-5-6") return;
       const code = event.toolName === "bash" ? event.input.command : event.toolName === "eval" ? event.input.code : undefined;
-      if (typeof code !== "string" || !editsByScript(code)) return;
+      if (typeof code !== "string" || !editsByScript(code) || !editedProjectFile(event.details)) return;
       send({ customType: CUSTOM_TYPE, content: SCRIPT_EDIT_REMINDER, display: false, attribution: "agent" }, ctx);
     });
     // Registered after the handler above, so the reminder goes out at this same boundary; the interval is checked on delivery.

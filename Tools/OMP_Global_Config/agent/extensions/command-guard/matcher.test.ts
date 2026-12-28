@@ -630,6 +630,7 @@ describe("인용문·문서·주석의 금지 명령 언급", () => {
     "echo 'background text: x & git reset --hard'",
     "printf '%s' 'rm -rf \\\n/'",
     "echo 'escaped command text: g\\it reset --hard'",
+    `adb shell 'dumpsys audio | awk '\\''/rec (start|update|release|stop) riid:/ {rec=$4}'\\'''`,
   ] as const;
 
   for (const command of commands) {
@@ -653,6 +654,7 @@ describe("중첩 셸과 실행 래퍼 안의 금지 명령", () => {
     ["second command after separator", "bash -c 'echo hi; git push'"],
     ["nested remove", "bash -c 'rm -rf /'"],
     ["nested deploy", "bash -c 'wrangler deploy'"],
+    ["after an escaped quote", `echo it\\'s; bash -c 'git push'`],
     ["npm leading boolean call", "npm --offline exec --call='git push'"],
     ["npm leading value call", "npm --prefix web exec --call='git push'"],
     ["npx short equals call", "npx -c='git push'"],
@@ -1298,4 +1300,22 @@ describe("invokedCommandLines depth", () => {
     const grouped = invokedCommandLines("(bash -c 'cd /x')").find((line) => line.word === "cd")!;
     expect(grouped.outer.depth).toBe(1);
   });
+});
+
+describe("invokedCommandLines directory", () => {
+  for (const [command, ...expected] of [
+    ["run", "/repo/x"],
+    ["cd a && run; cd /b; run", "/repo/a/x", "/b/x"],
+    ["(cd a && run) & (run)\nrun", "/repo/a/x", "/repo/x", "/repo/x"],
+    ["d=/w; (cd \"$d/a\" && run)", "/w/a/x"],
+    ["export HOME=/h; cd ~/a && run", "/h/a/x"],
+    ["HOME=/h run; cd a && bash -c 'cd b && run'", "/repo/x", "/repo/a/b/x"],
+    ["cd \"$unknown\" && run", undefined],
+    ["d=$(mktemp -d); cd $d; run", undefined],
+    ["cd a; cd -; run", undefined],
+  ] as [string, ...(string | undefined)[]][]) {
+    test(command, () => {
+      expect(invokedCommandLines(command, "/repo").filter((line) => line.word === "run").map((line) => line.at("x"))).toEqual(expected);
+    });
+  }
 });

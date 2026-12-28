@@ -212,7 +212,7 @@ test("clean check environment reaches the CI runner's first child", { skip: proc
   const dir = fixture(t);
   const probe = join(dir, "bun");
   const keys = ["oMp_CheckFixture", "cuELo_CheckFixture", "Pi_CheckFixture", "mNeMoPi_CheckFixture", "eGo_LiTe_CheckFixture", "pLuGiN_LaB_CheckFixture"];
-  const env = { HOME: dir, PATH: dir, OMP_NUM_THREADS: "1", OMP_FINALIZE_BUN_CACHE: join(dir, "generated-cache"), CUELO_CI_CORE_DIR: join(dir, "core") };
+  const env = { HOME: dir, PATH: dir, OMP_NUM_THREADS: "1", OMP_DAEMON_DIR: join(dir, "live"), OMP_FINALIZE_BUN_CACHE: join(dir, "generated-cache"), CUELO_CI_CORE_DIR: join(dir, "core") };
   for (const key of keys) env[key] = "fixture";
   // Stop at the first child without ever invoking a package manager or preparing a source tree.
   const node = process.execPath;
@@ -220,12 +220,45 @@ test("clean check environment reaches the CI runner's first child", { skip: proc
   writeFileSync(probe, `#!${node}
     const e = process.env;
     require("fs").writeFileSync(${JSON.stringify(join(dir, "report"))}, JSON.stringify([
-      e.PATH, e.BUN_INSTALL_CACHE_DIR, e.OMP_NUM_THREADS, ...${JSON.stringify(absent)}.map(k => Object.hasOwn(e,k))]));
+      e.PATH, e.BUN_INSTALL_CACHE_DIR, e.OMP_NUM_THREADS, e.OMP_DAEMON_DIR, ...${JSON.stringify(absent)}.map(k => Object.hasOwn(e,k))]));
     process.exit(21);`, { mode: 0o755 });
   const result = spawnSync(node, [runner, "app"], { env, encoding: "utf8" });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /exit 21/);
-  assert.deepEqual(JSON.parse(readFileSync(join(dir, "report"), "utf8")), [dir, env.OMP_FINALIZE_BUN_CACHE, "1", ...absent.map(() => false)]);
+  const { 3: daemons, ...seen } = JSON.parse(readFileSync(join(dir, "report"), "utf8"));
+  assert.deepEqual(Object.values(seen), [dir, env.OMP_FINALIZE_BUN_CACHE, "1", ...absent.map(() => false)]);
+  assert.match(daemons, /cuelo-daemon-/, "tests get a daemon directory of their own, never the user's");
+  assert.equal(existsSync(daemons), false);
+});
+
+test("a run ends what still uses its daemon directory, also when interrupted meanwhile, and leaves a neighbour alone", { skip: process.platform !== "linux" }, (t) => {
+  const dir = fixture(t);
+  // A folder outside ASCII, and the variable as the first entry of the environment.
+  const temp = join(dir, "임시");
+  mkdirSync(temp);
+  const slow = `const fs = require("fs"); setInterval(() => {}, 1000);
+    process.on("SIGTERM", () => {
+      process.kill(Number(process.env.RUNNER), "SIGTERM");
+      setTimeout(() => { fs.writeFileSync("ended", ""); process.exit(); }, 300);
+    });
+    fs.writeFileSync("ready", "");`;
+  writeFileSync(join(dir, "bun"), `#!${process.execPath}
+    const fs = require("fs"), start = (code, OMP_DAEMON_DIR) => {
+      const env = { OMP_DAEMON_DIR, PATH: "/usr/bin", RUNNER: String(process.ppid) };
+      const child = require("child_process").spawn(process.execPath, ["-e", code], { cwd: ${JSON.stringify(dir)}, detached: true, stdio: "ignore", env });
+      child.unref();
+      return String(child.pid);
+    };
+    start(${JSON.stringify(slow)}, process.env.OMP_DAEMON_DIR + "/core-x-test.ts");
+    fs.writeFileSync(${JSON.stringify(join(dir, "neighbour"))}, start("setInterval(() => {}, 1000)", process.env.OMP_DAEMON_DIR + "-other"));
+    setInterval(() => { if (fs.existsSync(${JSON.stringify(join(dir, "ready"))})) process.exit(21); }, 10);`, { mode: 0o755 });
+  const result = spawnSync(process.execPath, [runner, "app"], { env: { HOME: dir, PATH: dir, TMPDIR: temp }, encoding: "utf8" });
+  const neighbour = Number(readFileSync(join(dir, "neighbour"), "utf8"));
+  t.after(() => process.kill(neighbour, "SIGKILL"));
+  assert.equal(result.status, 1);
+  assert.equal(existsSync(join(dir, "ended")), true, result.stderr);
+  assert.deepEqual(readdirSync(temp), []);
+  process.kill(neighbour, 0);
 });
 
 test("concurrent suites of one finalize run install and prepare the checkout once", { skip: process.platform === "win32" }, async (t) => {
@@ -434,7 +467,7 @@ test("public-scan, run for real in a scratch repository, refuses a staged person
     git("add", "-A");
     const scan = () => spawnSync(process.execPath, ["bin/ci-local.mjs", "public-scan"], { cwd: dir, env, encoding: "utf8" });
     const refused = scan();
-    assert.equal(refused.status, 1);
+    assert.equal(refused.status, 65, "a finding, so git_finalize stops the other checks and does not rerun this one");
     assert.match(refused.stdout + refused.stderr, /lib\/a\.txt:1: user folder in a path/);
     writeFileSync(join(dir, "lib/a.txt"), "clean\n");
     git("add", "-A");

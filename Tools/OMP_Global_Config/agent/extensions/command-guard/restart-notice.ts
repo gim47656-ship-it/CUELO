@@ -128,6 +128,8 @@ export function restartNoticeReason(target: string): string {
 export const RESTART_NOTICE_TYPE = "restart-notice";
 export const UPDATE_NOTICE =
   `라이브 CUELO(${LIVE_UNIT})를 업데이트한다. 새 버전 준비가 끝나면 서버가 잠깐 재시작되고, 실행 중인 세션은 멈췄다가 이어진다. 준비가 실패하면 지금 버전이 그대로 돈다.`;
+export const IDLE_UPDATE_NOTICE =
+  `라이브 CUELO(${LIVE_UNIT})를 업데이트한다. 새 버전 준비가 끝나고 다른 세션이 모두 쉬면 서버가 잠깐 재시작된다. 준비가 실패하거나 4시간 안에 쉬지 않으면 지금 버전이 그대로 돈다.`;
 
 /** 세션별로 이번 사용자 입력에서 이미 알렸는지 기억한다. 알린 지 10분이 지나 다시 부르면 다시 알린다. */
 export function createRestartNoticeGate(now: () => number = Date.now): {
@@ -148,7 +150,7 @@ export function createRestartNoticeGate(now: () => number = Date.now): {
       const at = noticedAt.get(key);
       if (at !== undefined && now() - at <= RENOTICE_MS) return undefined;
       noticedAt.set(key, now());
-      return update ? { notice: UPDATE_NOTICE } : { block: restartNoticeReason(target) };
+      return update ? { notice: /\s--when-idle\s/.test(command) ? IDLE_UPDATE_NOTICE : UPDATE_NOTICE } : { block: restartNoticeReason(target) };
     },
   };
 }
