@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
-  appTestFlags, harnessWidth, runApp, runCoreQueue, runsFixedSteps, setupTestCommands, shardFiles, verifyForkCore, withPrivateCache, withTestScratch } from "./ci-local.mjs";
+  appTestFlags, changedTestCommand, harnessWidth, runApp, runCoreQueue, runsFixedSteps, setupTestCommands, shardFiles, verifyForkCore, withPrivateCache, withTestScratch } from "./ci-local.mjs";
 
 const runner = fileURLToPath(new URL("./ci-local.mjs", import.meta.url));
 
@@ -403,6 +403,17 @@ test("finalize config selects the public scan for every published path, other su
   assert.deepEqual(selected("tsconfig.typecheck.json"), ["app", "public-scan"]);
   for (const path of [".finalize-checks.json", "bin/ci-local.mjs", ".github/workflows/ci.yml"]) assert.deepEqual(selected(path), all, path);
   for (const path of ["package.json", "bun.lock"]) assert.deepEqual(selected(path), all.filter((name) => name !== "private-files"), path);
+});
+
+test("only the changed extension tests that the public mirror receives run in its copy, with the suite's own flags", () => {
+  const at = (path) => `Tools/OMP_Global_Config/${path}`;
+  const suite = extensionTestCommand(undefined, false, 4);
+  const hidden = new Set([at("agent/extensions/tests/private.test.ts")]);
+  const others = [at("agent/extensions/tests/private.test.ts"), at("agent/extensions/lib/helper.ts"), at("evals/outcome/run.test.mjs"), "lib/model-roles.test.mjs", "bin/ci-local.test.mjs"];
+  assert.deepEqual(changedTestCommand([at("agent/tools/git-finalizer/note.test.ts"), ...others, at("effort-judge/judge.spec.ts")], hidden, suite),
+    ["bun", "test", "--timeout=60000", "--parallel=4", "--isolate", "./agent/tools/git-finalizer/note.test.ts", "./effort-judge/judge.spec.ts"]);
+  // An argv without a file would run every test under the harness.
+  assert.equal(changedTestCommand(others, hidden, suite), undefined);
 });
 
 test("harness-extensions runs the CI policy and helper steps behind a public-mirror skip guard and referenced files exist", () => {

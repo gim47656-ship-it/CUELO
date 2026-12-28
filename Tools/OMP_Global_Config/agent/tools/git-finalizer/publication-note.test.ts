@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -9,6 +10,7 @@ import { publicationNote } from "./publication-note";
 const roots: string[] = [];
 const exec = spawnExec();
 const main = (commit: string) => ({ commit, remote: "origin", ref: "refs/heads/main" });
+const repository = join(import.meta.dir, "../../../../..");
 
 function git(cwd: string, args: string[]): string {
   const result = Bun.spawnSync({ cmd: ["git", ...args], cwd, stdout: "pipe", stderr: "pipe" });
@@ -67,8 +69,11 @@ describe("publicationNote", () => {
     expect(note).toContain("공개 파일 1개");
     expect(note).toContain(`bun Tools/CUELO_Setup/watch-ci.mjs ${sha}`);
     expect(note).toContain("--after-ci");
-    // 이름만 맞고 인자를 받지 않는 스크립트를 안내하지 않게, 실제 스크립트가 전체 SHA 하나를 받고 자기 저장소를 같은 꼴로 적는지 본다.
-    const script = join(import.meta.dir, "../../../../..", "Tools/CUELO_Setup/watch-ci.mjs");
+  });
+
+  // 이름만 맞고 인자를 받지 않는 스크립트를 안내하지 않게, 실제 스크립트가 전체 SHA 하나를 받고 자기 저장소를 같은 꼴로 적는지 본다.
+  test.skipIf(!existsSync(join(repository, ".publicignore")))("안내하는 감시 스크립트가 실제로 그 인자를 받는다(공개 미러에는 스크립트가 없어 건너뛴다)", async () => {
+    const script = join(repository, "Tools/CUELO_Setup/watch-ci.mjs");
     const usage = Bun.spawnSync({ cmd: ["bun", script], stderr: "pipe" });
     expect(usage.exitCode).not.toBe(0);
     expect(usage.stderr.toString()).toContain("<full private main SHA>");

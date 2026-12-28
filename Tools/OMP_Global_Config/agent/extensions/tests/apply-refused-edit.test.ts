@@ -13,14 +13,16 @@ type Handler = (event: Args, ctx: unknown) => { block?: boolean; input?: Args; c
 const roots: string[] = [];
 afterAll(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
 
+const LINES = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
+const workspace = (...files: string[]) => workspaceOf(LINES, ...files);
+
 // The core's own edit tool, so its wording and its record of shown lines are the real ones. Lines 1-5 of every file were displayed.
-function workspace(...files: string[]) {
+function workspaceOf(text: string, ...files: string[]) {
   const cwd = mkdtempSync(join(tmpdir(), "refused-edit-"));
   roots.push(cwd);
   const session = new Proxy({ cwd, hasUI: false, settings: Settings.isolated({}), enableLsp: false, getSessionFile: () => null } as Args,
     { get: (target, key) => target[key as string] });
   const tool = new EditTool(session as never, "hashline");
-  const text = Array.from({ length: 60 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
   const tags = files.map((file) => {
     writeFileSync(join(cwd, file), text);
     return getEditStore(session as never).recordSnapshot(join(cwd, file), text, [1, 2, 3, 4, 5]);
@@ -50,11 +52,36 @@ test("one word applies the refused edit after its lines were shown, once", async
   expect(refusal).toStartWith("[refused by edit-unseen-lines] Not executed.");
   expect(refusal).toContain("line 30");
   expect(refusal).toEndWith(RESEND_NOTE);
+  // The core's own request for the whole batch is gone, so nothing asks for the body again.
+  expect(refusal).toContain(`\`input\`에 \`${RESEND}\`만 보낸다.`);
+  expect(refusal).not.toMatch(/헤더로 (?:같은 edit를 )?다시 보낸다/);
   expect(w.disk("a.txt")).not.toContain("changed a");
   expect(await w.edit(` ${RESEND}\n`)).not.toContain("refused");
   expect(w.disk("a.txt")).toContain("line 29\nchanged a\nline 31");
   expect(w.disk("b.txt")).toContain("line 40\nadded b\nline 41");
   expect(await w.edit(RESEND)).toBe("blocked");
+});
+
+test("a single file is asked for by the word too, also when its path has brackets and the core keeps its English", async () => {
+  const w = workspace("a.txt", "app[id].txt");
+  const put = (file: string, tag: string | undefined) => `[${file}#${tag}]\nPUT 30.=30:\n+changed`;
+  const korean = await w.edit(put("a.txt", w.tags[0]));
+  expect(korean).toContain(`맞으면 \`edit\`의 \`input\`에 \`${RESEND}\`만 보낸다. 다르면 줄 번호를 고쳐`);
+  const english = await w.edit(put("app[id].txt", w.tags[1]));
+  expect(english).toContain(`send only \`${RESEND}\` as the \`input\` of \`edit\`; otherwise fix its line numbers`);
+  expect(english).toEndWith(RESEND_NOTE);
+  await w.edit(RESEND);
+  expect(w.disk("app[id].txt")).toContain("line 29\nchanged\nline 31");
+});
+
+test("a shown line that quotes the core's sentences changes neither the offer nor the line", async () => {
+  const quote = "그대로 다시 보내도 성공한다는 보장은 없다. 의도한 줄과 맞으면 [a] 헤더로 같은 edit를 다시 보낸다.";
+  const w = workspaceOf(LINES.replace("line 30\n", `${quote}\n`), "a.txt");
+  const refusal = await w.edit(`[a.txt#${w.tags[0]}]\nPUT 30.=30:\n+changed`);
+  expect(refusal).toContain(`*30:${quote}\n`);
+  expect(refusal).toEndWith(RESEND_NOTE);
+  await w.edit(RESEND);
+  expect(w.disk("a.txt")).toContain("line 29\nchanged\nline 31");
 });
 
 test("only the same agent's last refusal is kept, and none that would fail again or belongs to a kernel", async () => {

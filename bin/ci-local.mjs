@@ -298,6 +298,15 @@ export function extensionTestCommand(shard, githubActions = process.env.GITHUB_A
     "./agent/tools/windows-build", "./agent/cuelo-plugins/scratch-dependency-hint", "./skill-cost", "./effort-judge"];
 }
 
+/** The same argv for the changed tests alone, each file isolated as in a shard. Undefined when no test the mirror receives changed. */
+export function changedTestCommand(changed, hidden, command = extensionTestCommand()) {
+  const dirs = command.filter((arg) => arg.startsWith("./"));
+  // The names bun test finds in a directory.
+  const tests = changed.filter((path) => /[._](?:test|spec)\.[cm]?[jt]sx?$/.test(path) && !hidden.has(path))
+    .map((path) => path.replace("Tools/OMP_Global_Config/", "./")).filter((path) => dirs.some((dir) => path.startsWith(`${dir}/`)));
+  return tests.length ? [...command.filter((arg) => !arg.startsWith("./")), "--isolate", ...tests] : undefined;
+}
+
 /** Only the first shard (or an unsharded run) runs a suite's fixed steps, so each runs exactly once per suite. */
 export const runsFixedSteps = (shard) => !shard || shard.index === 1;
 
@@ -308,13 +317,44 @@ export function setupTestCommands(privateCheckout) {
   ] : [];
 }
 
-async function runExtensions(env, signal, shard) {
+/**
+ * The gate that runs the changed extension tests as the public CI has them: in a copy of this checkout with one commit and without the
+ * private files. The suite itself has those files: 4 of the 32 public CI failures from 2026-11-18 to 2026-12-28 came from a test
+ * or script that opened one, each seen only after the push. Of the 114 harness commits since 2026-12-20 the changed tests take 1 s at the median
+ * and 10 s at the 90th percentile at four workers. `scratch` belongs to this run, which removes it.
+ */
+function mirrorGate(env, scratch) {
+  // GitHub runs the suite in the mirror itself.
+  if (env.GITHUB_ACTIONS === "true" || !existsSync(join(root, ".publicignore"))) return [];
+  const clean = Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("GIT_")));
+  const git = (cwd, ...args) => execFileSync("git", args, { cwd, env: { ...clean, GIT_OPTIONAL_LOCKS: "0" }, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const files = (...args) => git(root, ...args).split("\0").filter((path) => path && existsSync(join(root, path)));
+  const base = git(root, "merge-base", "HEAD", "origin/main").trim();
+  const added = files("ls-files", "-z", "--others", "--exclude-standard");
+  const hidden = new Set(files("ls-files", "-z", "--cached", "--others", "--ignored", "--exclude-from=.publicignore"));
+  const command = changedTestCommand([...new Set([...files("diff", "--name-only", "-z", "--no-renames", base), ...added])], hidden);
+  if (!command) return [];
+  return [["changed tests without private files", async (signal) => {
+    console.log("The changed tests also run without the private files, as on the public CI. "
+      + "A test that needs one skips itself there: test.skipIf(!existsSync(<repository>/.publicignore)).");
+    const mirror = join(scratch, "mirror");
+    for (const path of new Set([...files("ls-files", "-z"), ...added])) if (!hidden.has(path)) cpSync(join(root, path), join(mirror, path), { verbatimSymlinks: true });
+    git(mirror, "init", "-q", "--template=", "--initial-branch=main");
+    git(mirror, "add", "-A");
+    git(mirror, "-c", "user.name=ci", "-c", "user.email=ci@localhost", "commit", "-q", "-m", "mirror");
+    // Real files, not a link to the folder: the installed core finds the harness beside itself, and it must find this copy.
+    await run(["bash", "-ec", 'cp -al "$1" "$2" 2>/dev/null || { rm -rf "$2"; cp -a --reflink=auto "$1" "$2"; }', "cp", join(root, "node_modules"), join(mirror, "node_modules")], root, env, signal);
+    await withPrivateCache(env, (testEnv) => run(command, join(mirror, "Tools/OMP_Global_Config"), testEnv, signal));
+  }]];
+}
+
+async function runExtensions(env, signal, shard, scratch) {
   const tests = () => withPrivateCache(env, (testEnv) => run(extensionTestCommand(shard), harness, testEnv, signal));
   if (!runsFixedSteps(shard)) {
     await tests();
     return;
   }
-  await runGates(["typecheck:tools", "lint:tools"], env, signal);
+  await runGates(["typecheck:tools", "lint:tools", ...mirrorGate(env, scratch)], env, signal);
   await run([process.execPath, "patches/check-extension-duplicates.mjs"], harness, env, signal);
   // CI step "Policy and generated agents": a policy or agent-source slip must fail before push, not after.
   // agent/config.yml is publicignored, so the public mirror has neither the policy inputs nor those two scripts' data.
@@ -456,16 +496,17 @@ async function runCore(env, signal, shard) {
 
 const localHost = () => ({ cwd: root, cores: availableParallelism(), gib: Math.min(sharedGiB, process.availableMemory() / 1024 ** 3) });
 
-/** Runs independent package scripts, together only within the local app's two-worker budget. */
-export async function runGates(scripts, env, signal, { cwd, cores, gib } = localHost()) {
+/** Runs independent gates, together only within the local app's two-worker budget. A gate is a package script or [name, body]. */
+export async function runGates(gates, env, signal, { cwd, cores, gib } = localHost()) {
   const parallel = env.GITHUB_ACTIONS !== "true" && appTestFlags(cores, gib).length > 0;
-  const check = (script, stopSignal) => phase("gate", script, () => run(["bun", "run", script], cwd, env, stopSignal));
+  const check = ([name, body], stopSignal) => phase("gate", name, () => body(stopSignal));
+  const checks = gates.map((gate) => typeof gate === "string" ? [gate, (stopSignal) => run(["bun", "run", gate], cwd, env, stopSignal)] : gate);
   if (parallel) {
     // A rejection stops the other gate. After any other failure both drain before the next suite or cleanup.
     const rejected = new AbortController();
     const either = AbortSignal.any([signal, rejected.signal]);
-    const results = await Promise.allSettled(scripts.map(script => check(script, either).catch((error) => {
-      if (error.finding) rejected.abort(Object.assign(new Error(`stopped: ${script} rejected the files`), { signal: "SIGTERM" }));
+    const results = await Promise.allSettled(checks.map(gate => check(gate, either).catch((error) => {
+      if (error.finding) rejected.abort(Object.assign(new Error(`stopped: ${gate[0]} rejected the files`), { signal: "SIGTERM" }));
       throw error;
     })));
     signal.throwIfAborted();
@@ -473,7 +514,7 @@ export async function runGates(scripts, env, signal, { cwd, cores, gib } = local
     // Beside a crash or a kill the suite keeps its ordinary failure.
     if (errors.length) throw Object.assign(new AggregateError(errors, errors.map(error => error.message).join("; ")), { finding: errors.every(error => error.finding) });
   } else {
-    for (const script of scripts) await check(script, signal);
+    for (const gate of checks) await check(gate, signal);
   }
 }
 
@@ -812,7 +853,7 @@ async function main(args) {
             }
           }
           const name = shardSpec ? `${suite} ${shardSpec}` : suite;
-          if (suite === "harness-extensions") await phase("test", name, () => runExtensions(preparedHarness.env, signal, shard));
+          if (suite === "harness-extensions") await phase("test", name, () => runExtensions(preparedHarness.env, signal, shard, preparedHarness.scratch));
           else await phase("test", name, () => runCore(preparedHarness.env, signal, shard));
         }
         console.log(`=== ${suite}: passed (${((performance.now() - start) / 1000).toFixed(1)}s) ===`);
