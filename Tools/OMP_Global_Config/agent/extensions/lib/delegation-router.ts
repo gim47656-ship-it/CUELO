@@ -107,86 +107,101 @@ function listsParallelTracks(text: string) {
   return declared || labels.size >= 2 || (!procedure && items.filter(item => !isSideItem(item)).length >= 3);
 }
 
-let child: ChildProcess | undefined;
-let ready = false, retryAt = 0;
-let timer: ReturnType<typeof setTimeout> | undefined;
-let turnTimer: ReturnType<typeof setTimeout> | undefined;
-let pending: ((route: Route | undefined) => void) | undefined;
-let onReady: (() => void) | undefined;
+interface Worker {
+  child?: ChildProcess;
+  ready: boolean;
+  retryAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+  turnTimer?: ReturnType<typeof setTimeout>;
+  pending?: (route: Route | undefined) => void;
+  onReady?: () => void;
+  /** The classification now running on a ready worker. */
+  turn?: Promise<unknown>;
+}
+// Each session may load its own copy of this module; they share one model process (about 260 MB). Bump the key when Worker changes.
+const WORKER = Symbol.for('cuelo.delegationRouter.v1');
+const shared = globalThis as { [WORKER]?: Worker };
+const worker = shared[WORKER] ??= { ready: false, retryAt: 0 };
 
 function stop(failed = true) {
-  clearTimeout(timer);
-  clearTimeout(turnTimer);
-  const proc = child;
-  child = undefined;
-  ready = false;
-  onReady = undefined;
-  if (failed) retryAt = performance.now() + 60000;
-  pending?.(undefined);
-  pending = undefined;
+  clearTimeout(worker.timer);
+  clearTimeout(worker.turnTimer);
+  const proc = worker.child;
+  worker.child = undefined;
+  worker.ready = false;
+  worker.onReady = undefined;
+  if (failed) worker.retryAt = performance.now() + 60000;
+  worker.pending?.(undefined);
+  worker.pending = undefined;
   proc?.kill('SIGKILL');
 }
 
 export function warmDelegationRouter() {
-  if (child || performance.now() < retryAt || !existsSync(join(dir, 'model_quantized.onnx')) || !existsSync(join(dir, 'tokenizer.json'))) return;
+  if (worker.child || performance.now() < worker.retryAt || !existsSync(join(dir, 'model_quantized.onnx')) || !existsSync(join(dir, 'tokenizer.json'))) return;
   try {
-    const proc = child = fork(join(import.meta.dir, 'delegation-model.ts'), [dir], {
+    const proc = worker.child = fork(join(import.meta.dir, 'delegation-model.ts'), [dir], {
       execPath: process.execPath, execArgv: ['--no-install'], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
     proc.unref();
-    timer = setTimeout(stop, 10000);
-    timer.unref();
-    const lost = () => { if (child === proc) stop(); };
+    worker.timer = setTimeout(stop, 10000);
+    worker.timer.unref();
+    const lost = () => { if (worker.child === proc) stop(); };
     proc.once('error', lost).once('exit', lost).once('disconnect', lost);
     proc.on('message', value => {
-      if (child !== proc) return;
-      clearTimeout(timer);
-      clearTimeout(turnTimer);
-      if (!ready && value === 'ready') {
-        ready = true;
-        if (onReady) {
-          const send = onReady;
-          onReady = undefined;
+      if (worker.child !== proc) return;
+      clearTimeout(worker.timer);
+      clearTimeout(worker.turnTimer);
+      if (!worker.ready && value === 'ready') {
+        worker.ready = true;
+        if (worker.onReady) {
+          const send = worker.onReady;
+          worker.onReady = undefined;
           send();
           return;
         }
-      } else if (pending && (value === 'solo' || value === 'owner' || value === 'parallel' || value === 'abstain')) {
-        pending(value === 'abstain' ? undefined : value);
-        pending = undefined;
+      } else if (worker.pending && (value === 'solo' || value === 'owner' || value === 'parallel' || value === 'abstain')) {
+        worker.pending(value === 'abstain' ? undefined : value);
+        worker.pending = undefined;
       } else { stop(); return; }
-      timer = setTimeout(() => stop(false), 300000);
-      timer.unref();
+      worker.timer = setTimeout(() => stop(false), 300000);
+      worker.timer.unref();
     });
   } catch { stop(); }
+}
+
+function classify(text: string) {
+  return new Promise<Route | undefined>(resolve => {
+    worker.pending = resolve;
+    const send = () => {
+      clearTimeout(worker.turnTimer);
+      worker.timer = setTimeout(() => stop(true), 150);
+      try { worker.child!.send(text); } catch { stop(); }
+    };
+    if (worker.ready) {
+      clearTimeout(worker.timer);
+      send();
+    } else {
+      worker.onReady = send;
+      // A turn that arrives during warmup gives up without killing the worker, whose 10 s warmup may still finish.
+      worker.turnTimer = setTimeout(() => {
+        if (worker.pending !== resolve) return;
+        worker.pending = undefined;
+        worker.onReady = undefined;
+        resolve(undefined);
+      }, 1200);
+    }
+  });
 }
 
 export async function delegationHint(text: string) {
   if (userDivided(text) || continuation.test(text.trim())) return undefined;
   warmDelegationRouter();
-  // A busy, timed-out, failed or ambiguous classification leaves the original Auto decision unless the request itself lists tracks.
+  // A timed-out, failed or ambiguous classification leaves the original Auto decision unless the request itself lists tracks.
   let route: Route | undefined;
-  if (child && !pending && text.length <= 2048) {
-    route = await new Promise<Route | undefined>(resolve => {
-      pending = resolve;
-      const send = () => {
-        clearTimeout(turnTimer);
-        timer = setTimeout(() => stop(true), 150);
-        try { child!.send(text); } catch { stop(); }
-      };
-      if (ready) {
-        clearTimeout(timer);
-        send();
-      } else {
-        onReady = send;
-        // A turn that arrives during warmup gives up without killing the worker, whose 10 s warmup may still finish.
-        turnTimer = setTimeout(() => {
-          if (pending !== resolve) return;
-          pending = undefined;
-          onReady = undefined;
-          resolve(undefined);
-        }, 1200);
-      }
-    });
+  if (text.length <= 2048) {
+    // Wait for one other session's turn at most, 150 ms. During warmup, or behind a longer queue, go on without a route.
+    if (worker.ready && worker.pending) await worker.turn;
+    if (worker.child && !worker.pending) route = await (worker.turn = classify(text));
   }
   if (route === 'parallel' && namesOneTask(text)) route = undefined;
   if (!route && listsParallelTracks(text)) route = 'parallel';

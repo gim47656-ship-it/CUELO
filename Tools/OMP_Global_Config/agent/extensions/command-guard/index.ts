@@ -18,6 +18,7 @@ import { isNotRepositoryDiagnostic, matchBlockedCommand, WRANGLER_CONFIG_NAMES, 
 import { pythonEnvHint } from "./python-env-hint";
 import { createRestartNoticeGate, RESTART_NOTICE_TYPE } from "./restart-notice";
 import { matchPtyBash } from "./pty-guard";
+import { matchIdleSleep } from "./sleep-guard";
 import { buildConcurrencyBlockReason, type BuildResourceReaders } from "./build-concurrency";
 import { createBuildReservationStore, type BuildReservationStore } from "./build-reservations";
 import {
@@ -993,6 +994,8 @@ function commandGuardWith(pi: ExtensionAPI, deps: CommandGuardDeps): void {
 
     const ptyReason = matchPtyBash(event.input as { pty?: unknown; name?: unknown });
     if (ptyReason) return { block: true, reason: ptyReason };
+    const sleepReason = matchIdleSleep(event.input, ctx.getAsyncJobSnapshot?.()?.running ?? [], ctx.agent?.kind);
+    if (sleepReason) return { block: true, reason: sleepReason };
     const userEgoAppReason = matchUserEgoAppCdp(event.input.command, readUserEgoDevToolsPort);
     if (userEgoAppReason) return { block: true, reason: userEgoAppReason };
     const headless = matchHeadlessBash(event.input.command, egoLiteAvailable);

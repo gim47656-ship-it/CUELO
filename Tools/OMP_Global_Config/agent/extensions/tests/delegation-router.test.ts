@@ -51,7 +51,7 @@ test('the cache follows the agent directory instead of a fixed home path', () =>
 });
 
 // A stand-in classifier process exercises the router's busy, abstain, over-length and timeout paths.
-test('busy, abstaining, over-long and timed-out classification inject nothing instead of solo', () => {
+test('a busy worker is waited for; abstaining, over-long and timed-out classification inject nothing instead of solo', () => {
   const dir = mkdtempSync(join(tmpdir(), 'cuelo-router-fake-'));
   try {
     const cache = join(dir, 'cache');
@@ -76,7 +76,7 @@ test('busy, abstaining, over-long and timed-out classification inject nothing in
       out.timeout = await route('hang forever');
       console.log(JSON.stringify(out));`;
     expect(JSON.parse(run(dir, script, { ...cleanEnv(), OMP_DELEGATION_MODEL_DIR: cache }))).toEqual({
-      first: 'owner', busy: ['owner', null], long: null, abstain: null, timeout: null,
+      first: 'owner', busy: ['owner', 'owner'], long: null, abstain: null, timeout: null,
     });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -325,3 +325,30 @@ test.skipIf(!existsSync(join(realModel, 'model_quantized.onnx')))('the real clas
     console.log(JSON.stringify(out));`;
   expect(JSON.parse(run(lib, script, { ...cleanEnv(), OMP_DELEGATION_MODEL_DIR: realModel }, 20000))).toEqual(expected);
 }, 25000);
+
+test('sessions with their own copy of the router share one worker, and a turn waits for one other at most', () => {
+  const root = mkdtempSync(join(tmpdir(), 'cuelo-router-shared-'));
+  try {
+    const cache = join(root, 'cache');
+    mkdirSync(cache);
+    for (const file of ['model_quantized.onnx', 'tokenizer.json']) writeFileSync(join(cache, file), 'x');
+    for (const copy of ['a', 'b']) {
+      mkdirSync(join(root, copy));
+      copyFileSync(join(lib, 'delegation-router.ts'), join(root, copy, 'delegation-router.ts'));
+      writeFileSync(join(root, copy, 'delegation-model.ts'), `
+        require('node:fs').appendFileSync(process.argv[2] + '/starts', 'x');
+        process.on('disconnect', () => process.exit(0));
+        process.on('message', (text: string) => setTimeout(() => process.send!(text.split(' ')[0]), 30));
+        process.send!('ready');`);
+    }
+    const script = `import * as a from './a/delegation-router'; import * as b from './b/delegation-router';
+      a.warmDelegationRouter(); b.warmDelegationRouter();
+      await Bun.sleep(700);
+      const route = async (module: typeof a, text: string) => (await module.delegationHint(text))?.details.route ?? null;
+      const routes = await Promise.all([route(a, 'owner x'), route(b, 'solo x')]);
+      routes.push(...await Promise.all([route(b, 'parallel x'), route(a, 'owner y'), route(b, 'solo y')]));
+      console.log(JSON.stringify({ routes, starts: require('node:fs').readFileSync(${JSON.stringify(join(cache, 'starts'))}, 'utf8').length }));`;
+    const out = JSON.parse(run(root, script, { ...cleanEnv(), OMP_DELEGATION_MODEL_DIR: cache }));
+    expect(out).toEqual({ routes: ['owner', 'solo', 'parallel', 'owner', null], starts: 1 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

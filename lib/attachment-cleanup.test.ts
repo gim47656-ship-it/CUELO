@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { AttachmentReferenceScanner, runAttachmentCleanupPass } from "./attachment-cleanup";
@@ -367,4 +367,63 @@ test("skips reading sessions when nothing is managed, and yields to another proc
   const release = await new AttachmentStore({ root: store.root, sessionsDir: store.sessionsDir, customSessionFilesDir: store.customSessionFilesDir }).acquireCleanupLock();
   expect((await pass()).skipped).toBe("locked");
   await release!();
+});
+
+test("a restarted scanner reuses saved results for unchanged files and rereads changed or damaged ones", async () => {
+  const { base, projectDir } = setup();
+  const sources = { sessionsDir: path.join(base, "sessions"), customSessionFilesDir: path.join(base, "custom-session-files") };
+  const cacheFile = path.join(base, "cache", "scan.json");
+  const [first, second] = ["1", "2"].map((digit) => `att_${digit.repeat(32)}`) as [string, string];
+  const transcript = path.join(projectDir, "session.jsonl");
+  const pinned = new Date("2026-10-04T00:00:00Z");
+  const write = (id: string) => { writeFileSync(transcript, sessionLine(id)); utimesSync(transcript, pinned, pinned); };
+  write(first);
+  expect([...(await new AttachmentReferenceScanner(cacheFile).scan(sources)).ids]).toEqual([first]);
+
+  // Same size and time: only a saved result still names the first id. `fresh` must not trust it.
+  write(second);
+  expect([...(await new AttachmentReferenceScanner(cacheFile).scan(sources)).ids]).toEqual([first]);
+  expect([...(await new AttachmentReferenceScanner(cacheFile).scan(sources, { fresh: true })).ids]).toEqual([second]);
+
+  appendFileSync(transcript, sessionLine(first));
+  expect([...(await new AttachmentReferenceScanner(cacheFile).scan(sources)).ids].sort()).toEqual([first, second]);
+  for (const damage of [(saved: string) => saved.replaceAll(first, `att_3${first.slice(5)}`), () => "{"]) {
+    writeFileSync(cacheFile, damage(readFileSync(cacheFile, "utf8")));
+    expect([...(await new AttachmentReferenceScanner(cacheFile).scan(sources)).ids].sort()).toEqual([first, second]);
+  }
+});
+
+test("a scan drops day-old markers of deleted temporary sessions and no other marker", async () => {
+  const { base } = setup();
+  const sources = { sessionsDir: path.join(base, "sessions"), customSessionFilesDir: path.join(base, "custom-session-files") };
+  mkdirSync(sources.customSessionFilesDir);
+  const old = new Date(Date.now() - 2 * DAY);
+  const mark = (name: string, target: string, at?: Date) => {
+    const marker = path.join(sources.customSessionFilesDir, name);
+    writeFileSync(marker, target);
+    if (at) utimesSync(marker, at, at);
+    return marker;
+  };
+  const live = path.join(base, "live.jsonl");
+  writeFileSync(live, "{}\n");
+  const dead = mark("d".repeat(250), path.join(base, "gone.jsonl"), old);
+  const kept = [mark("live", live, old), mark("recent", path.join(base, "new.jsonl")), mark("elsewhere", "/mnt/unplugged/session.jsonl", old)];
+  // A name ending in a space, and a folder that a link takes out of the temporary folder.
+  const spaced = path.join(base, "spaced.jsonl ");
+  writeFileSync(spaced, "{}\n");
+  symlinkSync("/var", path.join(base, "disk"));
+  symlinkSync("/mnt/unplugged", path.join(base, "unplugged"));
+  kept.push(mark("spaced", spaced, old), mark("linked", path.join(base, "disk", "gone-1f2e.jsonl"), old), mark("dangling", path.join(base, "unplugged", "s.jsonl"), old));
+  expect((await new AttachmentReferenceScanner().scan(sources)).complete).toBe(true);
+  expect(readdirSync(sources.customSessionFilesDir).sort()).toEqual(kept.map((marker) => path.basename(marker)).sort());
+  expect(existsSync(dead)).toBe(false);
+  expect(kept.every((marker) => existsSync(marker))).toBe(true);
+
+  // Read as text this names a missing file; followed through the link it is a live session.
+  mkdirSync(path.join(base, "real", "sub"), { recursive: true });
+  writeFileSync(path.join(base, "real", "through.jsonl"), "{}\n");
+  symlinkSync(path.join(base, "real", "sub"), path.join(base, "link"));
+  const through = mark("through", `${base}/link/../through.jsonl`, old);
+  await new AttachmentReferenceScanner().scan(sources);
+  expect(existsSync(through)).toBe(true);
 });

@@ -1,7 +1,10 @@
-import { createReadStream } from "node:fs";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { createReadStream, mkdirSync } from "node:fs";
+import { link, lstat, readdir, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
+import { writePrivateFileAtomicSync } from "./atomic-file";
 import { ATTACHMENT_ORPHAN_GRACE_DAYS, type AttachmentSettings } from "./attachment-settings";
 import { getAttachmentStore, readAttachmentSettings, type AttachmentStore } from "./attachment-store";
 
@@ -29,6 +32,7 @@ const UTF16_ID_RE = /a\0t\0t\0_\0(?:[0-9a-f]\0){32}/gi;
 const CARRY_CHARS = 72;
 /** A transcript OMP stored compressed would hide its references from a raw scan. */
 const COMPRESSED_TRANSCRIPT_RE = /\.jsonl\.(?:gz|zst|br|xz|bz2)$/i;
+const digest = (text: string): string => createHash("sha256").update(text).digest("hex");
 
 interface CachedFileScan {
   size: number;
@@ -59,20 +63,99 @@ async function scanFileForIds(file: string): Promise<string[]> {
   return [...ids];
 }
 
+const isDayOld = async (file: string): Promise<boolean> => Date.now() - (await stat(file)).mtimeMs > DAY_MS;
+
+/** The path is missing, and the folder it would be in is really inside the temporary folder, not reached through a link. */
+async function isGoneFromTemporaryFolder(target: string): Promise<boolean> {
+  const root = path.resolve(tmpdir());
+  let existing = target;
+  // A path with `..` in it may lead elsewhere once a link on the way is followed.
+  if (path.resolve(target) !== target || !target.startsWith(root + path.sep)) return false;
+  try {
+    for (;;) {
+      const found = await lstat(existing).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (found) break;
+      existing = path.dirname(existing);
+    }
+    if (existing === target) return false;
+    const [real, realRoot] = await Promise.all([realpath(existing), realpath(root)]);
+    return real === realRoot || real.startsWith(realRoot + path.sep);
+  } catch {
+    // A dangling link or an unreadable folder does not prove the session is gone.
+    return false;
+  }
+}
+
 /**
  * Finds every managed attachment id the sessions mention. File results are cached by size and
  * modification time, so a routine pass rereads only transcripts that changed since the last one;
- * `fresh` ignores the cache (a rewrite can keep both). A file whose size or modification time moved
+ * `fresh` ignores the cache (a rewrite can keep both). With `cacheFile` the results outlive the
+ * process, so a restart does not reread every session. A file whose size or modification time moved
  * while it was read is read once more and, if it moves again, makes the scan incomplete. This only
  * notices writes that change those two values; it is not a snapshot of every concurrent write.
  */
 export class AttachmentReferenceScanner {
-  readonly #cache = new Map<string, CachedFileScan>();
+  #cache = new Map<string, CachedFileScan>();
+  #loaded = false;
+  #changed = false;
+
+  constructor(private readonly cacheFile?: string) {}
+
+  async #load(): Promise<void> {
+    if (this.#loaded || !this.cacheFile) return;
+    this.#loaded = true;
+    try {
+      // The first line is the digest of the rest, so a damaged file never stands in for reading the sessions.
+      const saved = await readFile(this.cacheFile, "utf8");
+      const body = saved.slice(saved.indexOf("\n") + 1);
+      if (saved.slice(0, -body.length - 1) !== digest(body)) return;
+      this.#cache = new Map(JSON.parse(body) as [string, CachedFileScan][]);
+    } catch {
+      // Missing or damaged: this pass reads every file again and writes a new one.
+    }
+  }
+
+  #save(): void {
+    if (!this.cacheFile || !this.#changed) return;
+    try {
+      mkdirSync(path.dirname(this.cacheFile), { recursive: true });
+      const body = JSON.stringify([...this.#cache]);
+      writePrivateFileAtomicSync(this.cacheFile, `${digest(body)}\n${body}`);
+      this.#changed = false;
+    } catch (error) {
+      // The scan itself is sound; only the next restart loses the shortcut.
+      console.warn("[attachments] scan cache was not saved:", (error as Error).message);
+    }
+  }
+
+  /**
+   * Test runs leave a marker for each session they made in the temporary folder, thousands a day, and
+   * every scan reads them all. A deleted temporary session does not come back, and OMP writes the
+   * marker again when it opens one. Other missing targets may sit on an unmounted disk, so they stay.
+   */
+  async #pruneTemporaryMarker(marker: string, target: string): Promise<void> {
+    if (!await isGoneFromTemporaryFolder(target) || !await isDayOld(marker)) return;
+    // OMP may renew the marker at any moment, so take it aside and look again before deleting it. If
+    // the process dies in between, the copy in the same folder still counts as a marker.
+    const aside = path.join(path.dirname(marker), `prune-${randomUUID()}`);
+    await rename(marker, aside);
+    if (await readFile(aside, "utf8") !== target || !await isDayOld(aside) || !await isGoneFromTemporaryFolder(target)) {
+      await link(aside, marker).catch((error: NodeJS.ErrnoException) => {
+        // A marker written meanwhile is the newer one.
+        if (error.code !== "EEXIST") throw error;
+      });
+    }
+    await unlink(aside);
+  }
 
   async scan(
     { sessionsDir, customSessionFilesDir }: { sessionsDir: string; customSessionFilesDir: string },
     { fresh = false }: { fresh?: boolean } = {},
   ): Promise<ReferenceScan> {
+    await this.#load();
     const ids = new Set<string>();
     const failures: string[] = [];
     const seen = new Set<string>();
@@ -101,6 +184,7 @@ export class AttachmentReferenceScanner {
           const after = await stat(file);
           if (after.size === info.size && after.mtimeMs === info.mtimeMs) {
             this.#cache.set(file, { size: info.size, mtimeMs: info.mtimeMs, ids: found });
+            this.#changed = true;
             for (const id of found) ids.add(id);
             return;
           }
@@ -165,7 +249,8 @@ export class AttachmentReferenceScanner {
     for (const marker of markers) {
       const markerPath = path.join(customSessionFilesDir, marker);
       try {
-        const target = (await readFile(markerPath, "utf8")).trim();
+        const recorded = await readFile(markerPath, "utf8");
+        const target = recorded.trim();
         if (!path.isAbsolute(target)) {
           failures.push(`unreadable session marker ${markerPath}`);
           continue;
@@ -173,6 +258,7 @@ export class AttachmentReferenceScanner {
         // OMP leaves markers behind after their session file is deleted until `omp gc` prunes them,
         // so a missing target is a gone session, not a gap.
         await scanFile(target, false);
+        if (recorded === target) await this.#pruneTemporaryMarker(markerPath, target);
       } catch (error) {
         // A listed marker that vanished may have moved; only a target missing from the start is no gap.
         failures.push(`read ${markerPath}: ${(error as Error).message}`);
@@ -180,8 +266,9 @@ export class AttachmentReferenceScanner {
     }
 
     for (const file of this.#cache.keys()) {
-      if (!seen.has(file)) this.#cache.delete(file);
+      if (!seen.has(file)) this.#changed = this.#cache.delete(file);
     }
+    this.#save();
     return { complete: failures.length === 0, ids, files: seen.size, failures };
   }
 }
@@ -332,7 +419,8 @@ declare global {
  */
 export function ensureAttachmentCleanupScheduler(): void {
   if (globalThis.__cueloAttachmentCleanupScheduler) return;
-  const state: CleanupSchedulerState = { running: false, scanner: new AttachmentReferenceScanner() };
+  const cacheFile = path.join(getAgentDir(), "cache", "attachment-scan-v1.txt");
+  const state: CleanupSchedulerState = { running: false, scanner: new AttachmentReferenceScanner(cacheFile) };
   globalThis.__cueloAttachmentCleanupScheduler = state;
   const tick = async () => {
     if (state.running) return;
