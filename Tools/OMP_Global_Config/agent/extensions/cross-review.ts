@@ -623,8 +623,9 @@ export async function executeCrossReview(
     }, signal);
   }
   if (params.action === "resolve") {
-    if (params.verifyFixes !== undefined) throw new CrossReviewRefusal("verifyFixes is a review-only option.");
-    if (params.acceptedLimits !== undefined || params.capExtension !== undefined) throw new CrossReviewRefusal("acceptedLimits and capExtension are review-only options.");
+    // Models fill unused options with false or blanks. Those request nothing here, so only a real value is refused.
+    if (params.verifyFixes) throw new CrossReviewRefusal("verifyFixes is a review-only option.");
+    if (params.acceptedLimits?.length || params.capExtension?.reason.trim() || params.capExtension?.userQuote.trim()) throw new CrossReviewRefusal("acceptedLimits and capExtension are review-only options.");
     if (!params.reviewId) throw new Error("resolve requires reviewId.");
     const branch = ctx.sessionManager?.getBranch?.() ?? [];
     const review = gateSessionId && gateSessionId === deps.sessionId
@@ -701,7 +702,7 @@ function registerCrossReview(pi: ExtensionAPI, gateSessionId?: string): void {
       acceptedLimits: z.array(z.string()).nullable().optional().transform(value => value ?? undefined),
       capExtension: z.object({ reason: z.string(), userQuote: z.string() }).nullable().optional().transform(value => value ?? undefined),
       mainAcceptance: z.boolean().nullable().optional().transform(value => value ?? undefined).describe("Omit for normal resolve. Only true when HOLD explicitly offers Main takeover after the code review cap."),
-    }).refine((params) => params.verifyFixes === undefined || params.action === "review", { message: "verifyFixes is a review-only option.", path: ["verifyFixes"] }) as never,
+    }).refine((params) => !params.verifyFixes || params.action === "review", { message: "verifyFixes is a review-only option.", path: ["verifyFixes"] }) as never,
     async execute(_id, params, signal, onUpdate, ctx) {
       const abort = signal ?? new AbortController().signal;
       try {

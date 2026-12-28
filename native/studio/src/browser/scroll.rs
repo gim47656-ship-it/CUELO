@@ -94,7 +94,9 @@ impl Rows {
         let first = self.port.is_none();
         self.port = Some(port.clone());
         self.sticky = scope == s.scroll_key;
-        self.uniform = scope == "question-strip";
+        let questions = scope == "question-strip";
+        // Only project headers differ in height from the conversation rows.
+        let uniform = questions || scope == "sessions" && !s.group_projects;
         self.padding = element.style.padding().top.value() as f64;
         let y = port.scroll_top().max(0) as f64;
         let h = port.client_height() as f64;
@@ -105,8 +107,9 @@ impl Rows {
         };
         let old_index = self.index(y);
         let delta = y - self.offsets.get(old_index).copied().unwrap_or(0.);
-        if self.estimate != estimate || self.width != width {
+        if self.estimate != estimate || self.width != width || self.uniform != uniform {
             self.heights.clear();
+            self.uniform = uniform;
             self.estimate = estimate;
             self.width = width;
         }
@@ -144,7 +147,7 @@ impl Rows {
                 let state = StatesRef::one(s);
                 let target = if self.sticky {
                     s.timeline.iter().position(|key| *key == reveal.key)
-                } else if self.uniform {
+                } else if questions {
                     reveal
                         .key
                         .strip_prefix("question-jump-")
@@ -182,8 +185,8 @@ impl Rows {
 
     pub fn settle(&mut self, views: &[Node]) -> Result<(), wasm_bindgen::JsValue> {
         let mut dirty = None;
-        // Question markers have a fixed row height. Reading their DOM
-        // geometry here forces layout even if only the selected tick changed.
+        // Uniform rows have the estimated height. Reading their DOM geometry
+        // here forces layout even if only the selected row changed.
         let variable = if self.uniform {
             0..0
         } else {

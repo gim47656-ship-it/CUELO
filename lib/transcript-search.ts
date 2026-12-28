@@ -113,8 +113,10 @@ interface FileScan {
 }
 
 // Retain only speech and its resolved branch scope, never tool payloads or queries.
-const CACHE_CHARS = 2 * 1024 * 1024;
-const CACHE_FILES = 256;
+// The newest sessions one search reaches before its byte limit fit, so a repeated search
+// does not read them again. 16 Mi characters take 32 MiB when the text needs UTF-16.
+const CACHE_CHARS = 16 * 1024 * 1024;
+const CACHE_FILES = 1024;
 const DEADLINE_CHECK_RECORDS = 256;
 type SearchLine = Pick<TranscriptSearchHit, "entryId" | "role" | "timestamp"> & { text: string; scope: Scope };
 type Projection = { version: string; rows: SearchLine[]; size: number };

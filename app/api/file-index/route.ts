@@ -4,6 +4,7 @@ import { promisify } from "util";
 import fs from "fs";
 import { readdir, stat as statPath } from "fs/promises";
 import path from "path";
+import { compressedJson } from "@/lib/compressed-json";
 import {
   getAllowedFileRoots,
   isExistingFilePathAllowed,
@@ -160,11 +161,11 @@ export async function GET(req: NextRequest) {
 
     if (query) {
       cached.entries ??= buildEntriesFromFiles(cached.listing.files);
-      return NextResponse.json({ matches: filterFileEntries(cached.entries, query) });
+      return compressedJson(req, { matches: filterFileEntries(cached.entries, query) });
     }
 
     const { files, hardTruncated } = cached.listing;
-    return NextResponse.json({
+    return compressedJson(req, {
       files: files.slice(0, MAX_FILES),
       truncated: hardTruncated || files.length > MAX_FILES,
     });

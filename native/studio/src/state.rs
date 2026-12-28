@@ -184,12 +184,16 @@ impl Workspace {
         if self.ko() { ko } else { en }
     }
 
-    fn reindex(&mut self) {
+    fn select(&mut self) {
         self.selected = self
             .data
             .sessions
             .iter()
             .position(|row| row.key == self.data.key());
+    }
+
+    fn reindex(&mut self) {
+        self.select();
         self.folded = self
             .data
             .sessions
@@ -452,7 +456,7 @@ impl Workspace {
         if kept > self.data.messages.len()
             || next.keep_sessions && !next.sessions.is_empty()
             || next.keep_tools && !next.tools.is_empty()
-            || switched && (kept != 0 || next.keep_sessions || next.keep_tools)
+            || switched && kept != 0
         {
             self.notice = Some(
                 self.tr(
@@ -463,7 +467,7 @@ impl Workspace {
             );
             return;
         }
-        let relist = switched || (!next.keep_sessions && self.data.sessions != next.sessions);
+        let relist = !next.keep_sessions && self.data.sessions != next.sessions;
         let menu_changed = relist || !next.keep_tools || self.data.can_search != next.can_search;
         if next.keep_sessions {
             next.sessions = std::mem::take(&mut self.data.sessions);
@@ -577,6 +581,8 @@ impl Workspace {
         self.expanded.retain(|&index| index < common);
         if relist {
             self.reindex();
+        } else if switched {
+            self.select();
         }
         if self.panel == Panel::Tools && menu_changed {
             self.refresh_menu(false);

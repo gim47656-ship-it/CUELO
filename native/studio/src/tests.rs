@@ -704,6 +704,45 @@ fn streamed_tail_preserves_the_visible_search_index_and_is_never_used_across_ses
 }
 
 #[test]
+fn switching_conversations_keeps_the_list_filter_and_tools_but_never_messages() {
+    let mut screen = Screen::new(json!({"active":null}));
+    screen.click("filter");
+    screen.commit("home");
+    screen.update(json!({"active":"two","sessions":[],"keepSessions":true,"tools":[],"keepTools":true,
+        "messages":[{"id":"b","role":"user","text":"second"}]}));
+    screen.ui.update(|s, _| {
+        assert_eq!(s.data.key(), "two");
+        assert_eq!(s.selected, Some(1));
+        assert_eq!(s.rows, [0, 1]);
+        assert_eq!(s.search.text, "home");
+        assert_eq!(s.data.tools.len(), 2);
+        assert_eq!(s.data.messages[0].text, "second");
+    });
+    // An unlisted conversation has no selected row.
+    screen.update(json!({"active":"draft","sessions":[],"keepSessions":true}));
+    screen.ui.update(|s, _| assert_eq!((s.selected, s.data.sessions.len()), (None, 2)));
+    // Contradictory or cross-conversation deltas leave the last good frame.
+    for change in [
+        json!({"active":"one","keepSessions":true}),
+        json!({"active":"one","keepTools":true}),
+        json!({"active":"one","sessions":[],"keepSessions":true,"keepMessages":1}),
+    ] {
+        screen.update(change);
+        screen.ui.update(|s, _| {
+            assert_eq!(s.data.key(), "draft");
+            assert!(s.notice.take().is_some());
+        });
+    }
+    // A list that did change is indexed again during the switch.
+    screen.update(json!({"active":"new","sessions":[
+        {"key":"new","title":"Home plan"}, {"key":"x","title":"Other"}]}));
+    screen.ui.update(|s, _| {
+        assert_eq!(s.selected, Some(0));
+        assert_eq!(s.rows, [0]);
+    });
+}
+
+#[test]
 fn project_fold_is_per_host_and_filter_can_reveal_matches() {
     let mut screen = Screen::new(json!({"active":null, "sessions":[
         {"key":"a","title":"Alpha","host":"A","project":"Shared"},

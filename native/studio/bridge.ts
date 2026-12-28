@@ -207,6 +207,19 @@ function unchanged(a: StudioMessage | undefined, b: StudioMessage | undefined) {
     a.label === b.label && a.detail === b.detail && a.time === b.time;
 }
 
+/** Rows and tools hold only primitive fields. A session change rebuilds their
+ * arrays, usually with the same contents. */
+function sameRows<T extends object>(a: readonly T[] | undefined, b: readonly T[]) {
+  if (a === b) return true;
+  return a?.length === b.length && b.every((row, i) => {
+    const old = a[i];
+    if (old === row) return true;
+    for (const key in row) if (old[key] !== row[key]) return false;
+    for (const key in old) if (!(key in row)) return false;
+    return true;
+  });
+}
+
 /** One encoder per ordered connection. Only encode at the point of actual write,
  * after backpressure/coalescing. Published records are immutable snapshots. */
 export function studioEncoder() {
@@ -219,8 +232,9 @@ export function studioEncoder() {
       if (prior.messages === frame.messages) prefix = end;
       else while (prefix < end && unchanged(prior.messages[prefix], frame.messages[prefix])) prefix++;
     }
-    const reuse = prior && prior.sessions === frame.sessions && frame.sessions.length > 0;
-    const reuseTools = prior && prior.tools === frame.tools && frame.tools.length > 0;
+    // The list and the tools do not belong to a conversation. Messages do.
+    const reuse = frame.sessions.length > 0 && sameRows(previous?.sessions, frame.sessions);
+    const reuseTools = frame.tools.length > 0 && sameRows(previous?.tools, frame.tools);
     const json = JSON.stringify({
       ...frame, touch: frame.touch ?? touch,
       completion: frame.completion === prior?.completion ? undefined : frame.completion,

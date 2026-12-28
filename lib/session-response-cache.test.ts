@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import type { Stats } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { fileVersion, SessionResponseCache, taggedJson } from "./session-response-cache";
@@ -35,14 +35,7 @@ test("a hit serves the stored body only for the same file version, with compress
 
 test("a body that is not kept is gzipped only for a client that takes it, and confirmed without one", async () => {
   const json = JSON.stringify({ text: "대화 ".repeat(1000) });
-  const original = globalThis.CompressionStream;
-  let compressions = 0;
-  globalThis.CompressionStream = class extends original {
-    constructor(format: CompressionFormat) {
-      super(format);
-      compressions += 1;
-    }
-  };
+  const gzip = spyOn(Bun, "gzipSync");
   try {
     const plain = taggedJson(plainReq(), json);
     const etag = plain.headers.get("etag")!;
@@ -51,10 +44,10 @@ test("a body that is not kept is gzipped only for a client that takes it, and co
     const same = taggedJson(new Request("http://127.0.0.1/", { headers: { "accept-encoding": "gzip", "if-none-match": etag } }), json);
     expect(same.status).toBe(304);
     expect(await same.text()).toBe("");
-    expect(compressions).toBe(0);
+    expect(gzip).not.toHaveBeenCalled();
 
     const zipped = taggedJson(gzipReq(), json);
-    expect(compressions).toBe(1);
+    expect(gzip).toHaveBeenCalledTimes(1);
     expect(zipped.headers.get("content-encoding")).toBe("gzip");
     expect(gunzipSync(new Uint8Array(await zipped.arrayBuffer())).toString("utf8")).toBe(json);
     for (const response of [plain, same, zipped]) {
@@ -63,7 +56,7 @@ test("a body that is not kept is gzipped only for a client that takes it, and co
       expect(response.headers.get("vary")).toBe("Accept-Encoding");
     }
   } finally {
-    globalThis.CompressionStream = original;
+    gzip.mockRestore();
   }
 });
 

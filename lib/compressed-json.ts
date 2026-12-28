@@ -18,8 +18,11 @@ export function encodedJson(req: Request, json: string, init: ResponseInit = {})
     return new Response(json, { ...init, headers });
   }
   headers.set("Content-Encoding", "gzip");
-  const stream = new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"));
-  return new Response(stream, { ...init, headers });
+  // 2026-12-28 실측(730KB 세션 목록): 스트림 압축 p50 9.3ms, 한 번에 압축하는 level 4는 5.5ms이고 크기는 거의 같다.
+  const body = typeof Bun === "undefined"
+    ? new Blob([json]).stream().pipeThrough(new CompressionStream("gzip"))
+    : Bun.gzipSync(Buffer.from(json), { level: 4 });
+  return new Response(body, { ...init, headers });
 }
 
 /** `Accept-Encoding`이 gzip을 받는지. 명시한 `gzip` 항목이 `*`보다 우선하고, q=0은 거절이다. */

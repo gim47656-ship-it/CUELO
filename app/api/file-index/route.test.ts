@@ -52,3 +52,17 @@ test("a non-git directory is listed by walking it, skipping ignored names", asyn
   expect(matched.status).toBe(200);
   expect((matched.body.matches as { path: string }[]).map((m) => m.path)).toContain("src/deep/c.ts");
 });
+
+test("the listing and the matches are gzipped for a client that takes it", async () => {
+  for (const query of ["", "&q=plain"]) {
+    const url = `http://127.0.0.1:30141/api/file-index?cwd=${encodeURIComponent(root)}${query}`;
+    const get = (encoding: string) => GET(new NextRequest(url, { headers: { host: "127.0.0.1:30141", "accept-encoding": encoding } }));
+    const zipped = await get("gzip");
+    expect(zipped.headers.get("content-encoding")).toBe("gzip");
+    expect(zipped.headers.get("content-type")).toBe("application/json");
+    expect(zipped.headers.get("vary")).toBe("Accept-Encoding");
+    const plain = await get("identity");
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    expect(JSON.parse(Buffer.from(Bun.gunzipSync(await zipped.arrayBuffer())).toString())).toEqual(await plain.json());
+  }
+});

@@ -210,6 +210,31 @@ const key = `session:${session.id}`;
 const emit = (action: StudioAction) => controller.onAction(action);
 const tick = () => settle(() => new Promise(done => setTimeout(done, 0)));
 
+test("a session switch sends the list and tools again only when their contents changed, and always its messages", () => {
+  const message = { id: "m", role: "user" as const, text: "same" };
+  const row = (key: string, unread = false) => ({ key, title: key, unread });
+  const base = { title: "CUELO", active: "a", sessions: [row("a"), row("b")], tools: [{ id: "file", label: "File" }], messages: [message] };
+  const encode = studioEncoder();
+  const send = (frame: StudioFrame) => JSON.parse(encode(frame));
+  assert.equal(send(base).keepSessions, undefined);
+
+  // The controller rebuilds both arrays when the active session changes.
+  const switched = send({ ...base, active: "b", sessions: base.sessions.map(item => ({ ...item })), tools: base.tools.map(item => ({ ...item })) });
+  assert.deepEqual([switched.keepSessions, switched.sessions, switched.keepTools, switched.tools], [true, [], true, []]);
+  assert.equal(switched.keepMessages, undefined);
+  assert.deepEqual(switched.messages, [message]);
+
+  const read = send({ ...base, active: "a", sessions: [row("a"), row("b", true)], tools: [] });
+  assert.equal(read.keepSessions, undefined);
+  assert.equal(read.sessions[1].unread, true);
+  assert.deepEqual([read.keepTools, read.tools], [undefined, []]);
+
+  // A dropped optional field and a changed order are both changes.
+  assert.equal(send({ ...base, sessions: [{ key: "a", title: "a" }, row("b", true)] }).keepSessions, undefined);
+  assert.equal(send({ ...base, sessions: [row("b", true), { key: "a", title: "a" }] }).keepSessions, undefined);
+  assert.equal(send({ ...base, sessions: [] }).keepSessions, undefined);
+});
+
 test("Studio uses the SDK owner for send, late drafts, streaming, queue, questions, reconnect, stop and an advanced view round trip", async () => {
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   try {

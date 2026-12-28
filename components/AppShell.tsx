@@ -19,6 +19,7 @@ import type { LabWidgetReport } from "./workspace/PluginLabPanel";
 import { useTheme } from "@/hooks/useTheme";
 import { useI18n } from "@/hooks/useI18n";
 import { useIsCompactWorkspace, useIsMobile } from "@/hooks/useIsMobile";
+import { useSubagentCap } from "@/hooks/useDisplaySettings";
 import { useSoftKeyboardOpen, useViewportHeight } from "@/hooks/useViewportHeight";
 import { useAudio } from "@/hooks/useAudio";
 import { useUsageSnapshot } from "@/hooks/useUsageSnapshot";
@@ -63,7 +64,7 @@ import { useMainRunEvents } from "./app-shell/run-events";
 import { usePreviousSession, useSessionNavigation } from "./app-shell/session-navigation";
 import { ChatPaneHead, useSplitView } from "./app-shell/split-view";
 import { TranscriptPlaceholder } from "./app-shell/TranscriptPlaceholder";
-import { describeSession, useAutoName, useSubagentCap, useWindowTitle, WorkspaceHeader } from "./app-shell/WorkspaceHeader";
+import { describeSession, useAutoName, useWindowTitle, WorkspaceHeader } from "./app-shell/WorkspaceHeader";
 import { WorkspaceRail } from "./app-shell/WorkspaceRail";
 
 const ChatWindow = lazyView(async () => (await import("./ChatWindow")).ChatWindow);

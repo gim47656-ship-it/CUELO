@@ -3510,10 +3510,15 @@ describe("Maker(subagent) 세션", () => {
     let tool!: Parameters<ExtensionAPI["registerTool"]>[0];
     crossReview({ zod, registerTool: (value: typeof tool) => { tool = value; }, on: () => {} } as unknown as ExtensionAPI);
     const schema = tool.parameters as unknown as zod.ZodType;
-    const resolveArgs = { action: "resolve", reviewId: second.reviewId, resolutions };
+    const resolveArgs = { action: "resolve", reviewId: (verified as Reviewed).reviewId, resolutions };
     expect(schema.safeParse(resolveArgs).success).toBe(true);
-    for (const verifyFixes of [false, true])
-      expect(schema.safeParse({ ...resolveArgs, verifyFixes }).success).toBe(false);
+    expect(schema.safeParse({ ...resolveArgs, verifyFixes: true }).success).toBe(false);
+    // Unused options filled with false or blanks request nothing.
+    const unused = { verifyFixes: false, acceptedLimits: [], capExtension: { reason: "", userQuote: " " } };
+    const filled = schema.parse({ ...resolveArgs, ...unused }) as Parameters<typeof executeCrossReview>[0];
+    expect(await executeCrossReview(filled, main, signal, () => base)).toMatchObject({ pass: true });
+    for (const wanted of [{ acceptedLimits: ["Not shipped yet"] }, { capExtension: { reason: "restructure", userQuote: "" } }])
+      await expect(executeCrossReview(schema.parse({ ...resolveArgs, ...wanted }) as typeof filled, main, signal, () => base)).rejects.toThrow("review-only options");
     expect(schema.safeParse({ action: "review", previousReviewId: second.reviewId, verifyFixes: true, resolutions }).success).toBe(true);
   });
 });

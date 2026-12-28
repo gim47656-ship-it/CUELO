@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { orderedSettings } from "@oh-my-pi/pi-coding-agent/config/all-settings";
 import { type AnySetting, lookup } from "@oh-my-pi/pi-coding-agent/config/registry";
 import { SETTING_TABS, TAB_GROUPS } from "@oh-my-pi/pi-coding-agent/config/settings-defs";
-import { liveDeviceSettingOptions } from "@oh-my-pi/pi-coding-agent/live/devices";
 import { SETTINGS_PAGES } from "@oh-my-pi/pi-coding-agent/ui/overlays/settings/pages";
 import { compressedJson } from "@/lib/compressed-json";
+import { deviceOptions } from "@/lib/live-device-options";
 import { getOmpRuntime, getSettingsForCwd } from "@/lib/omp-runtime";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { getAvailableWebThemes, getWebThemeConfig } from "@/lib/omp-theme";
@@ -115,43 +115,41 @@ function validateSettingValue(setting: AnySetting, value: unknown): SettingsValu
 
 export async function GET(req: Request) {
   try {
-    const cwd = await validateCwd(new URL(req.url).searchParams.get("cwd"));
+    const params = new URL(req.url).searchParams;
+    const cwd = await validateCwd(params.get("cwd"));
     const settings = await getSettingsForCwd(cwd);
     const [availableThemes, theme] = await Promise.all([
       getAvailableWebThemes(),
       getWebThemeConfig(settings),
     ]);
     const themeNames = availableThemes.map(({ name }) => name);
-    const deviceOptions = new Map(liveDeviceSettingOptions());
-    const fields: SettingsField[] = [];
-
-    for (const tab of SETTING_TABS) {
-      for (const setting of orderedSettings()) {
-        const ui = setting.ui;
-        if (ui?.tab !== tab) continue;
-        const fieldType = fieldTypeFor(setting);
-        if (!fieldType) continue;
-        const secret = setting.isCredential;
-        fields.push({
-          path: setting.id,
-          tab,
-          group: ui.group,
-          label: ui.label,
-          description: ui.description,
-          type: fieldType,
-          value: secret ? null : serializableValue(setting.layered(settings)),
-          defaultValue: secret ? null : serializableValue(setting.default),
-          configured: settings.isConfigured(setting),
-          options: deviceOptions.get(setting.id) ?? optionsFor(setting, themeNames),
-          ordered: ui.ordered === true,
-          condition: ui.condition,
-        });
-      }
+    const devices = deviceOptions(params.get("refreshDevices") === "1");
+    const byTab = new Map<string, SettingsField[]>(SETTING_TABS.map((tab) => [tab, []]));
+    for (const setting of orderedSettings()) {
+      const ui = setting.ui;
+      const fields = ui && byTab.get(ui.tab);
+      const fieldType = fieldTypeFor(setting);
+      if (!fields || !fieldType) continue;
+      const secret = setting.isCredential;
+      fields.push({
+        path: setting.id,
+        tab: ui.tab,
+        group: ui.group,
+        label: ui.label,
+        description: ui.description,
+        type: fieldType,
+        value: secret ? null : serializableValue(setting.layered(settings)),
+        defaultValue: secret ? null : serializableValue(setting.default),
+        configured: settings.isConfigured(setting),
+        options: devices.get(setting.id) ?? optionsFor(setting, themeNames),
+        ordered: ui.ordered === true,
+        condition: ui.condition,
+      });
     }
 
     const response: SettingsResponse = {
       tabs: SETTING_TABS.map((id) => ({ id, label: SETTINGS_PAGES[id].label, groups: [...TAB_GROUPS[id]] })),
-      fields,
+      fields: [...byTab.values()].flat(),
       availableThemes,
       theme,
     };

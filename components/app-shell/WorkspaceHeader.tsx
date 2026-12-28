@@ -25,33 +25,6 @@ type AutoNameStatus =
 /** Below this header width the 넓게 toggle keeps only its icon. */
 const HEADER_WIDE_LABEL_MIN_WIDTH = 880;
 
-/** 상단 상태줄용 SubAgent 동시 실행 상한. 설정 화면에서만 바뀌므로 마운트 시 1회만 읽는다. */
-export function useSubagentCap() {
-  const [subagentCap, setSubagentCap] = useState<number | null>(null);
-  useEffect(() => {
-    const controller = new AbortController();
-    void fetch("/api/settings", { cache: "no-store", signal: controller.signal })
-      .then(async (response) => {
-        if (!response.ok) return;
-        const data = await response.json() as {
-          fields?: Array<{ path?: string; value?: unknown; defaultValue?: unknown }>;
-        };
-        const field = data.fields?.find((item) => item.path === "task.maxConcurrency");
-        const raw = field?.value ?? field?.defaultValue;
-        const cap = typeof raw === "number"
-          ? raw
-          : typeof raw === "string" ? Number.parseInt(raw, 10) : Number.NaN;
-        // 0은 Unlimited이므로 상한 미상과 같게 두고 분모를 붙이지 않는다.
-        if (!controller.signal.aborted && Number.isFinite(cap) && cap > 0) setSubagentCap(cap);
-      })
-      .catch(() => {
-        // 상한은 장식용 정보다. 설정 조회가 실패하면 미상으로 남기고 조용히 지나간다.
-      });
-    return () => controller.abort();
-  }, []);
-  return subagentCap;
-}
-
 /** The header's session identity and run status, and the window title that follows them. */
 export function describeSession({
   activeCwd,

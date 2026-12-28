@@ -20,12 +20,11 @@ import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-stor
 import { constants } from "node:fs";
 import { access, open, stat } from "node:fs/promises";
 import {
-  visitEntriesFromFileStream,
   z,
   type CustomTool,
   type ReadonlySessionManager,
 } from "@oh-my-pi/pi-coding-agent";
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { isRecord, parseJsonlLenient } from "@oh-my-pi/pi-utils";
 import { redactMemorySecrets } from "@oh-my-pi/pi-coding-agent/memory-backend/redact";
 import { CREDENTIAL_PATTERNS } from "@oh-my-pi/pi-coding-agent/secrets/patterns";
 import { compileSecretRegex } from "@oh-my-pi/pi-coding-agent/secrets/regex";
@@ -33,6 +32,7 @@ import { readArchivedIdsReadOnly } from "./session-archive";
 import { sessionPathKey } from "./session-path";
 import { collectDisplayEntries, listAllSessions } from "./session-reader";
 import { branchScopes, searchableText, textOf, TRANSCRIPT_SEARCH_MIN_QUERY } from "./transcript-search";
+import { SearchRecords } from "./transcript-scan";
 import {
   admitRows, beginFile, excerpts, excerptText, literalFilter, newestFirst, projectionLimit,
   recallFile, snapshotStop, speechBatch, type Scope as BranchScope,
@@ -361,10 +361,65 @@ function isMissingFile(error: unknown): boolean {
   return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR");
 }
 
+const FIRST_READ_BYTES = 64 * 1024;
+const READ_BYTES = 1024 * 1024;
+
 /**
- * A skinny index (id, parent, type, compaction marker) of one session file, read
- * through the SDK's streaming visitor. The whole unchanged file is read or nothing
- * is trusted: a cut or moving index cannot tell which branch is current.
+ * Visit the records in the first `maxBytes` of a session file until `visit` returns
+ * false or the budget runs out. Reads grow from a small first one, so an early stop
+ * spends little. A damaged line goes through core's lenient parser: values before the
+ * damage are visited and the line counts once. An unterminated last record is visited
+ * when it parses; `onMalformed(true)` reports one that does not.
+ */
+async function readRecords(
+  path: string,
+  maxBytes: number,
+  budget: Budget,
+  visit: (entry: unknown) => boolean | void,
+  onMalformed?: (unterminated: boolean) => void,
+): Promise<{ consumed: number; timedOut: boolean }> {
+  let consumed = 0;
+  let timedOut = false;
+  let done = false;
+  let atEnd = false;
+  const accept = (entry: unknown) => {
+    if (!done && visit(entry) === false) done = true;
+  };
+  const stopped = () => done || (timedOut = budget.expired());
+  const records = new SearchRecords((line) => {
+    const onMalformedRecord = () => onMalformed?.(atEnd);
+    for (const value of parseJsonlLenient<unknown>(`${line}\n`, { onMalformedRecord })) accept(value);
+  });
+  const handle = await open(path, "r");
+  try {
+    let unread = Math.min(maxBytes, (await handle.stat()).size);
+    const buffer = Buffer.allocUnsafe(Math.min(READ_BYTES, unread));
+    let length = FIRST_READ_BYTES;
+    while (unread > 0 && !done) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(length, unread), null);
+      if (!bytesRead) break;
+      length = Math.min(length * 2, READ_BYTES);
+      unread -= bytesRead;
+      consumed += bytesRead;
+      if (!records.consume(buffer.subarray(0, bytesRead), accept, stopped)) return { consumed, timedOut };
+      // A chunk without a newline reaches no record, so the clock is checked here too.
+      if (unread > 0 && stopped()) return { consumed, timedOut };
+    }
+    atEnd = true;
+    if (!done) {
+      const tail = records.finish();
+      if (tail !== null && !stopped()) accept(tail);
+    }
+    return { consumed, timedOut };
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * A skinny index (id, parent, type, compaction marker) of one session file. The
+ * whole unchanged file is read or nothing is trusted: a cut or moving index cannot
+ * tell which branch is current.
  */
 async function indexSessionFile(
   path: string,
@@ -378,90 +433,30 @@ async function indexSessionFile(
     index.incomplete = "bytes";
     return index;
   }
-  let consumed = 0;
-  let timedOut = false;
-  await visitEntriesFromFileStream(
-    path,
-    (entry: unknown) => {
-      if (!isStoredEntry(entry)) return;
-      index.nodes.push({
-        ordinal: index.nodes.length,
-        scope: "other",
-        id: entry.id,
-        parentId: entry.parentId ?? null,
-        type: entry.type,
-        firstKeptEntryId: entry.type === "compaction" && entry.firstKeptEntryId ? entry.firstKeptEntryId : undefined,
-        activeLeafId: entry.activeLeafId,
-      });
-      visit?.(entry, size);
-    },
-    {
-      throwIfMissing: true,
-      maxBytes: size,
-      shouldContinue: () => {
-        if (!budget.expired()) return true;
-        timedOut = true;
-        return false;
-      },
-      onMalformedRecord: () => {
-        index.malformed++;
-      },
-      onBytesConsumed: (bytes) => {
-        consumed += bytes;
-      },
-    },
-  );
+  let tornTail = false;
+  const { consumed, timedOut } = await readRecords(path, size, budget, (entry) => {
+    if (!isStoredEntry(entry)) return;
+    index.nodes.push({
+      ordinal: index.nodes.length,
+      scope: "other",
+      id: entry.id,
+      parentId: entry.parentId ?? null,
+      type: entry.type,
+      firstKeptEntryId: entry.type === "compaction" && entry.firstKeptEntryId ? entry.firstKeptEntryId : undefined,
+      activeLeafId: entry.activeLeafId,
+    });
+    visit?.(entry, size);
+  }, (unterminated) => {
+    index.malformed++;
+    if (unterminated) tornTail = true;
+  });
   budget.spend(consumed);
-  // An unterminated last record is an append still in progress (recall usually reads the live session),
-  // not corruption. Core 18.11.3 counts it as malformed at end of input, exactly once; take that one back.
-  if (!timedOut && consumed === size && index.malformed > 0 && (await coreCountedUnterminatedTail(path, identity))) index.malformed--;
   const same = !timedOut && consumed >= size && await unchangedSince(path, identity);
+  // A torn last record of a file that did not move is an append still in progress
+  // (recall usually reads the live session), not corruption.
+  if (tornTail && same) index.malformed--;
   index.incomplete = snapshotStop(size, consumed, timedOut, same);
   return index;
-}
-
-/**
- * Whether the snapshot's bytes after the last newline are a record core 18.11.3 counted as malformed when
- * its input ended: non-whitespace payload (the core's tab/LF/CR/space test) that does not parse as one JSON
- * value. A complete record without its newline parses, so the core counted nothing for it. The tail counts
- * only when it was read in full and the open file still has the loader's identity (dev, inode, size, mtime, ctime)
- * after the read, so a change before or during the read is caught (the same-size same-tick rewrite limit
- * above still applies). Any failure keeps the core's count; the unchanged-snapshot check then reports a
- * changed file.
- */
-async function coreCountedUnterminatedTail(path: string, identity: FileIdentity): Promise<boolean> {
-  const handle = await open(path, "r").catch(() => undefined);
-  if (!handle) return false;
-  try {
-    const parts: Buffer[] = [];
-    for (let end = Number(identity.size); end > 0; ) {
-      const start = Math.max(0, end - 64 * 1024);
-      const chunk = Buffer.alloc(end - start);
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, start);
-      if (bytesRead !== chunk.length) return false;
-      const newline = chunk.lastIndexOf(0x0a);
-      parts.unshift(newline === -1 ? chunk : chunk.subarray(newline + 1));
-      if (newline !== -1) break;
-      end = start;
-    }
-    const now = await handle.stat({ bigint: true });
-    if (now.dev !== identity.dev || now.ino !== identity.ino || now.size !== identity.size ||
-      now.mtimeNs !== identity.mtimeNs || now.ctimeNs !== identity.ctimeNs) {
-      return false;
-    }
-    const tail = Buffer.concat(parts).toString("utf8");
-    if (!/[^\t\n\r ]/.test(tail)) return false;
-    try {
-      JSON.parse(tail);
-      return false;
-    } catch {
-      return true;
-    }
-  } catch {
-    return false;
-  } finally {
-    await handle.close().catch(() => undefined);
-  }
 }
 
 interface BranchView {
@@ -1217,42 +1212,27 @@ async function readOther(
   if (!(await unchangedSince(session.path, index.identity))) return withheld("changed", changedWhy);
   const cap = Math.min(index.size, budget.bytesLeft());
   const found = new Map<string, WindowItem>();
-  let consumed = 0;
   let timedOut = false;
   try {
-    await visitEntriesFromFileStream(
-      session.path,
-      (entry: unknown) => {
-        if (!isStoredEntry(entry) || !wanted.has(entry.id) || found.has(entry.id)) return;
-        const talk = conversationOf(entry);
-        if (talk) {
-          found.set(entry.id, {
-            id: entry.id,
-            role: talk.role,
-            ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
-            text: talk.text,
-            compacted: view.byId.get(entry.id)?.scope === "hidden",
-          });
-        }
-        if (found.size === wanted.size) return false;
-      },
-      {
-        throwIfMissing: true,
-        maxBytes: cap,
-        shouldContinue: () => {
-          if (!budget.expired()) return true;
-          timedOut = true;
-          return false;
-        },
-        onBytesConsumed: (bytes) => {
-          consumed += bytes;
-        },
-      },
-    );
+    const read = await readRecords(session.path, cap, budget, (entry) => {
+      if (!isStoredEntry(entry) || !wanted.has(entry.id) || found.has(entry.id)) return;
+      const talk = conversationOf(entry);
+      if (talk) {
+        found.set(entry.id, {
+          id: entry.id,
+          role: talk.role,
+          ...(entry.timestamp ? { timestamp: entry.timestamp } : {}),
+          text: talk.text,
+          compacted: view.byId.get(entry.id)?.scope === "hidden",
+        });
+      }
+      if (found.size === wanted.size) return false;
+    });
+    budget.spend(read.consumed);
+    timedOut = read.timedOut;
   } catch (error) {
     throw unreadable(error);
   }
-  budget.spend(consumed);
   if (!(await unchangedSince(session.path, index.identity))) return withheld("changed", changedWhy);
   const items = kept.map((node) => found.get(node.id)).filter((item): item is WindowItem => item !== undefined);
   const gaps: RecallGap[] = [];

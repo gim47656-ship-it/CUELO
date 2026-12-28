@@ -302,6 +302,8 @@ export function SettingsConfig({ workspaceLinks, cwd, sessionId, initialSection 
         // so the toggle is not a dead control until the next reload.
         await refreshDisplaySettings(cwd);
       } else {
+        // The status line shows the new cap at once; running sessions need the reload.
+        if (field.path === "task.maxConcurrency") void refreshDisplaySettings(cwd).catch(() => {});
         setNeedsReload(true);
       }
     } catch (error) {

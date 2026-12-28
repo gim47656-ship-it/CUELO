@@ -52,37 +52,28 @@ function toolEnvelope(line: Buffer): unknown {
   if (!stringEnd || !isUtf8(line)) return;
   const start = key + token.length;
   const end = stringEnd(line, start);
-  if (end - start < MIN_PAYLOAD || line.length - end > 4096) return;
+  if (end - start < MIN_PAYLOAD) return;
   const entry = JSON.parse(line.toString("utf8", 0, start) + line.toString("utf8", end));
   // The marker is just a hint. A duplicate message or role may win.
   if (entry?.message?.role === "toolResult") return entry;
 }
 
-function parseSearchEntry(bytes: Buffer, start: number, end: number): unknown {
-  if (end - start >= MIN_PAYLOAD && stringEnd !== null) {
-    try {
-      const tool = toolEnvelope(bytes.subarray(start, end));
-      if (tool) return tool;
-    } catch (error) {
-      // A damaged envelope still goes through the original parser. Disable
-      // the accelerator if the runtime itself failed.
-      if (!(error instanceof SyntaxError)) stringEnd = null;
-    }
-  }
-  return parseJson(bytes.toString("utf8", start, end));
-}
-
-function parseJson(raw: string): unknown {
+function parseTool(line: Buffer): unknown {
+  if (line.length < MIN_PAYLOAD || stringEnd === null) return;
   try {
-    return JSON.parse(raw);
-  } catch {
-    // A torn line is skipped like the session reader skips it.
-    return null;
+    return toolEnvelope(line);
+  } catch (error) {
+    // A damaged envelope still goes through the original parser. Disable
+    // the accelerator if the runtime itself failed.
+    if (!(error instanceof SyntaxError)) stringEnd = null;
   }
 }
 
 /** One file, split on LF bytes. Only completed lines reach the parser. */
 export class SearchRecords {
+  /** `onMalformed` gets each non-blank line that is not one JSON value. */
+  constructor(private readonly onMalformed?: (line: string) => void) {}
+
   private first = true;
   private parts: Buffer[] = [];
   private decoder?: TextDecoder;
@@ -108,7 +99,7 @@ export class SearchRecords {
       let from = 0;
       for (let lf = text.indexOf("\n"); lf >= 0; lf = text.indexOf("\n", from)) {
         if (expired()) return false;
-        visit(parseJson(text.slice(from, lf)));
+        visit(this.parse(text.slice(from, lf)));
         from = lf + 1;
       }
       start = last + 1;
@@ -144,7 +135,7 @@ export class SearchRecords {
       const line = this.pending + this.decoder.decode(chunk.subarray(start, end));
       this.pending = "";
       this.decoder = undefined;
-      return parseJson(line);
+      return this.parse(line);
     }
     if (this.parts.length) {
       this.parts.push(chunk.subarray(start, end));
@@ -155,6 +146,17 @@ export class SearchRecords {
     }
     // A UTF-8 BOM is special at the start of a file, not of each line.
     if (first && end >= 3 && chunk[0] === 0xef && chunk[1] === 0xbb && chunk[2] === 0xbf) start = 3;
-    return end === start ? null : parseSearchEntry(chunk, start, end);
+    if (end === start) return null;
+    return parseTool(chunk.subarray(start, end)) ?? this.parse(chunk.toString("utf8", start, end));
+  }
+
+  private parse(raw: string): unknown {
+    try {
+      return JSON.parse(raw);
+    } catch {
+      // A torn line is skipped like the session reader skips it.
+      if (this.onMalformed && /[^\t\r ]/.test(raw)) this.onMalformed(raw);
+      return null;
+    }
   }
 }

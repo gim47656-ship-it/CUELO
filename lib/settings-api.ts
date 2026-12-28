@@ -46,9 +46,11 @@ export interface WebThemeConfig {
   palettes: { dark: WebThemePalette; light: WebThemePalette };
 }
 
-/** Render-affecting settings the transcript view reads from omp's config. */
+/** Render-affecting settings the web client reads from omp's config. */
 export interface DisplaySettings {
   hideThinkingBlock: boolean;
+  /** `task.maxConcurrency`; null when it is unlimited or unknown. */
+  subagentCap: number | null;
 }
 
 export interface SettingsResponse {
