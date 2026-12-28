@@ -39,13 +39,20 @@ test("the session's last checks of the worktree are reused, and no others", asyn
   for (const command of ["go test ./...", "bun run build", "bun run lint", "bun run --cwd apps test", "javac -d build A.java", "javac -d build/classes A.java"]) {
     expect(sessionChecks([run(command)], root, folders)).toEqual([command]);
   }
+  // An existing file in the root or a folder of the tree, and a value that follows an option, stay reusable.
+  await writeFile(join(root, ".copy/a.test.ts"), "");
+  await writeFile(join(root, "root.test.ts"), "");
+  for (const command of ["bun test root.test.ts", "bun test apps/web/test", "bun test --coverage-dir .copy", "bun test --coverage-dir=.copy"]) {
+    expect(sessionChecks([run(command)], root, folders)).toEqual([command]);
+  }
   expect(sessionChecks([run("bun test"), run("bun test", 1)], root, folders)).toEqual([]);
   expect(sessionChecks([{ ...run("bun test"), exitCode: undefined }], root, folders)).toEqual([]);
   expect(sessionChecks([run("bun test", 0, join(root, ".."))], root, folders)).toEqual([]);
   for (const [why, ...commands] of [
     ["a clone inside the worktree", "cd .clone/app && bun test", "cd link && bun test", "bun run --cwd .clone/app test", "bun run --cwd=./.clone test", "bun run --cwd clone test",
       "pytest clone", "bun test .clone/a.test.ts", "bun test link/a.test.ts", "cargo test --manifest-path=.clone/app/Cargo.toml"],
-    ["a copied or removed folder", "cd .copy && bun run build", "bun run --cwd .copy test", "bun run --cwd=.copy test", "cd gone && bun test"],
+    ["a copied or removed folder", "cd .copy && bun run build", "bun run --cwd .copy test", "bun run --cwd=.copy test", "cd gone && bun test",
+      "bun test .copy", "bun test .copy/a.test.ts", "bun test -- .copy"],
     ["outside the worktree", "bun run --cwd ../other test", "bun run --cwd .. test", "bun test /tmp/a.test.ts", "bun test outside.test.ts"],
     ["a running server", "bun run smoke http://127.0.0.1:3000", "bun run smoke 127.0.0.1:3000", "bun run smoke localhost:3000/a"],
     ["words a shell would change", 'bun test -t "two words"', "bun test $file"],

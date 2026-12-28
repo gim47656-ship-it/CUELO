@@ -37,7 +37,7 @@ let registerFixture: typeof promptCompact = promptCompact;
 /** Installs the extension into an agent directory of its own, since it reads the files next to itself. */
 function installExtension(agentDir: string): string {
   mkdirSync(join(agentDir, "extensions/lib"), { recursive: true });
-  for (const file of ["prompt-compact.ts", "lib/prompt-copies.ts", "lib/sent-text.ts"]) writeFileSync(join(agentDir, "extensions", file), readFileSync(join(import.meta.dir, "..", file)));
+  for (const file of ["prompt-compact.ts", "lib/prompt-copies.ts", "lib/sent-text.ts", "lib/resumed-head.ts"]) writeFileSync(join(agentDir, "extensions", file), readFileSync(join(import.meta.dir, "..", file)));
   symlinkSync(join(import.meta.dir, "../../../../../node_modules"), join(agentDir, "node_modules"));
   return join(agentDir, "extensions/prompt-compact.ts");
 }

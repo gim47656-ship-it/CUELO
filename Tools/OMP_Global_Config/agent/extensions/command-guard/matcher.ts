@@ -2488,9 +2488,28 @@ export function invokedCommandLines(command: string, cwd?: string): CommandLine[
   return lines;
 }
 
-/** 따옴표 안의 글을 비운 명령. `&`나 `>` 같은 연산자가 실제로 쓰였는지 볼 때 쓴다. `keep`이 참인 글은 실행되는 것으로 보고 남긴다. */
-export function withoutQuoted(command: string, keep: (text: string) => boolean = () => false): string {
-  return command.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g, (text) => (keep(text.slice(1, -1)) ? text : "''"));
+/** 따옴표 안의 글을 비운 명령. `&`나 `>` 같은 연산자가 실제로 쓰였는지 볼 때 쓴다. */
+export function withoutQuoted(command: string): string {
+  return command.replace(/'[^']*'|"(?:[^"\\]|\\[\s\S])*"/g, "''");
+}
+
+const BACKGROUND_OPERATOR = /(?<![&>|<])&(?![&>])/;
+
+/** Follow executable shell strings as in walkInvocations, not examples that happen to look like commands. */
+export function hasBackgroundCommand(command: string, relevant: (script: string) => boolean, depth = 0): boolean {
+  if (!BACKGROUND_OPERATOR.test(command) || (depth > 0 && !relevant(command))) return false;
+  if (BACKGROUND_OPERATOR.test(withoutQuoted(command)) || depth >= MAX_NESTING) return true;
+  const { segments, loose } = tokenizeShell(command);
+  const nested = (script: string) => hasBackgroundCommand(script, relevant, depth + 1);
+  return loose.some(nested) || segments.some((segment, index) => {
+    const invocation = resolveInvocation(segment.tokens);
+    // An assigned command can be run later via `bash -c "$cmd"`; its use cannot be resolved statically.
+    for (const { value } of segment.tokens) {
+      if (!isEnvironmentAssignment(value)) break;
+      if (nested(value.slice(value.indexOf("=") + 1))) return true;
+    }
+    return nestedScripts(segment, invocation, segments[index - 1]).some(nested);
+  });
 }
 
 /** 같은 명령에서 `NAME=…`로 대입한 값 중 경로로 쓸 수 있는 것. 대입 시점의 위치(`cwd`)에 기대는 mktemp 결과만 미리 푼다. */

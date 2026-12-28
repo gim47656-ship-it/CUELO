@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, readlinkSync, readdirSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { invokedCommandLines, withoutQuoted } from "./matcher";
+import { hasBackgroundCommand, invokedCommandLines } from "./matcher";
 import { BUILD_RESERVATION_MS, type BuildReservationStore } from "./build-reservations";
 
 // Main's 2026-11-06 home observation: one verify build on 30.5 GiB RAM under MemoryMax=8G
@@ -124,6 +124,18 @@ function buildsWithoutNext(directory: string | undefined): boolean {
     const words = text.split(/[\s"'`;&|()=]+/).filter(Boolean);
     if (manifest.usesNext || PICKS_PACKAGES.test(text) || words.some(isNext)) return false;
     const targets: (Manifest | undefined)[] = [manifest];
+    // The word scan splits quoted paths and sees `--`, not `cd`, before the destination.
+    if (/\bcd\s+--\s/.test(text)) {
+      for (const { word, args, at } of invokedCommandLines(text, manifest.directory)) {
+        if (word !== "cd" || args[0] !== "--" || !args[1]) continue;
+        const path = at(args[1]);
+        if (!path) return false;
+        if (!existsSync(join(path, "package.json"))) continue;
+        const target = readManifest(path);
+        if (!target || target.usesNext) return false;
+        targets.push(target);
+      }
+    }
     for (const [index, word] of words.entries()) {
       const path = resolve(manifest.directory, word);
       const target = readManifest(path);
@@ -225,8 +237,7 @@ export function buildConcurrencyBlockReason(
 ): string | undefined {
   if (!isHeavyBuildCommand(command, reservation?.cwd)) return undefined;
   // A build left running in the background outlives its call, so it is claimed under an id the call's end does not release: it expires instead.
-  // Quoted text is data unless it is the build itself, as in bash -c '… &'.
-  const outlives = /(?<![&>|<])&(?![&>])/.test(withoutQuoted(command, (text) => isHeavyBuildCommand(text)));
+  const outlives = reservation && hasBackgroundCommand(command, isHeavyBuildCommand);
   const claim = `${outlives ? "background:" : ""}${reservation?.callId}`;
   // Claim before looking: the claim of a dead process is void, and only a later look at /proc shows a build it left running.
   const pending = reservation?.store.reserve({ cwd: reservation.cwd, sessionId: reservation.sessionId }, claim);

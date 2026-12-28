@@ -12,7 +12,7 @@
 import type { CustomTool, CustomToolContext } from "@oh-my-pi/pi-coding-agent";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { spawn } from "node:child_process";
-import { constants, existsSync, realpathSync } from "node:fs";
+import { constants, existsSync, realpathSync, statSync } from "node:fs";
 import { open, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -779,10 +779,23 @@ export function needsIntegrationCheck(paths: readonly string[], configuredCount:
 /** 셸이 풀 것도, 바깥 경로나 서버 주소도 없는 낱말. 그런 것을 적은 검사는 통합본을 검사한다고 볼 수 없다. */
 const OWN_WORD = /^(?![/~])(?!.*(?:(?:^|[/=])\.\.(?:\/|$)|:\/\/|:\d{2,5}(?:\/|$)))[\w./:@=+-]+$/;
 
-/** `path`의 실제 위치가 worktree 안이고, 그 안에 받아 둔 다른 저장소가 아니다. 아직 없는 파일은 그 폴더로 본다. */
-function inOwnTree(root: string, path: string): boolean {
-  const found = [path, dirname(path)].find((each) => existsSync(each));
-  for (let at = found ? realpathSync(found) : path; at !== root; at = dirname(at)) {
+/**
+ * `path`의 실제 위치가 worktree 안이고, 그 안에 받아 둔 다른 저장소가 아니다. 아직 없는 파일은 그 폴더로 본다.
+ * `folders`를 주면 이미 있는 `path`는 그 폴더이거나 그 폴더 바로 아래의 파일이어야 한다.
+ */
+function inOwnTree(root: string, path: string, folders?: ReadonlySet<string>): boolean {
+  let stats: ReturnType<typeof statSync> | undefined;
+  try {
+    stats = statSync(path, { throwIfNoEntry: false });
+  } catch {
+    // ENOTDIR·ENAMETOOLONG·ELOOP 등은 existsSync처럼 없는 경로로 본다. 아래의 폴더 검사는 그대로 한다.
+  }
+  const found = stats ? path : existsSync(dirname(path)) ? dirname(path) : undefined;
+  const real = found ? realpathSync(found) : path;
+  // 파일 아래에는 `.git`이 없으므로 그 폴더부터 본다.
+  const from = stats && !stats.isDirectory() ? dirname(real) : real;
+  if (folders && stats && !folders.has(relative(root, from))) return false;
+  for (let at = from; at !== root; at = dirname(at)) {
     if (at === dirname(at) || existsSync(join(at, ".git"))) return false;
   }
   return true;
@@ -794,10 +807,17 @@ const RUN_FOLDER = /^(?:-C|--cwd|--dir|--directory|--prefix)$/;
 /**
  * 이 세션이 worktree에서 마지막으로 돌린 서로 다른 검사 세 개까지. 실패로 끝난 것은 뺀다. 게시의 근거는 이 기록이 아니라 통합본에서 다시 돌린 결과다.
  * 검사가 도는 폴더는 `folders`(통합본의 폴더)에 있어야 한다. worktree 안에 복사해 둔 다른 프로젝트에서 돌린 검사일 수 있다.
+ * 인자로 적은 파일·폴더도 그렇다. `=` 없는 옵션 바로 뒤의 낱말은 옵션 값(산출물 폴더 등)과 구분할 수 없어 보지 않는다.
  */
 export function sessionChecks(runs: readonly SessionRun[], root: string, folders: ReadonlySet<string>): string[] {
   const latest = new Map<string, boolean>();
-  const runsIn = (path: string) => folders.has(relative(root, path)) && inOwnTree(root, path);
+  // 검사들은 대개 같은 폴더에서 돌아, 이 호출 안에서는 폴더마다 한 번만 확인한다.
+  const checked = new Map<string, boolean>();
+  const runsIn = (path: string) => {
+    let ok = checked.get(path);
+    if (ok === undefined) checked.set(path, ok = folders.has(relative(root, path)) && inOwnTree(root, path));
+    return ok;
+  };
   for (const run of runs) {
     if (run.tool !== "bash" || !run.dirs || run.exitCode === undefined) continue;
     for (const { words, task, dir } of invokedChecks(run.command, run.dirs[0])) {
@@ -805,8 +825,11 @@ export function sessionChecks(runs: readonly SessionRun[], root: string, folders
       const own = words.slice(1).every((word, index) => {
         const cut = word.indexOf("=");
         const path = resolve(dir, word.slice(cut + 1));
-        if (RUN_FOLDER.test(cut < 0 ? words[index]! : word.slice(0, cut))) return runsIn(path);
-        return word === task || inOwnTree(root, path);
+        const before = words[index]!;
+        if (RUN_FOLDER.test(cut < 0 ? before : word.slice(0, cut))) return runsIn(path);
+        if (word === task) return true;
+        const argument = !word.startsWith("-") && (before === "--" || !/^-[^=]*$/.test(before));
+        return inOwnTree(root, path, argument ? folders : undefined);
       });
       if (!own) continue;
       const at = relative(root, dir);

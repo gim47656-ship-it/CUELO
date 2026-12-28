@@ -20,7 +20,7 @@ import { deferTerminalCompaction } from "./terminal-compaction";
 import { readConfiguredModelRoleRefs, readDefaultModelRole } from "../model-roles";
 import { getOmpRuntime, recoverMissingModelRefs } from "../omp-runtime";
 import { registerRootReviver } from "../subagent-revive";
-import { keepResumedHead } from "../resumed-head";
+import { keepResumedHead } from "../harness-contracts/resumed-head";
 import { AgentSessionLike, ExtensionUiContextLike } from "../omp-types";
 import { prepareResumedWorktree } from "../session-worktree/runtime";
 import { assertUpdateTurnAdmission } from "./commands";

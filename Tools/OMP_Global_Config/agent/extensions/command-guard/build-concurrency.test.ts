@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createBuildReservationStore } from "./build-reservations";
+import { BUILD_RESERVATION_MS, createBuildReservationStore } from "./build-reservations";
 import {
   buildConcurrencyBlockReason,
   MIN_BUILD_AVAILABLE_BYTES,
@@ -189,6 +189,41 @@ describe("machine-wide production build guard", () => {
     }
   });
 
+  test("call end releases quoted build examples but not background builds in executable scripts", () => {
+    const root = mkdtempSync(join(tmpdir(), "build-claims-"));
+    try {
+      for (const [command, background] of [
+        ["next build && echo 'next build --webpack &'", false],
+        [`printf '%s' "next build &"; next build >log 2>&1`, false],
+        [`bash -c 'next build && echo "next build &"'`, false],
+        ["next build &", true],
+        ["(next build >log 2>&1) & sleep 1", true],
+        ["bash -c 'next build >log 2>&1 &'", true],
+        [`next build && cmd='next build &' && bash -c "$cmd"`, true],
+        ["npm exec --call='next build &'", true],
+        ["echo 'next build &' | bash", true],
+      ] as const) {
+        let now = 1000;
+        const dir = mkdtempSync(join(root, "claim-"));
+        const store = createBuildReservationStore(dir, () => now);
+        const first = { cwd: dir, sessionId: "first", callId: "a", store };
+        const second = { cwd: dir, sessionId: "second", callId: "b", store: createBuildReservationStore(dir, () => now) };
+        const idle = fakeProc().readers;
+        expect(buildConcurrencyBlockReason(command, idle, first), command).toBeUndefined();
+        expect(buildConcurrencyBlockReason("next build", idle, second), command).toContain("session=first");
+        store.release(first.callId);
+        if (background) {
+          now += BUILD_RESERVATION_MS - 1;
+          expect(buildConcurrencyBlockReason("next build", idle, second), command).toContain("session=first");
+          now += 1;
+        }
+        expect(buildConcurrencyBlockReason("next build", idle, second), command).toBeUndefined();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("a build left running by a session that died just now still holds the next one back", () => {
     const dir = mkdtempSync(join(tmpdir(), "build-guard-"));
     try {
@@ -254,13 +289,18 @@ describe("package build scripts", () => {
     filter: { scripts: { build: "bun run --filter '*' build" } },
     turbo: { scripts: { build: "turbo run build" } },
     unbuilt: { scripts: { test: "bun test" } },
+    moved: { scripts: { build: "cd -- ../app && bun run build" } },
+    rewrite: { scripts: { build: "cd -- ../unreadable && cp package.next.json package.json && npm run build" } },
+    "quoted-rewrite": { scripts: { build: "cd -- '../bad manifest' && cp package.next.json package.json && npm run build" } },
+    "bad manifest": {},
+    "moved-next": { scripts: { build: "cd -- ../wrapped && bun run build" } },
     broken: { scripts: { build: "npm --prefix ../unreadable run build" } },
     unreadable: {},
     output: { scripts: { build: "vite build --outDir ../unreadable" } },
   };
   for (const [path, manifest] of Object.entries(projects)) {
     mkdirSync(join(root, path), { recursive: true });
-    writeFileSync(join(root, path, "package.json"), path === "unreadable" ? "{" : JSON.stringify(manifest));
+    writeFileSync(join(root, path, "package.json"), path === "unreadable" || path === "bad manifest" ? "{" : JSON.stringify(manifest));
   }
   // A running Next build and 1 GiB left: every heavy build is refused here, and nothing may stay reserved.
   const reason = (command: string, project: string) => {
@@ -282,6 +322,7 @@ describe("package build scripts", () => {
     [`d=${root}/app; (cd "$d" && bun run build) & wait`, "web"],
     ["(cd ../web && ls); (bun run build)", "app"],
     ["bun run build", "output"],
+    ["bun run build", "moved"],
   ] as const) {
     test(`a build that never reaches Next runs beside one and on low memory: ${project}: ${command.replace(root, "<root>")}`, () => {
       expect(reason(command, project)).toBeUndefined();
@@ -302,6 +343,9 @@ describe("package build scripts", () => {
     ["npm -w web run build", "app"],
     ["bun run build", "unbuilt"],
     ["bun run build", "broken"],
+    ["bun run build", "rewrite"],
+    ["bun run build", "quoted-rewrite"],
+    ["bun run build", "moved-next"],
     ["cd \"$SOMEWHERE\" && bun run build", "app"],
     ["cd not-created-yet && bun run build", "app"],
   ] as const) {
