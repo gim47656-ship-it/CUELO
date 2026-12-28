@@ -1,6 +1,6 @@
 {
   "name": "cuelo",
-  "version": "0.10.710",
+  "version": "0.10.711",
   "description": "CUELO — open-source AI coding agent workspace and harness for omp (oh-my-pi)",
   "homepage": "https://github.com/gim47656-ship-it/CUELO#readme",
   "repository": {
@@ -34,15 +34,15 @@
     "distribution": "cuelo",
     "coreVersion": "19.8.15",
     "coreFork": {
-      "tag": "v19.8.15-cuelo.1",
-      "commit": "bcfbfcd85a186466d5926db48cfc5ecc61ecd930",
+      "tag": "v19.8.15-cuelo.2",
+      "commit": "fde2b909a2aa3389d47a2eab52a18710c1492cd7",
       "trees": {
-        "pi-utils": { "digest": "sha256:19188e9f37abbcbf5781a19393358099454784943c956057aef4d0b417b720d6", "files": 338 },
-        "pi-catalog": { "digest": "sha256:c94f8424d92ed18cf5fe75049ec3f57228ef9be9740ee7e3aa9b2aa538292837", "files": 524 },
-        "pi-ai": { "digest": "sha256:f79d43ed232fa274b28ed3b9331bdc5863338938d58f5c3f9fe2fa7f54533ba0", "files": 950 },
-        "pi-mnemopi": { "digest": "sha256:e834ce048e7e1f469c470fb7eca9aa95e15d413ecc64fa636a777b3bd34b556b", "files": 108 },
-        "pi-agent-core": { "digest": "sha256:e30c1ada620e06b1f5acfdd6e2d104c1ba3e35f1a0a7363dee30374be8fa7904", "files": 98 },
-        "pi-coding-agent": { "digest": "sha256:48367ad87ae53dc9e60b7c3a89e084861bf1603ba5b3479f66a2b25fcaacef0f", "files": 5798 }
+        "pi-utils": { "digest": "sha256:c32145d28dacc0091fa9c9085d89abc345d23724727fb48f9b7fa27b7fb12a7c", "files": 338 },
+        "pi-catalog": { "digest": "sha256:cf837a53e4e6513a3f56849ddca79cae61d2d5c15723b283bf4c9926d9d8cec3", "files": 524 },
+        "pi-ai": { "digest": "sha256:e38595bb8462e8e63cc7e62c1271a81e81f9fc09e6b09c95bba61e173bc7c7ca", "files": 970 },
+        "pi-mnemopi": { "digest": "sha256:5b13ecb65880427bfd892edb6b9b82c539d9b61c56b36586f691908dbeb7975e", "files": 108 },
+        "pi-agent-core": { "digest": "sha256:46e0a84c605106d2849b1b1a36d2f3d718b5bde9cecab16171ac3039dfd3bcf9", "files": 114 },
+        "pi-coding-agent": { "digest": "sha256:322b0ee4ef37bcc8f2924b56860f0b8f8074b4809259dc337efda401307088c0", "files": 6073 }
       }
     }
   },
@@ -116,13 +116,13 @@
   },
   "dependencies": {
     "@lobehub/icons": "^5.16.0",
-    "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-agent-core-19.8.15.tgz",
-    "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-ai-19.8.15.tgz",
-    "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-catalog-19.8.15.tgz",
-    "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-coding-agent-19.8.15.tgz",
-    "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-mnemopi-19.8.15.tgz",
+    "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-agent-core-19.8.15.tgz",
+    "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-ai-19.8.15.tgz",
+    "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-catalog-19.8.15.tgz",
+    "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-coding-agent-19.8.15.tgz",
+    "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-mnemopi-19.8.15.tgz",
     "@oh-my-pi/pi-tui": "19.8.15",
-    "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-utils-19.8.15.tgz",
+    "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-utils-19.8.15.tgz",
     "@sapphi-red/web-noise-suppressor": "^0.4.1",
     "@seed-design/css": "2.8.0",
     "@seed-design/react": "2.4.1",
@@ -153,12 +153,12 @@
     "onnxruntime-node": "1.21.0"
   },
   "overrides": {
-    "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-agent-core-19.8.15.tgz",
-    "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-ai-19.8.15.tgz",
-    "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-catalog-19.8.15.tgz",
-    "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-coding-agent-19.8.15.tgz",
-    "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-mnemopi-19.8.15.tgz",
-    "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.1/oh-my-pi-pi-utils-19.8.15.tgz"
+    "@oh-my-pi/pi-agent-core": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-agent-core-19.8.15.tgz",
+    "@oh-my-pi/pi-ai": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-ai-19.8.15.tgz",
+    "@oh-my-pi/pi-catalog": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-catalog-19.8.15.tgz",
+    "@oh-my-pi/pi-coding-agent": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-coding-agent-19.8.15.tgz",
+    "@oh-my-pi/pi-mnemopi": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-mnemopi-19.8.15.tgz",
+    "@oh-my-pi/pi-utils": "https://github.com/gim47656-ship-it/oh-my-pi-cuelo/releases/download/v19.8.15-cuelo.2/oh-my-pi-pi-utils-19.8.15.tgz"
   },
   "patchedDependencies": {
     "typescript-language-server@6.0.1": "bin/patches/typescript-language-server-6.0.1.patch"
