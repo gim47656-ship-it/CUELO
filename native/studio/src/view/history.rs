@@ -75,7 +75,7 @@ pub(super) fn markdown(source: &str, p: Paint, foreground: Color, live: bool, li
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = foreground;
-        let mut doc = Markdown::new(source)
+        let mut doc = Markdown::new(crate::tildes::escape(source))
             .key(if links { "message" } else { "preview-markdown" })
             .streaming(live)
             .streaming_motion(false)

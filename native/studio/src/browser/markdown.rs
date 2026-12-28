@@ -76,10 +76,11 @@ pub fn render(doc: &Document, root: &Element, value: &str, links: bool) -> Resul
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_AUTOLINKS;
+    let masked = crate::tildes::Masked::new(value, flags);
     let mut stack = vec![root.clone()];
     let mut block = None;
     let mut header = false;
-    for event in Parser::new_ext(value, flags) {
+    for event in Parser::new_ext(&masked.source, flags) {
         let parent = stack.last().unwrap();
         match event {
             Event::Start(tag) => {
@@ -95,6 +96,7 @@ pub fn render(doc: &Document, root: &Element, value: &str, links: bool) -> Resul
                     Tag::Link {
                         dest_url, title, ..
                     } if links => {
+                        let dest_url = masked.restore(&dest_url);
                         if dest_url.starts_with("https://")
                             || dest_url.starts_with("http://")
                             || dest_url.starts_with("mailto:")
@@ -141,7 +143,7 @@ pub fn render(doc: &Document, root: &Element, value: &str, links: bool) -> Resul
                 if let Some((_, source)) = &mut block {
                     source.push_str(&value);
                 } else {
-                    text(doc, parent, &value)?;
+                    text(doc, parent, &masked.restore(&value))?;
                 }
             }
             Event::InlineMath(value)

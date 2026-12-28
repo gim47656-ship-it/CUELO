@@ -14,6 +14,7 @@ name = "cuelo-studio"
 path = "src/main.rs"
 
 [dependencies]
+rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
@@ -27,7 +28,6 @@ rune-kit-core = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 rune-el = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false, features = ["text-edit"] }
 rune-layout = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
-rune-markdown = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec" }
 rune-highlights = { git = "https://github.com/anomalyco/rune", rev = "591bc516d500b169855c176a50eab40f38c11dec", default-features = false }
 js-sys = "=0.3.108"
 web-sys = { version = "=0.3.108", features = ["Document", "Window", "HtmlElement", "HtmlTextAreaElement", "HtmlInputElement", "Element", "Node", "Text", "Event", "EventTarget", "KeyboardEvent", "InputEvent", "FocusOptions", "DomRect", "CssStyleDeclaration", "MediaQueryList"] }

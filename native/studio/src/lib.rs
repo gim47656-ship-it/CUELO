@@ -7,6 +7,7 @@ mod artwork;
 mod state;
 #[cfg(test)]
 mod tests;
+mod tildes;
 mod view;
 pub mod wire;
 
