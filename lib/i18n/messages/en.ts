@@ -702,6 +702,7 @@ export const enLocale = {
     "chat.runStatus.command": "Running command",
     "chat.runStatus.waitingModel": "Waiting for model",
     "chat.runStatus.finishing": "Finishing up",
+    "chat.runStatus.failed": "Answer failed",
     "chat.runStatus.toolCalls": "Tools {count}",
     "chat.runStatus.files": "Files {count}",
     "chat.runStatus.open": "Open the work log",

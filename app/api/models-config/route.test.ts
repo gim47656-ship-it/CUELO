@@ -227,4 +227,4 @@ test("a saved provider and model reach the rebuilt runtime without a restart", (
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 60_000);

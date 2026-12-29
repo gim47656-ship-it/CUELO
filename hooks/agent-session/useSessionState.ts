@@ -85,6 +85,8 @@ export function useSessionState(opts: UseAgentSessionOptions) {
   const [inboxQuestions, setInboxQuestions] = useState<InboxForm[]>([]);
   const extensionDialogIdRef = useRef<string | null>(null);
   const deferredExtensionDialogRef = useRef<ExtensionUiDialogRequest | null>(null);
+  // A delayed state read must not close a question that arrived after it was asked for.
+  const questionSeqRef = useRef(0);
   /** Delivery state of the reader's answer to `extensionDialog`. */
   const [extensionResponse, setExtensionResponse] = useState<ExtensionResponseState | null>(null);
   const extensionResponseRef = useRef<ExtensionResponseState | null>(null);
@@ -317,7 +319,7 @@ export function useSessionState(opts: UseAgentSessionOptions) {
     runStateKnown, setRunStateKnown, agentPhase, setAgentPhase, slashCommands, setSlashCommands,
     slashCommandsLoading, setSlashCommandsLoading, noticeState, dispatchNotice, setSessionStatsOverride,
     extensionDialog, setExtensionDialog, inboxQuestions, setInboxQuestions, extensionDialogIdRef,
-    deferredExtensionDialogRef, extensionResponse, setExtensionResponse, extensionResponseRef,
+    deferredExtensionDialogRef, questionSeqRef, extensionResponse, setExtensionResponse, extensionResponseRef,
     extensionCustomUi, setExtensionCustomUi, extensionStatuses, statusEventSeqRef, setExtensionStatuses, extensionWidgets,
     setExtensionWidgets, queuedMessages, setQueuedMessages, subagents, setSubagents, dispatchDelivery,
     nextDeliveryIdRef, deliveryRows, todoSnapshot, eventSourceRef, eventSourceSessionIdRef,

@@ -20,7 +20,10 @@ import { useProjectRegistry } from "../session-sidebar/project-registry";
 import { useSelectedProject } from "../session-sidebar/selected-project";
 import { StudioCanvas } from "./Canvas";
 import { editDraft, StudioComposer, type Receipt } from "./composer";
-import { conversation, liveRows, queuedLabel, rendererError, sessionKey, sessionRows, sessionTitle } from "./projection";
+import { conversation, liveRows, queuedLabel, rendererError, sessionKey, sessionRows, sessionTitle, toolLabel } from "./projection";
+import { useCurrentWork } from "../answer-status/useCurrentWork";
+import { useAnswerStatusText } from "../answer-status/i18n";
+import { activityLabel, turnLead } from "../answer-status/status-labels";
 import { useStudioCommands } from "./commands";
 import { useStudioCompletion } from "./completion";
 import { useStudioQuestions } from "./questions";
@@ -212,10 +215,18 @@ export function useStudioController(props: ControllerProps) {
   const attachments = (draft?.images.length ?? 0) + (draft?.documents.length ?? 0);
   const recovery = draftKey ? nextDraftRecovery(draftKey) : undefined;
   const model = state?.displayModel;
+  const { st } = useAnswerStatusText();
+  const { runActivity, stripRequest, stripFlow } = useCurrentWork(state, cwd ?? undefined);
+  const open = !busy && stripRequest.start < 0 ? state?.compactedWork?.openRequest : null;
+  const flow = open ? (entries?.at(-1) === open.throughEntryId ? open.summary.flow : null) : stripFlow;
+  // Send translated status only, never the underlying commands or result bodies.
+  const progress = transitioning || !state ? ""
+    : runActivity ? activityLabel(runActivity, t, name => toolLabel(name, ko))
+    : flow ? turnLead(flow, false, st) : "";
   const activity = useMemo(() => turnActivity(messages ?? [], cwd ?? undefined, ko), [messages, cwd, ko]);
   const catalog = useStudioCommands({ state, session, locale, active: !!active, visible, recovery,
     busy, blocked, queued: !!queued.length, hasProcess: history.hasProcess, superMode: input.superMode });
-  const inspector = useStudioInspector(state, catalog, activity, props.usage?.state.data?.reports, ko);
+  const inspector = useStudioInspector(state, catalog, activity, props.usage?.state.data?.reports, ko, progress);
   const reading = useStudioPanels({ source, active, session, state, cwd, transitioning, files: activity.files,
     overview: inspector.inspector, sessions: rows, tools: catalog.all, onTool, ko });
   const notice = state?.notices.findLast(item => !item.exiting && item.type === "error");
@@ -240,13 +251,14 @@ export function useStudioController(props: ControllerProps) {
   }
   const status = attachments ? (ko ? `첨부 파일 ${attachments}개` : `Attachments: ${attachments}`)
     : state?.isCompacting ? t("chat.runStatus.compacting") : question ? (ko ? "입력 필요" : "Input needed")
-    : busy ? (ko ? "실행 중" : "Running") : undefined;
+    : busy ? progress || (ko ? "실행 중" : "Running") : undefined;
   const frame: StudioFrame = {
     title: "CUELO", locale, dark: props.dark, ...colors, ...inspector,
     ...(input.superMode ? { mode: ko ? "슈퍼모드 · 다음 요청" : "Super mode · next prompt" } : {}),
     active, sessions: rows, messages: selected ? (live.length ? history.rows.concat(live) : history.rows) : [],
     heading: session ? sessionTitle(session) : draftCwd ? (ko ? "새 대화" : "New conversation") : (ko ? "세션" : "Sessions"),
-    ...(cwd ? { context: cwd } : {}), ...(problem ? { error: problem } : {}),
+    context: progress && cwd ? `${progress} · ${cwd}` : progress || cwd || undefined,
+    ...(problem ? { error: problem } : {}),
     ...(uncertain ? { recovery: { label: ko ? "요청 확인" : "Review message", tool: `recover:${recovery}` } } : {}),
     loading: transitioning || !!state?.loading || (!active && loading) || start.scratchSessionBusy,
     status: responses.loading ? t("chat.responseSending") : completions.notice ?? status,

@@ -4,32 +4,7 @@ import { required, surface, dom, widget } from "@/components/workbench";
 import { useEffect, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { formatElapsed, type RunActivity } from "@/lib/run-status";
-
-type Translate = ReturnType<typeof useI18n>["t"];
-
-/** Triggers the SDK names on `auto_compaction_start`, plus the user's own `/compact`. */
-const COMPACTION_REASONS = new Set(["manual", "threshold", "overflow", "idle", "incomplete"]);
-
-function activityLabel(activity: RunActivity, t: Translate): string {
-  switch (activity.kind) {
-    case "tools": {
-      const names = [...new Set(activity.names)];
-      return names.length > 2
-        ? t("chat.runStatus.toolsMore", { names: names.slice(0, 2).join(", "), count: names.length - 2 })
-        : t("chat.runStatus.tools", { names: names.join(", ") });
-    }
-    case "preparing":
-      return t("chat.runStatus.preparing", { name: activity.name });
-    case "subagents":
-      return t("chat.runStatus.subagents", { count: activity.count });
-    case "compacting":
-      return activity.reason && COMPACTION_REASONS.has(activity.reason)
-        ? t("chat.runStatus.compactingReason", { reason: t(`chat.compactionReason.${activity.reason}`) })
-        : t("chat.runStatus.compacting");
-    default:
-      return t(`chat.runStatus.${activity.kind}`);
-  }
-}
+import { activityLabel } from "../answer-status/status-labels";
 
 /** Keeps its own clock, so a second passing re-renders this text and not the chat around it. */
 function Elapsed({ since }: { since: number }) {

@@ -1418,6 +1418,55 @@ test("Task D: a run list proves the commit's CI only for a linked CI run that ha
   assert.equal(ciOf(sha("completed", "success", SHA_PUBLIC)).status, "unverified", "another commit's run");
 });
 
+test("watch-ci needs its own exit, full pushed SHA and job identity, not the parent shell's result", () => {
+  const label = `bun Tools/CUELO_Setup/watch-ci.mjs ${SHA_C}`;
+  const job = { id: "bun-watch-1", label, observeOnly: true };
+  const launch: FlowEntry = [bash("start", `${label} &\nbun stats.mjs`), result("start", "bash", { exitCode: 0, backgroundJobs: [job] })];
+  const finish = (overrides = {}): FlowEntry => [call("end", "wait", {}), result("end", "wait", {
+    jobs: [{ ...job, type: "bash", status: "completed", resultText: "exit 0", ...overrides }],
+  })];
+  const ci = (steps: FlowEntry[], live = false) => viewOf(flowOf([commitC, ...steps], live), "ci");
+  assert.equal(ci([launch], true).status, "running");
+  assert.equal(ci([launch]).status, "unobserved");
+  assert.equal(ci([launch, finish(), [bash("status", "gh run list -w release.yml"), out("status", "[]")]]).status, "passed");
+  assert.equal(ci([[bash("direct", label), exited("direct", 0)]]).status, "passed");
+  for (const changed of [{ label: label.replace(SHA_C, SHA_PUBLIC) }, { id: "other" }, { resultText: "exit 1" }, { status: "failed" }]) {
+    assert.notEqual(ci([launch, finish(changed)]).status, "passed");
+  }
+  for (const command of [label.replace(SHA_C, SHA_PUBLIC), `echo ${label}`, `${label} || true`]) {
+    assert.notEqual(ci([[bash("wrong", command), exited("wrong", 0)]]).status, "passed");
+  }
+  const index = (diff: string): FlowEntry => [call("record", "edit", { path: "doc/README.md" }), result("record", "edit", { diff })];
+  const link = "+12|- 12-29 [배포](history/2026/12/29-test/main.md)";
+  assert.equal(ci([launch, index(link), finish()]).status, "passed");
+  assert.equal(ci([launch, index(`${link}\n+13|changed`), finish()]).status, "stale");
+});
+
+test("a cloud handoff needs a fresh matching cutover and the live server's version, not just READY", () => {
+  const api = `bun -e 'const api=(p,method)=>fetch(p,{method}); await api(\"updates/apply\"`;
+  const start: FlowEntry = [bash("post", `${api},\"POST\")'`), {
+    ...out("post", '{\n  state: \"started\",\n  mode: \"cloud\",\n  phase: \"handed-off\",\n  running: true,\n}'),
+    timestamp: Date.parse("2026-12-10T03:04:05.120Z"),
+  }];
+  const log = `10:START 2026-12-10T03:04:05Z trigger=button\n11:PREBUILT v1.2.3\n12:REQUEST ${"b".repeat(32)}\n13:PROFILE_SYNC ${SHA_C} backup before\n14:READY v1.2.3`;
+  const job = { mode: "cloud", phase: "done", runningVersion: "1.2.3", target: "1.2.3", updateRunning: false, error: null };
+  const readLog = (text: string): FlowEntry => [bash("log", "rg -n pattern /var/log/cuelo-cloud-update/update.log"), out("log", text)];
+  const state = (changes = {}): FlowEntry => [bash("api", `${api})'`), out("api", JSON.stringify({ ...job, ...changes }))];
+  const deploy = (other: FlowEntry[], live = false) => viewOf(flowOf([commitC, start, ...other], live), "deploy");
+  assert.equal(deploy([], true).status, "running");
+  assert.equal(deploy([readLog(log)]).status, "unverified");
+  const completed = deploy([readLog(log), state()]);
+  assert.equal(completed.status, "passed");
+  assert.match(commandAt(completed.steps, 0).evidence ?? "", /READY v1\.2\.3/);
+  for (const text of [log.replace("05Z", "04Z"), log.replace("button", "timer"), log.replace(SHA_C, SHA_PUBLIC), "READY v1.2.3"]) {
+    assert.equal(deploy([readLog(text), state()]).status, "unverified");
+  }
+  for (const changes of [{ runningVersion: "1.2.2" }, { target: "1.2.4" }, { phase: "failed" }, { error: "failed" }, { updateRunning: true }]) {
+    assert.equal(deploy([readLog(log), state(changes)]).status, "unverified");
+  }
+  assert.equal(deploy([readLog(`${log}\n15:ROLLED_BACK ${SHA_PUBLIC}`), state()]).status, "failed");
+});
+
 test("a work-record-only edit leaves the commit's CI current, but not the checks run before it, and other documents count as changes", () => {
   const ci: FlowEntry = [
     bash("ci", `gh run list -R owner/CUELO-private --commit ${SHA_C} --workflow CI --json databaseId,status,conclusion,headSha`),

@@ -4,11 +4,10 @@ import { useGraphiteTheme } from "@/hooks/useGraphiteTheme";
 import { useI18n } from "@/hooks/useI18n";
 import { getFileName } from "@/lib/file-paths";
 import { formatTokenCount } from "@/lib/context-usage";
-import { toolNonSuccess } from "@/lib/tool-outcome";
 import { workbench } from "@/lib/native/workbench";
 import type { SessionInfo, AgentMessage } from "@/lib/types";
 import type { StudioFrame, StudioTool } from "@/native/studio/bridge";
-import { rendererError, toolLabel } from "./projection";
+import { rendererError, toolRow } from "./projection";
 import { readChange } from "./changes";
 import type { Agent, SessionChannel } from "./session";
 
@@ -28,7 +27,7 @@ function ledger(messages: readonly AgentMessage[], page: number, ko: boolean) {
     if (item.role !== "toolResult" && item.role !== "bashExecution") continue;
     if (count++ < start || rows.length === PAGE_SIZE) continue;
     if (item.role === "toolResult") {
-      rows.push({ label: toolLabel(item.toolName, ko), value: toolNonSuccess(item) ? (ko ? "실패" : "Failed") : (ko ? "완료" : "Completed") });
+      rows.push(toolRow(item, ko));
     } else if (item.role === "bashExecution") {
       rows.push({ label: ko ? "명령 실행" : "Shell", value: item.cancelled ? (ko ? "취소" : "Cancelled") : item.exitCode !== undefined ? `exit ${item.exitCode}` : undefined });
     }

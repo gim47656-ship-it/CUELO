@@ -190,7 +190,7 @@ describe("session index sync", () => {
     await all(index());
     const raw = new Database(db);
     raw.run("UPDATE entries SET entry = json_remove(entry, '$.parentId')");
-    raw.run("PRAGMA user_version = 5");
+    raw.run("PRAGMA user_version = 6");
     assert.deepEqual(await all(index()), expected);
     // A second rebuild would overwrite this marked row.
     raw.run(`UPDATE entries SET entry = '{"id":"stored"}' WHERE seq = 0`);
@@ -348,6 +348,21 @@ describe("session index under another process's write lock", () => {
 });
 
 describe("session index projection", () => {
+  test("fresh and cached projections distinguish background launches without storing job metadata", async () => {
+    const details = [
+      { async: { state: "running", jobId: "long" } },
+      { exitCode: 0, backgroundJobs: [{ label: "private command", observeOnly: true }] },
+      { exitCode: 0, backgroundJobs: [] },
+    ];
+    writeFileSync(file, details.map((row, i) => JSON.stringify({
+      type: "message", id: String(i), message: { role: "toolResult", toolName: "bash", details: row },
+    })).join("\n") + "\n");
+    const expected = [{ pendingJob: true }, { exitCode: 0, pendingJob: true }, { exitCode: 0 }];
+    for (const source of [index(), index()]) {
+      assert.deepEqual((await all(source)).map(row => (row.message as Record<string, unknown>).details), expected);
+    }
+  });
+
   test("keeps the fields the scan reads and measures a read result from its stored JSON text", async () => {
     // Non-compact spacing, a \u escape and a duplicate key: JSON.stringify of the parsed value would differ from the text.
     const read = '{"type":"message","id":"r","timestamp":"2026-12-01T00:00:00.000Z","message":{ "role":"toolResult","toolName":"read","toolCallId":"c1","content":"old", "content" : [ {"type":"text","text":"\\u0041 b"} ] ,"isError":false}}';

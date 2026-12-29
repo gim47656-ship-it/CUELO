@@ -29,18 +29,25 @@ export type StageLook = "done" | "active" | "running" | "waiting" | "skipped" | 
  * 노드다. 수정 전에 통과한 단계는 점선 체크 노드다 — 마지막 수정본을 보증하지 않는다.
  */
 export function stageLook(view: StageView, flow: WorkFlow, live: boolean): StageLook {
+  if (view.status === "failed") return "failed";
   if (live && flow.current === view.stage) return "active";
   if (view.status === "waiting") return view.stage === "deploy" ? "approval" : "waiting";
   if (view.status === "skipped" || view.status === "notNeeded") return "skipped";
   if (view.status === "stale") return "stale";
   if (view.status === "done" || view.status === "passed") return "done";
-  if (view.status === "failed" || view.status === "running") return view.status;
+  if (view.status === "running") return "running";
   return "unverified";
 }
 
 /** 사건 하나의 표시 판정: 수정 전에 통과·완료한 것은 stale이다. */
 function stepTone(step: WorkStep): StepOutcome | "stale" {
   return step.stale ? "stale" : step.outcome;
+}
+
+/** A later lookup need not supersede a verdict, nor a retry an unresolved failure. */
+export function decidingStep(view: StageView): WorkStep | undefined {
+  const steps = view.stage === "check" ? latestChecks(view.steps) : view.steps;
+  return steps.findLast(step => stepTone(step) === view.status);
 }
 
 const CHEVRON = (
@@ -168,7 +175,7 @@ const REVEAL_IN_LOG_ICON = (
  * 펼친 명령 아래에서 작업 과정 패널의 같은 실행(출력 전체)으로 간다. 채팅이 이동 통로를 줄 때만 보인다.
  * 펼침 줄(summary) 안에 두면 펼치기와 키보드 순서가 깨지므로 펼친 본문에 둔다.
  */
-function RevealInLog({ toolCallId }: { toolCallId: string }) {
+export function RevealInLog({ toolCallId, label }: { toolCallId: string; label?: string }) {
   const reveal = useContext(ToolCallRevealContext);
   const { t } = useI18n();
   if (!reveal) return null;
@@ -179,10 +186,10 @@ function RevealInLog({ toolCallId }: { toolCallId: string }) {
       size="xsmall"
       layout="withText"
       onClick={() => reveal(toolCallId)}
-      style={{ marginTop: 6, marginInlineStart: -8 }}
+      style={label ? undefined : { marginTop: 6, marginInlineStart: -8 }}
     >
       <Icon size="14px" svg={REVEAL_IN_LOG_ICON} />
-      {t("processLog.revealInLog")}
+      {label ?? t("processLog.revealInLog")}
     </ActionButton>
   );
 }
@@ -201,7 +208,7 @@ function CommandDetail({ step, label, st }: { step: CommandStep; label: string; 
   const confirmed = compoundFailed ? st("flow.why.compoundConfirmed", { stages })
     : other?.kind === "unjudged" ? st("flow.why.watched.unjudged", { conclusion: other.conclusion })
     : other ? st(`flow.why.watched.${other.outcome}`)
-    : st("flow.why.exitZero");
+    : step.exitCode === 0 ? st("flow.why.exitZero") : null;
   const why = compoundFailed ? st("flow.why.compoundMissing")
     : reasonMissing ? st(reasonMissing, { label })
     : step.stage === "check" ? st("flow.why.check", { label })
@@ -209,7 +216,8 @@ function CommandDetail({ step, label, st }: { step: CommandStep; label: string; 
     : other?.kind === "publish" ? st("flow.why.ciPublishRun")
     : other?.kind === "unjudged" ? st("flow.why.ciUnjudged", { conclusion: other.conclusion })
     : st(`flow.why.${step.stage}`);
-  const next = step.reason ? st(NEXT_BY_REASON[step.reason]) : compoundFailed ? st("flow.next.compound") : null;
+  const next = step.reason ? st(NEXT_BY_REASON[step.reason]) : compoundFailed ? st("flow.next.compound")
+    : step.outcome === "failed" || step.outcome === "unverified" ? st(`flow.next.${step.stage}`) : null;
   const explained = !step.refused && (step.outcome === "unverified" || (step.outcome === "unobserved" && step.reason !== undefined));
   const exit = step.exitCode !== null
     ? st("flow.exit", { code: step.exitCode })
@@ -218,11 +226,12 @@ function CommandDetail({ step, label, st }: { step: CommandStep; label: string; 
     <div className="flow-raw">
       {explained && (
         <p className="flow-why">
-          {step.outcome === "unverified" && <><b>{st("flow.why.confirmed")}</b> {confirmed}<br /></>}
+          {step.outcome === "unverified" && confirmed && <><b>{st("flow.why.confirmed")}</b> {confirmed}<br /></>}
           <b>{st("flow.why.missing")}</b> {why}
           {next && <><br /><b>{st("flow.why.next")}</b> {next}</>}
         </p>
       )}
+      {step.outcome === "failed" && next && <p className="flow-why"><b>{st("flow.why.next")}</b> {next}</p>}
       {step.stale && <p className="flow-why">{st("flow.why.stale")}</p>}
       {step.commandKey === undefined
         ? <code className="flow-raw-command">{step.command}</code>
@@ -320,7 +329,7 @@ export function StageRows({ view, steps, st }: { view: StageView; steps: readonl
 const CHECK_COUNT_ORDER = ["failed", "unverified", "unobserved", "stale", "running", "passed"] as const;
 
 /**
- * 단계 상태 말. 진행 중인 턴의 지금 단계는 늘 「진행 중」이다(결과가 온 뒤에도 그 단계에서 다음 일을 고르는 중이다).
+ * 단계 상태 말. 실행 중이더라도 실패한 단계는 실패한 채로 보인다.
  * `compact`이면 가로 단계 줄처럼 한 낱말만 보인다.
  */
 export function StageWord({ view, flow, live, st, compact = false }: {
@@ -330,10 +339,9 @@ export function StageWord({ view, flow, live, st, compact = false }: {
   st: AnswerStatusTranslate;
   compact?: boolean;
 }): ReactNode {
-  if (live && flow.current === view.stage) return st("flow.state.running");
+  if (live && flow.current === view.stage && view.status !== "failed") return st("flow.state.running");
   if (view.status === "waiting") return st("flow.state.waiting");
   if (view.status === "skipped" || view.status === "notNeeded") return st(`flow.state.${view.status}`);
-  const latest = view.steps[view.steps.length - 1];
   if (view.stage === "investigate") return st(view.status === "running" ? "flow.state.running" : "flow.state.done");
   if (view.stage === "edit" && view.status === "done") return st(flow.attempt > 1 ? "flow.state.redone" : "flow.state.done");
   if (view.stage === "check" && !compact) {
@@ -347,7 +355,8 @@ export function StageWord({ view, flow, live, st, compact = false }: {
     ));
   }
   if (view.stage === "check" || view.stage === "edit") return <span className="flow-tone" data-tone={view.status}>{st(`flow.state.${view.status}`)}</span>;
-  return <StepVerdict step={latest} st={st} />;
+  const decision = decidingStep(view);
+  return decision ? <StepVerdict step={decision} st={st} /> : st(`flow.state.${view.status}`);
 }
 
 /** 입력창 위 줄의 맨 앞 말: 진행 중일 때만 지금 단계(2회차부터 회차도). 끝난 턴이나 단계가 없으면 null. */

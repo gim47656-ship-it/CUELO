@@ -1,3 +1,5 @@
+import { isBackgroundLaunch } from "../tool-outcome";
+
 /**
  * What the upkeep scan (`lib/upkeep/sessions.ts`, `task-cost.ts`) reads from one session JSONL line. Values are the
  * `JSON.parse` values of the kept fields; everything else is dropped so the index stays small. A successful `read` result
@@ -57,6 +59,8 @@ function projectDetails(m: Obj, details: Obj): Obj | undefined {
   const out: Obj = {};
   copy(details, out, ["exitCode", "scriptError"]);
   if (details.stage === "pending") copy(details, out, ["stage", "jobId"]);
+  // A launch is not a result. Do not retain the command labels, PIDs or streams.
+  if (isBackgroundLaunch(m.toolName, details)) out.pendingJob = true;
   if (refusedBy(details.refused)) out.refused = { by: (details.refused as Obj).by };
   if (m.toolName === "bash" && Array.isArray(details.toolCommands)) {
     const commands = projectCommands(details.toolCommands);

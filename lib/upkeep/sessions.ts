@@ -13,6 +13,7 @@ import { createInterface } from "node:readline";
 import { classifyToolError } from "../run-xray";
 import { UsageBatch, type RecordedUsage as Usage } from "../native/workload";
 import { ToolObserver, type ToolObservations } from "./tool-observations";
+import { isDispatchTool, ToolSamples } from "./recurrence";
 import { childObserver, makerCounts, type MakerObservations } from "./maker-observations";
 import { toolNonSuccess } from "../tool-outcome";
 import { maskSecrets as sharedMaskSecrets } from "../session-recall";
@@ -70,7 +71,7 @@ type Entry = {
     credentialId?: unknown;
     toolName?: string;
     isError?: boolean;
-    details?: FinalizeDetails & { toolCommands?: unknown; exitCode?: number; jobs?: FinalizeDelivery[] };
+    details?: FinalizeDetails & { toolCommands?: unknown; exitCode?: number; pendingJob?: boolean; jobs?: FinalizeDelivery[] };
     /** 색인이 성공한 read 결과에만 싣는 저장 JSON 값의 UTF-8 바이트 수와 지문(본문 대신) */
     contentBytes?: number;
     contentHash?: string;
@@ -151,6 +152,7 @@ export type WindowCounts = {
   purposes: Record<string, UsageTotal>;
   models: Record<string, UsageTotal>;
   errorsBySignature: Record<string, number>;
+  toolSamples?: ToolSamples;
   /** 토큰 사용량: 사람 세션 본 요청(`main`), 하위 세션 응답(`child`), 보조 호출(`aux`, model_usage). 세 묶음은 겹치지 않는다. */
   tokens: Record<TokenScope, TokenTally>;
   /** 경과 시간이 기록된 git_finalize·git_integrate 실행(진행 중인 것은 없다) */
@@ -943,7 +945,13 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
   const rangeCounts = ranges.map(() => emptyWindow());
   const windows: [WindowCounts, WindowCounts] = [emptyWindow(), emptyWindow()];
   const splits = new Map<number, SplitCounts>();
-  for (const at of splitAt) if (!splits.has(at)) splits.set(at, { before: emptyWindow(), after: emptyWindow() });
+  for (const at of splitAt) {
+    if (splits.has(at)) continue;
+    const before = emptyWindow(), after = emptyWindow();
+    before.toolSamples = new ToolSamples();
+    after.toolSamples = new ToolSamples();
+    splits.set(at, { before, after });
+  }
   const recentAt = now - RECENT_WINDOW_MS;
   if (!splits.has(recentAt)) splits.set(recentAt, { before: emptyWindow(), after: emptyWindow() });
   const evidence: Record<string, UpkeepEvidence[]> = {};
@@ -1380,7 +1388,10 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
                 pendingTasks.add(block.id);
               }
             }
-            each((w) => w.calls++);
+            each((w) => {
+              w.calls++;
+              if (typeof block.name === "string") w.toolSamples?.call(block.name);
+            });
             calls.set(block.id, {
               name: block.name ?? "", command: block.arguments?.command ?? null, index, targets,
               opens: block.name === "read" ? skillNamesFromPath(block.arguments?.path) : NO_SKILLS,
@@ -1470,7 +1481,7 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
             resultText = (log === null ? null : shakeRegionText(log, Number(shaken[4]), shaken[1])) ?? resultText;
           }
           const args = pendingArgs.get(m.toolCallId);
-          pendingArgs.delete(m.toolCallId);
+          const firstResult = pendingArgs.delete(m.toolCallId);
           // Appended check hints are not the failure signature; retain the actual command failure.
           const text = resultText.replace(/\r?\n\[검사 종료 코드\] 검사와 출력 가공 명령을 함께 실행했다\.[^\n]*(?:\r?\n)?$/u, "");
           let harnessNotice = HARNESS_NOTICE.test(text);
@@ -1482,6 +1493,10 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           }
           const failed = m.isError === true && !INTENDED_ERROR.test(text) && !harnessNotice && classifyToolError(call.name, call.command, text) === "failed";
           observer?.result(m.toolCallId, failed, m.details?.exitCode, text, args);
+          const matched = splitAt.length && firstResult && m.toolName === call.name && time >= call.at && m.details?.stage !== "pending";
+          if (matched && m.isError === false && !nonSuccess && !m.details?.exitCode && !m.details?.pendingJob) {
+            for (const target of call.targets) target.toolSamples?.result(call.name);
+          }
 
           // 스킬 계기판: 세션 합계와, 같은 턴에서 먼저 연 스킬마다 연 뒤 호출로 센다. 성공한 스킬 읽기는 열람이다.
           const totals = sessionTotals[call.index].get(call.path) ?? { calls: 0, failures: 0 };
@@ -1539,7 +1554,8 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
           // A failed command can echo an unlabeled value from credentials in its own arguments.
           const safeResult = call.command && maskSecrets(call.command) !== call.command ? "[가림]" : text;
           // 호출이 일어난 기간(고침 표시 전·후 포함)으로 센다(결과가 경계를 넘어 와도 호출 쪽 묶음).
-          const signature = `${call.name}: ${normalizeError(call.name, safeResult)}`;
+          const cause = normalizeError(call.name, safeResult);
+          const signature = `${call.name}: ${cause}`;
           // An already-running call cannot test a later recovery.
           if (inRequest) {
             const pending = followups.get(signature);
@@ -1550,9 +1566,10 @@ export async function scanSessions(dir: string, now: number, splitAt: readonly n
               else followups.delete(signature);
             }
           }
-          const reject = call.name === "task" || call.name === "maker_route";
+          const reject = isDispatchTool(call.name);
           for (const target of call.targets) {
             target.errors++;
+            if (matched) target.toolSamples?.result(call.name, cause);
             target.errorsBySignature[signature] = (target.errorsBySignature[signature] ?? 0) + 1;
             if (reject) target.rejects++;
           }

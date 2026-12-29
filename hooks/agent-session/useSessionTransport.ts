@@ -14,7 +14,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
   const {
     onAgentEnd, dispatch, agentRunning, setAgentRunning, setBashRunning, setPendingBash, setRetryInfo,
     setContextUsage, setSystemPrompt, isCompacting, setIsCompacting, setCompaction, compactionReasonRef,
-    setAgentPhase, extensionDialogIdRef, deferredExtensionDialogRef, statusEventSeqRef, setExtensionStatuses,
+    setAgentPhase, extensionDialogIdRef, questionSeqRef, statusEventSeqRef, setExtensionStatuses,
     setExtensionWidgets, setQueuedMessages, setSubagents, eventSourceRef, eventSourceSessionIdRef,
     eventConnectionAttemptRef, sessionSnapshotSourceRef, sessionSnapshotEntryIdRef, eventStreamGraceTimerRef,
     eventStreamGraceGenerationRef, eventStreamGraceActiveRef, sessionIdRef, messagesRef, entryIdsRef,
@@ -22,7 +22,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     completionOutcomeRef, completionAssistantRef, completionBaselineRef, completionGenerationRef,
     bashRunningRef, bashRecoveryIdRef, handleAgentEventRef, serverRunStartRef, serverRunAdoptRef,
     contextUsageRequestIdRef, optimisticUserMessageKeyRef, todoSeqRef, applyTodoSnapshot,
-    loadSession, openAbortRef, transcriptMissedRef, clearExtensionDialog,
+    loadSession, openAbortRef, transcriptMissedRef, reconcileQuestions,
   } = ctx;
 
   const cancelEventStreamGrace = useCallback(() => {
@@ -244,8 +244,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
 
       try {
         const stateToken = todoSeqRef.current;
-        const previousDialogId = extensionDialogIdRef.current;
-        const previousDeferred = deferredExtensionDialogRef.current;
+        const questionSeq = questionSeqRef.current;
         const res = await fetch(`/api/agent/${encodeURIComponent(sid)}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const data = await res.json() as { running?: boolean; state?: AgentStateResponse };
@@ -282,15 +281,12 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
           return;
         }
 
-        // A disconnect can outlast grace. Do not apply a slow poll to
-        // dialog state that changed while the request was in flight.
+        // A disconnect can outlast grace. An answer older than the newest question
+        // says nothing about it: keep the stream and ask again.
         const pending = data.running === false ? [] : state?.pendingExtensionUiIds;
-        if (pending && previousDialogId === extensionDialogIdRef.current
-          && previousDeferred === deferredExtensionDialogRef.current) {
-          if (previousDeferred && !pending.includes(previousDeferred.id)) deferredExtensionDialogRef.current = null;
-          if (previousDialogId !== null && !pending.includes(previousDialogId)) clearExtensionDialog(previousDialogId);
-        }
-        if (extensionDialogIdRef.current !== null || pending?.length) {
+        const outdated = questionSeq !== questionSeqRef.current;
+        if (pending && !outdated) reconcileQuestions(pending);
+        if (outdated || extensionDialogIdRef.current !== null || pending?.length) {
           eventStreamGraceTimerRef.current = setTimeout(() => void checkServerIdle(), EVENT_STREAM_IDLE_GRACE_MS);
           return;
         }
@@ -310,7 +306,7 @@ export function useSessionTransport(ctx: SessionStateApi & SessionLoadingApi & S
     };
 
     eventStreamGraceTimerRef.current = setTimeout(() => void checkServerIdle(), EVENT_STREAM_IDLE_GRACE_MS);
-  }, [applyTodoSnapshot, cancelEventStreamGrace, clearExtensionDialog, closeEvents, run, deferredExtensionDialogRef, eventStreamGraceActiveRef, eventStreamGraceGenerationRef, eventStreamGraceTimerRef, extensionDialogIdRef, sessionIdRef, setAgentPhase, setAgentRunning, setCompaction, setIsCompacting, setSubagents, todoSeqRef]);
+  }, [applyTodoSnapshot, cancelEventStreamGrace, reconcileQuestions, closeEvents, run, eventStreamGraceActiveRef, eventStreamGraceGenerationRef, eventStreamGraceTimerRef, extensionDialogIdRef, questionSeqRef, sessionIdRef, setAgentPhase, setAgentRunning, setCompaction, setIsCompacting, setSubagents, todoSeqRef]);
 
   const finishPromptWithoutStream = useCallback(async (sid: string | null = sessionIdRef.current, runId = run.id) => {
     // Bail out before loadSession too: a stale finish for a previous run

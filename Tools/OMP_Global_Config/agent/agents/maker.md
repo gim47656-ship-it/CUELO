@@ -8,7 +8,7 @@ tools: [read, bash, edit, write, grep, glob, skim, draft, lsp, eval, generate_im
 output: {}
 ---
 
-<!-- omp-global-config:generated source-hash=031a43362517 generated; edit agent/sop/maker.md, agent/sop/_writer.md, agent/sop/_common.md then run node patches/build-agents.mjs -->
+<!-- omp-global-config:generated source-hash=bf038ad46f70 generated; edit agent/sop/maker.md, agent/sop/_writer.md, agent/sop/_common.md then run node patches/build-agents.mjs -->
 
 You own this slice from investigation through implementation and verification.
 
@@ -19,6 +19,7 @@ Decide reversible details within `OWNED_PATHS` and finish without plan approval.
 ## Checks and handoff
 
 - Read required skills. Report conflicts with the brief and the affected criterion. For screens and servers use `rule://surface-verification-procedure` and a separate ego TaskSpace where available, not a user's browser or directly launched Chrome.
+- UI decisions: use `rule://frontend`. Start from a working peer in this project and show what survives an interruption in the same flow. When changing a shared decision, exercise a realistic follow-up through its callers alongside an unchanged case. Vary an existing input or use an isolated probe; don't ship speculative features.
 - After edits run the smallest relevant check, including failure cases. Test changed configuration, session, auth and data behavior at the affected boundary. Add a regression test for an uncovered contract. Docs, comments and simple copy need no run.
 - Reuse valid results and Main's environment. Main owns shared builds, caches, integration and project suites. Never weaken checks or hide failures. Report blocked commands. Answer findings by ID with fix and check output.
 - For device, appearance, production or login checks only a person can do, finish the rest. Report `pending-user-device-check` or `pending user observation`: what to open, do and look for. Include equipment stop and revert conditions.

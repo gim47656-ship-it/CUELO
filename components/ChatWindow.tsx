@@ -14,26 +14,25 @@ import type {
   SessionInfo,
   SessionTreeNode,
   SubagentSnapshot,
-  ToolResultMessage,
   UserMessage,
 } from "@/lib/types";
 import { countToolCallBlocks, latestOutputTokensPerSecond, splitAssistantBlockRuns, withAssistantBlocks, type DisplayOptions } from "@/lib/message-display";
 import { attachReplyTranslations } from "@/lib/reply-translation";
 import { renderTranscript } from "@/lib/transcript-plan";
 import { isRunInterrupted } from "@/lib/run-interruption";
-import { isTurnRunning, latestToolCallId, readRunActivity, readTurnProgress } from "@/lib/run-status";
+import { latestToolCallId, readTurnProgress } from "@/lib/run-status";
 import { selectCurrentTodo } from "@/lib/todo-state";
 import { getFileName } from "@/lib/file-paths";
 import { ToolCallRevealContext } from "./tool-call-reveal";
 import { MessageView } from "./MessageView";
 import { AnswerStatusContext, type AnswerStatusContextValue } from "./answer-status/AnswerStatusContext";
 import "./answer-status/answer-status.css";
-import { buildDispatchLedger, placeCompactedDispatch, withCompactedWork } from "@/lib/answer-status/dispatch";
+import { buildDispatchLedger, placeCompactedDispatch } from "@/lib/answer-status/dispatch";
 import { TurnInspector, TurnPeek, TurnSelectionContext, TurnStreamRow, type TurnKey } from "./answer-status/TurnInspector";
 import { useAnswerStatusText } from "./answer-status/i18n";
 import { stripLead } from "./answer-status/WorkFlow";
-import { collectJobNotices, collectPriorCiHeads, collectTurnBlocks, findRequestStart, readTurnSpan, summarizeFinishedTurns, summarizeTurn, type FinishedTurnSummary } from "@/lib/answer-status/turn-summary";
-import { deriveWorkFlow } from "@/lib/answer-status/work-flow";
+import { readTurnSpan, summarizeFinishedTurns, summarizeTurn, type FinishedTurnSummary } from "@/lib/answer-status/turn-summary";
+import { useCurrentWork } from "./answer-status/useCurrentWork";
 import { ChatSearchBar } from "./ChatSearchBar";
 import { QuestionRail, type RailQuestion } from "./QuestionRail";
 import { InterruptedRunNotice } from "./RunStatusBanners";
@@ -387,22 +386,8 @@ function ChatBody({
 
   const { isDragOver, handleDragEnter, handleDragOver, handleDragLeave, handleDrop } = useDragDrop(onDrop);
 
-  // Stable Map identity: `messages` doesn't change during streaming updates
-  // (the streaming message lives in streamState), so memoized MessageViews
-  // skip re-rendering on every message_update event. An inline `new Map()`
-  // here used to defeat MessageView's memo() on each streamed chunk.
-  // Dispatch, verdict and wait records the latest compaction hid come first; only the ledger and
-  // tool results read them. The transcript, input history and search keep `messages`.
-  const workMessages = useMemo(() => withCompactedWork(compactedWork?.messages, messages), [compactedWork, messages]);
-  const toolResultsMap = useMemo(() => {
-    const map = new Map<string, ToolResultMessage>();
-    for (const msg of workMessages) {
-      if (msg.role === "toolResult") {
-        map.set((msg as ToolResultMessage).toolCallId, msg as ToolResultMessage);
-      }
-    }
-    return map;
-  }, [workMessages]);
+  const messageCwd = session?.cwd ?? newSessionCwd ?? undefined;
+  const { workMessages, toolResultsMap, stripRequest, stripFlow, streamingTools, turnRunning, runActivity } = useCurrentWork(state, messageCwd, messages);
   // 답변 안 발주 카드·턴 요약이 읽는 세션 단위 관측(판정·완료 기록). 실시간 스냅샷과 함께 context로 흘린다.
   const dispatchLedger = useMemo(() => buildDispatchLedger(workMessages, toolResultsMap), [workMessages, toolResultsMap]);
   const answerStatus = useMemo<AnswerStatusContextValue>(() => ({
@@ -482,7 +467,6 @@ function ChatBody({
   );
   const finishedOutputRate = useMemo(() => latestOutputTokensPerSecond(messages), [messages]);
   const answerCredential = useMemo(() => latestAnswerCredential(messages, displayModelValue?.provider), [messages, displayModelValue?.provider]);
-  const messageCwd = session?.cwd ?? newSessionCwd ?? undefined;
 
   const availableThinkingLevels = displayModelValue
     ? (modelThinkingLevels[`${displayModelValue.provider}:${displayModelValue.modelId}`] ?? null)
@@ -652,36 +636,6 @@ function ChatBody({
     () => liveRuns.filter((run) => run.kind !== "answer").map((run) => run.blocks),
     [liveRuns],
   );
-  // 실행이 실제로 무언가 하기 시작한 순간 — 답의 글이 흐르거나 도구 호출이 뜬 때 — 한 번만
-  // 착수를 알린다. 재렌더·도구마다 다시 부르지 않고, 새 활동 없이 타이머로 반복하지도 않는다.
-  const streamingAssistant = streamingMessage?.role === "assistant" ? streamingMessage as AssistantMessage : null;
-  // 입력창 위 줄의 작업 단계: 마지막 요청(스티어링으로 끼어든 입력은 앞 요청을 잇는다) 뒤 도구 호출에, 아직 흐르는 답의 도구 호출을 더한다.
-  // 진행 중이면 결과가 오지 않은 호출을 진행 중으로 보고, 멈췄으면 끝난 턴처럼 들어가지 않은 단계를 닫는다. 끝난 요청 카드와 같은 범위다.
-  const stripRequest = useMemo(() => {
-    let lastUser = -1;
-    for (let idx = messages.length - 1; idx >= 0; idx -= 1) {
-      if (messages[idx].role === "user") {
-        lastUser = idx;
-        break;
-      }
-    }
-    const start = lastUser < 0 ? -1 : findRequestStart(messages, lastUser);
-    // 앞선 기록의 공개 CI 성공은 기록이 바뀔 때만 다시 훑는다. 흐르는 답마다 세션 전체를 읽지 않는다. 백그라운드 job의 완료
-    // 통지는 assistant 블록 밖에 기록되므로 그 요청 범위에서 따로 모은다.
-    return {
-      start,
-      blocks: collectTurnBlocks(messages, start + 1, messages.length),
-      priorCiHeads: collectPriorCiHeads(messages, toolResultsMap, start + 1),
-      jobNotices: collectJobNotices(messages, start + 1, messages.length),
-    };
-  }, [messages, toolResultsMap]);
-  // Text and thinking deltas cannot change the workflow. Keep its memo stable until a tool appears.
-  const streamingTools = streamingAssistant?.content?.some((block) => block.type === "toolCall")
-    ? streamingAssistant : null;
-  const stripFlow = useMemo(() => {
-    const blocks = streamingTools ? [...stripRequest.blocks, ...streamingTools.content] : stripRequest.blocks;
-    return deriveWorkFlow(blocks, toolResultsMap, sessionBusy, stripRequest.priorCiHeads, messageCwd, stripRequest.jobNotices);
-  }, [stripRequest, streamingTools, toolResultsMap, sessionBusy, messageCwd]);
   // 실행 중인 요청의 카드. 끝난 요청 카드처럼 답 아래(흐르는 답까지 지난 기록 끝)에 두고, 단계는 입력창 위 줄과 같은 흐름이다.
   // 흐르는 글이 기록으로 넘어가도 카드 위에 있던 자리 그대로라 글이 카드 아래에서 위로 건너뛰지 않는다.
   // 파일·검사·발주는 기록된 호출에서만 센다. 끝나면 사라지고 그 요청의 마지막 답 아래 끝난 카드가 이어받는다.
@@ -736,6 +690,7 @@ function ChatBody({
       toolCallRevealContextProvider: () => widget(ToolCallRevealContext.Provider, { value: onRevealToolCall ?? null }),
       answerStatusContextProvider: () => widget(AnswerStatusContext.Provider, { value: answerStatus }),
       turnInspector: () => widget(TurnInspector, {
+        key: `${currentSessionId}:${shownTurn}`,
         summary: shownSummary,
         live: shownTurn === "live",
         folded: turnInspectorFolded,
@@ -748,13 +703,6 @@ function ChatBody({
   const publishProcessLog = useLiveProcessLog({ streamingMessage, liveProcessRuns, pendingBash, agentRunning, agentPhase, bashRunning, t, onProcessLogChange });
 
   // 입력창 바로 위 실행 상태바. 요청 하나의 시간과 수를 센다: 직접 실행한 셸 명령이나 손으로 시작한 압축에는 앞 요청의 수를 붙이지 않는다.
-  const activeSubagents = subagents.filter((subagent) => subagent.status === "pending" || subagent.status === "running").length;
-  const turnRunning = isTurnRunning({ agentRunning, bashRunning, isCompacting, activeSubagents });
-  const runActivity = readRunActivity({
-    agentRunning, bashRunning, isCompacting, compactionReason: compaction?.reason ?? null,
-    questionOpen: extensionDialog !== null, retrying: retryInfo !== null, activeSubagents,
-    phase: agentPhase, streaming: streamingAssistant?.content ?? null, messages, toolResults: toolResultsMap,
-  });
   const requestFiles = liveTurn?.files ?? (latestTurn === null ? undefined : turnSummaries.get(latestTurn)?.files);
   const turnProgress = useMemo(
     () => readTurnProgress(messages, stripRequest.start, stripRequest.blocks, requestFiles ?? [], compactedWork?.openRequest ?? null),
@@ -983,10 +931,10 @@ function ChatBody({
         stage: stripLead(stripFlow, sessionBusy && turnRunning, st),
         startedAt: turnRunning ? turnProgress.startedAt : isCompacting ? compaction?.startedAt ?? null : pendingBash?.startedAt ?? null,
         counts: turnRunning ? {
-          toolCalls: turnProgress.toolCalls + countToolCallBlocks(streamingTools?.content ?? []),
+          toolCalls: turnProgress.toolCalls + countToolCallBlocks(streamingTools ?? []),
           files: turnProgress.files,
         } : null,
-        onOpen: onRevealToolCall && (() => onRevealToolCall(turnRunning ? latestToolCallId(agentPhase, streamingTools?.content, stripRequest.blocks) : null)),
+        onOpen: onRevealToolCall && (() => onRevealToolCall(turnRunning ? latestToolCallId(agentPhase, streamingTools, stripRequest.blocks) : null)),
       }),
       chatInputElement: () => chatInputElement,
       extensionStatusBar: () => widget(ExtensionStatusBar, { statuses: extensionStatuses }),

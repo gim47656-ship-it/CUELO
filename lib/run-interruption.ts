@@ -10,26 +10,30 @@ import { answerOutcome } from "./run-outcome";
  *
  * - a user prompt with nothing after it,
  * - a tool result the model never answered,
- * - an assistant message without a stop reason, or one that asked for tools
- *   whose results never arrived.
+ * - an assistant message that does not end the run (`answerOutcome` is
+ *   "unknown"): no stop reason, or tools it still had to follow up.
  *
  * A run the user stopped ends with `stopReason: "aborted"` and is not
  * interrupted; an `error` or `length` stop is a finished (failed) turn.
+ * Results can follow the answer that ended the run: the SDK adds placeholders
+ * after an aborted or failed one, and Cursor's are stored after its answer. A
+ * result of a call the completed answer did not make is still unanswered.
  */
 export function isRunInterrupted(messages: readonly (AgentMessage | SdkMessage)[]): boolean {
-  let trailingResult = false;
+  const trailingResults: string[] = [];
   for (let idx = messages.length - 1; idx >= 0; idx--) {
     const message = messages[idx];
     if (message.role === "user") return true;
-    // The SDK can add placeholder results *after* an aborted or failed answer.
-    // Their presence is not evidence that those tools should run again.
     if (message.role === "toolResult") {
-      trailingResult = true;
+      trailingResults.push(message.toolCallId);
       continue;
     }
     if (message.role !== "assistant") continue;
     const outcome = answerOutcome(message);
-    return outcome === "unknown" || (trailingResult && outcome === "completed");
+    if (outcome !== "completed") return outcome === "unknown";
+    // SDK messages name a call's id `id`, stored transcript messages `toolCallId`.
+    const own = new Set(message.content.map((block) => block.type !== "toolCall" ? undefined : "toolCallId" in block ? block.toolCallId : block.id));
+    return trailingResults.some((id) => !own.has(id));
   }
-  return trailingResult;
+  return trailingResults.length > 0;
 }

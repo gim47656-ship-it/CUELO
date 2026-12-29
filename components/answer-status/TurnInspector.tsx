@@ -10,6 +10,8 @@ import { AnswerStatusContext } from "./AnswerStatusContext";
 import { DispatchCard } from "./DispatchCard";
 import { FlowGraph } from "./FlowGraph";
 import { ResultPreview } from "./ResultPreview";
+import { attentionStage, turnLead } from "./status-labels";
+import { decidingStep, RevealInLog } from "./WorkFlow";
 import { useAnswerStatusText, type AnswerStatusTranslate } from "./i18n";
 
 /** A turn in the transcript: its summary position, or `live` for the turn that is still running. */
@@ -32,7 +34,7 @@ export const TurnSelectionContext = createContext<{
 
 /**
  * The counts of a turn, from tool calls, results and the dispatch ledger only; answer text is never read.
- * Unconfirmed = failed or unobserved checks plus Makers that failed, stopped, went unobserved or were not
+ * Unconfirmed = unobserved checks plus Makers that failed, stopped, went unobserved or were not
  * accepted. A shell exit 0 that does not prove the check passed is counted apart as an unconfirmed
  * verdict. A live turn does not count results that have not arrived yet as unconfirmed.
  */
@@ -55,7 +57,7 @@ function useTurnCounts(summary: FinishedTurnSummary, live: boolean) {
   // 같은 명령을 다시 돌렸으면 그 명령의 유효한 결과 하나만 센다. 검사 단계의 맨 위 행과 같은 기준이다.
   const checks = latestChecks(summary.flow.steps);
   const failed = checks.filter((check) => check.outcome === "failed").length;
-  const unconfirmedChecks = checks.filter((check) => check.outcome === "failed" || check.outcome === "unobserved").length;
+  const unconfirmedChecks = checks.filter((check) => check.outcome === "unobserved").length;
   const compoundFailed = checks.filter((check) => check.compound?.failed).length;
   const verdictUnconfirmed = checks.filter((check) => check.outcome === "unverified" && !check.compound?.failed).length;
   const stale = checks.filter((step) => step.stale).length;
@@ -68,21 +70,22 @@ function useTurnCounts(summary: FinishedTurnSummary, live: boolean) {
   // 대화만 숨긴다. 실행 중인 턴은 단계가 생기기 전에는 보이지 않는다.
   const empty = summary.flow.steps.length === 0
     && (live || (summary.files.length === 0 && summary.checks.length === 0 && makers.length === 0 && !summary.remaining?.length));
+  const issue = attentionStage(summary.flow.stages);
   return {
     deliverables, makers, timings, checks, failed, compoundFailed, verdictUnconfirmed, stale, unconfirmed, empty,
-    attention: unconfirmed > 0 || failed > 0 || verdictUnconfirmed > 0 || compoundFailed > 0 || stale > 0,
+    issue,
+    attention: !!issue || !!summary.remaining?.length || unconfirmed > 0 || failed > 0 || verdictUnconfirmed > 0 || compoundFailed > 0 || stale > 0,
   };
 }
 
 type TurnCounts = ReturnType<typeof useTurnCounts>;
 
-/** The one-line form of the counts, in the order the former result card used. */
 function countParts(summary: FinishedTurnSummary, counts: TurnCounts, live: boolean, st: AnswerStatusTranslate): string[] {
-  const parts = [
-    st(summary.files.length === 1 ? "summary.files.one" : "summary.files", { count: summary.files.length }),
-    st(counts.checks.length === 1 ? "summary.checks.one" : "summary.checks", { count: counts.checks.length }),
-  ];
-  if (live) parts.unshift(st("summary.live"));
+  const parts: string[] = [];
+  const lead = turnLead(summary.flow, live, st, counts.issue);
+  if (lead) parts.push(lead);
+  if (summary.files.length) parts.push(st(summary.files.length === 1 ? "summary.files.one" : "summary.files", { count: summary.files.length }));
+  if (counts.checks.length) parts.push(st(counts.checks.length === 1 ? "summary.checks.one" : "summary.checks", { count: counts.checks.length }));
   if (counts.failed > 0) parts.push(st("summary.checksFailed", { count: counts.failed }));
   if (counts.compoundFailed > 0) parts.push(st("summary.compoundFailed", { count: counts.compoundFailed }));
   if (counts.makers.length > 0) parts.push(st(counts.makers.length === 1 ? "summary.makers.one" : "summary.makers", { count: counts.makers.length }));
@@ -283,11 +286,13 @@ function TurnInspectorBody({ summary, live, folded, compactedCalls, onOpenFile, 
     : at !== null
       ? st("turn.heading", { time: new Intl.DateTimeFormat(locale, { hour: "numeric", minute: "2-digit" }).format(new Date(at)) })
       : st("turn.headingUnknown");
+  const lead = turnLead(summary.flow, live, st, counts.issue);
+  const failure = counts.issue?.status === "failed" ? decidingStep(counts.issue) : undefined;
   const metrics: { key: string; label: string; value: number; tone?: "warning" | "danger" }[] = [
     { key: "files", label: st("turn.metric.files"), value: summary.files.length },
     { key: "checks", label: st("turn.metric.checks"), value: counts.checks.length },
-    { key: "remaining", label: st("turn.metric.remaining"), value: summary.remaining?.length ?? 0 },
   ];
+  if (summary.remaining) metrics.push({ key: "remaining", label: st("turn.metric.remaining"), value: summary.remaining.length });
   if (counts.failed > 0) metrics.push({ key: "failed", label: st("turn.metric.failed"), value: counts.failed, tone: "danger" });
   if (counts.unconfirmed > 0) metrics.push({ key: "unconfirmed", label: st("turn.metric.unverified"), value: counts.unconfirmed, tone: "warning" });
   if (counts.verdictUnconfirmed > 0) metrics.push({ key: "verdict", label: st("turn.metric.verdict"), value: counts.verdictUnconfirmed, tone: "warning" });
@@ -297,7 +302,11 @@ function TurnInspectorBody({ summary, live, folded, compactedCalls, onOpenFile, 
   return (
     <div className="turn-inspector" data-live={live ? "" : undefined}>
       <div className="turn-inspector-head">
-        <h3 className="turn-inspector-title">{heading}</h3>
+        <div>
+          <h3 className="turn-inspector-title">{heading}</h3>
+          {lead && <div className="turn-outcome" data-tone={counts.issue?.status}>{lead}</div>}
+        </div>
+        {failure && !("commandKey" in failure) && <RevealInLog toolCallId={failure.toolCallId} label={st("turn.openFailure")} />}
       </div>
       <dl className="turn-metrics" aria-label={st("turn.numbers")}>
         {metrics.map((metric) => (

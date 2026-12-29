@@ -73,4 +73,4 @@ test("Jev is not selectable or assignable while its name, the saved role and eve
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 60_000);

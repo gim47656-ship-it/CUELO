@@ -68,6 +68,7 @@
 
 .turn-inspector-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
@@ -80,6 +81,17 @@
   font-size: 15px;
   font-weight: 650;
 }
+
+.turn-outcome {
+  margin-block-start: 2px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.turn-outcome[data-tone="failed"] { color: var(--danger); }
+.turn-outcome[data-tone="unverified"],
+.turn-outcome[data-tone="unobserved"] { color: var(--warning); }
 
 /* Large figures with a small label under each; tones mark only what needs a look. */
 .turn-metrics {

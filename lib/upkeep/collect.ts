@@ -20,6 +20,7 @@ import {
 import { ciForRevision, deployCutovers, inspectDeploy, type DeployState } from "./deploy";
 import { activeCheckMarks, precisionByRule, type CheckMark } from "./checks";
 import { activeFixMarks, isFixableMetricId } from "./fixes";
+import { toolRecurrence } from "./recurrence";
 import { baselineSection, freezeBaseline, measureMix, measureRange, planBaseline, readBaselineStore, type BaselineContext, type BaselineRecord } from "./baseline";
 import { collectLedgerRanges } from "./ledger-aggregate";
 import { readHandoffs } from "./handoff";
@@ -910,7 +911,9 @@ export async function applyFixMarks(sections: UpkeepSection[], scan: ScanResult,
       const [after, before] = await Promise.all([split(m.id, at, "after"), split(m.id, at, "before")]);
       if (!after) continue;
       // 표시 뒤 기간이 그 행의 최소 표본에 못 미치면 고친 것이 아직 확인되지 않았으므로 정상으로 두지 않는다.
-      const sample = fixSample(m.id, scan.splits.get(at)?.after, ledgerSamples.get(m.id), ctx.now - at);
+      const counts = scan.splits.get(at);
+      const sample = fixSample(m.id, counts?.after, ledgerSamples.get(m.id), ctx.now - at);
+      const recurrence = toolRecurrence(m.id, counts, scan.warnings.length > 0);
       const observing = sample.size < sample.min;
       s.metrics[index] = {
         ...after,
@@ -920,7 +923,8 @@ export async function applyFixMarks(sections: UpkeepSection[], scan: ScanResult,
         evidence: m.evidence,
         fixable: true,
         status: observing ? "unknown" : after.status,
-        note: [observing ? `고침 뒤 관찰 중 (${sample.label} ${sample.size}/최소 ${sample.min}${sample.unit}).` : "", after.note ?? ""].filter(Boolean).join(" ") || undefined,
+        note: [observing ? `고침 뒤 관찰 중 (${sample.label} ${sample.size}/최소 ${sample.min}${sample.unit}).` : "", after.note, recurrence?.note].filter(Boolean).join(" ") || undefined,
+        ...(recurrence?.breakdown ? { breakdown: recurrence.breakdown } : {}),
         fix: {
           markedAt: new Date(at).toISOString(),
           before: before?.current ?? null,

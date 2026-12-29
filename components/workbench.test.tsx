@@ -80,6 +80,8 @@ test("a split-pane status line is read-only; the primary pane offers the work lo
   expect(idle).toContain('<div class="run-status-bar"');
   expect(active).toMatch(/<button[^>]*class="run-status-bar"/);
   expect(active).toContain('class="run-status-stage">check');
+  const failed = renderToStaticMarkup(<I18nProvider><RunStatusBar {...props} activity={{ kind: "failed" }} /></I18nProvider>);
+  expect(failed).toContain("Answer failed");
 });
 
 test("native prose and the full Markdown adapter agree; markup, math, links and complex syntax keep the sanitizer", () => {

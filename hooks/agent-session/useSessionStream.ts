@@ -21,13 +21,13 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
   const {
     setCompactedWork, dispatch, setAgentRunning, setThinkingLevel, setEffectiveThinkingLevel, setRetryInfo,
     setContextUsage, setSystemPrompt, setIsCompacting, setCompactError, setCompactResult, setCompaction,
-    compactionReasonRef, setAgentPhase, setInboxQuestions, extensionDialogIdRef, deferredExtensionDialogRef,
+    compactionReasonRef, setAgentPhase,
     statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setQueuedMessages, setSubagents, dispatchDelivery,
     sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, messagesRef, entryIdsRef, localCommandOutputsRef,
     run, liveToolKeysRef,
     completionOutcomeRef, completionAssistantRef, handleAgentEventRef, setGoalStatus, liveThinkingSessionRef,
     thinkingEventSeqRef, optimisticUserMessageKeyRef, todoSeqRef, applyTodoChange,
-    applyTodoSnapshot, updateMessages, updateEntryIds, loadSession, clearExtensionDialog, addNotice,
+    applyTodoSnapshot, updateMessages, updateEntryIds, loadSession, clearExtensionDialog, reconcileQuestions, addNotice,
     handleExtensionUiRequest, cancelEventStreamGrace, settleUiStage, resetCompletion, notifyAgentEnd,
     scheduleEventStreamClose, refreshContextUsage,
   } = ctx;
@@ -51,14 +51,7 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
             }
           }
         }
-        const pending = event.pendingExtensionUiIds;
-        const id = extensionDialogIdRef.current;
-        if (Array.isArray(pending)) {
-          setInboxQuestions(current => current.some(q => !pending.includes(q.id)) ? current.filter(q => pending.includes(q.id)) : current);
-          const deferred = deferredExtensionDialogRef.current;
-          if (deferred && !pending.includes(deferred.id)) deferredExtensionDialogRef.current = null;
-          if (id !== null && !pending.includes(id)) clearExtensionDialog(id);
-        }
+        if (Array.isArray(event.pendingExtensionUiIds)) reconcileQuestions(event.pendingExtensionUiIds);
         break;
       }
       case "extension_ui_closed":
@@ -399,6 +392,6 @@ export function useSessionStream(ctx: SessionStateApi & SessionLoadingApi & Sess
         handleExtensionUiRequest(event as ExtensionUiRequest, event.replayed === true);
         break;
     }
-  }, [addNotice, applyTodoChange, applyTodoSnapshot, cancelEventStreamGrace, clearExtensionDialog, handleExtensionUiRequest, loadSession, notifyAgentEnd, refreshContextUsage, resetCompletion, scheduleEventStreamClose, settleUiStage, updateEntryIds, updateMessages, run, compactionReasonRef, completionAssistantRef, completionOutcomeRef, deferredExtensionDialogRef, dispatch, dispatchDelivery, entryIdsRef, extensionDialogIdRef, liveThinkingSessionRef, liveToolKeysRef, localCommandOutputsRef, messagesRef, optimisticUserMessageKeyRef, sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, setAgentPhase, setAgentRunning, setCompactError, setCompactResult, setCompactedWork, setCompaction, setContextUsage, setEffectiveThinkingLevel, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setGoalStatus, setInboxQuestions, setIsCompacting, setQueuedMessages, setRetryInfo, setSubagents, setSystemPrompt, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
+  }, [addNotice, applyTodoChange, applyTodoSnapshot, cancelEventStreamGrace, clearExtensionDialog, reconcileQuestions, handleExtensionUiRequest, loadSession, notifyAgentEnd, refreshContextUsage, resetCompletion, scheduleEventStreamClose, settleUiStage, updateEntryIds, updateMessages, run, compactionReasonRef, completionAssistantRef, completionOutcomeRef, dispatch, dispatchDelivery, entryIdsRef, liveThinkingSessionRef, liveToolKeysRef, localCommandOutputsRef, messagesRef, optimisticUserMessageKeyRef, sessionIdRef, sessionGenRef, sessionSnapshotEntryIdRef, setAgentPhase, setAgentRunning, setCompactError, setCompactResult, setCompactedWork, setCompaction, setContextUsage, setEffectiveThinkingLevel, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setGoalStatus, setIsCompacting, setQueuedMessages, setRetryInfo, setSubagents, setSystemPrompt, setThinkingLevel, thinkingEventSeqRef, todoSeqRef]);
   handleAgentEventRef.current = handleAgentEvent;
 }

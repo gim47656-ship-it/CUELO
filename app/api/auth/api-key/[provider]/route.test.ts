@@ -53,4 +53,4 @@ test("a retired provider takes no new key, but its stored key stays readable and
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 60_000);

@@ -753,6 +753,7 @@
  "chat.runStatus.command": "명령 실행 중",
  "chat.runStatus.waitingModel": "모델 응답 대기 중",
  "chat.runStatus.finishing": "마무리 중",
+ "chat.runStatus.failed": "응답 생성 실패",
  "chat.runStatus.toolCalls": "도구 {count}회",
  "chat.runStatus.files": "파일 {count}개",
  "chat.runStatus.open": "작업 과정 열기",

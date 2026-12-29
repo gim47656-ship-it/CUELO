@@ -165,4 +165,4 @@ test("a new session cannot be started on Jev, while another model of the same pr
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 60_000);

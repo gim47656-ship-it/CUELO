@@ -1,5 +1,6 @@
 import type { StudioFrame, StudioMessage, StudioSession, StudioTool } from "@/native/studio/bridge";
-import type { AgentMessage, ExtensionAskDialogQuestion, SessionInfo } from "@/lib/types";
+import type { AgentMessage, ExtensionAskDialogQuestion, SessionInfo, ToolResultMessage } from "@/lib/types";
+import { isBackgroundLaunch, toolNonSuccess } from "@/lib/tool-outcome";
 import type { useI18n } from "@/hooks/useI18n";
 import { attachReplyTranslations } from "@/lib/reply-translation";
 import { getDocumentPromptDisplayText, parseDocumentPrompt } from "@/lib/document-attachments";
@@ -22,6 +23,16 @@ export function rendererError(text: string) {
 export function toolLabel(name: string | undefined, ko: boolean) {
   return name && /^[\w.-]{1,48}$/.test(name) && rendererError(name) === name
     && !/^(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[abp]-)/i.test(name) ? name : ko ? "도구" : "Tool";
+}
+
+/** A job launch is a historical event, not proof it still runs or finished. */
+export function toolRow(message: ToolResultMessage, ko: boolean) {
+  const { toolName, details } = message;
+  const pending = isBackgroundLaunch(toolName, details)
+    || (!!details && typeof details === "object" && "stage" in details && details.stage === "pending");
+  const value = toolNonSuccess(message) ? (ko ? "실패" : "Failed")
+    : pending ? (ko ? "백그라운드로 전환" : "Backgrounded") : (ko ? "완료" : "Completed");
+  return { label: toolLabel(toolName, ko), value };
 }
 
 export function queuedLabel(text: string) {

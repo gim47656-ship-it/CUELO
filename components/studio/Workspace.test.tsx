@@ -285,6 +285,7 @@ test("Studio uses the SDK owner for send, late drafts, streaming, queue, questio
         content: [{ type: "thinking", thinking: "internal" }, { type: "text", text: "live answer" }] } });
     });
     assert.equal(controller.frame.messages.at(-1)?.text, "live answer");
+    assert.match(controller.frame.context ?? "", /^Writing the answer · \/fixture$/);
     assert.doesNotMatch(JSON.stringify(controller.frame), /internal|credentialId/);
     const encode = studioEncoder();
     encode(controller.frame);
@@ -1293,6 +1294,7 @@ test("Rune inspector navigation retains drafts, pages history, guards changed-fi
   try {
     await settle(() => root.render(<Harness advanced={false} />));
     await tick();
+    assert.match(frame().context ?? "", /^Edit done · \/fixture$/);
     emit({ type: "draft", key, text: "in progress" });
     await tool("projects");
     assert.match(text(), /CUELO test/);
@@ -1413,6 +1415,11 @@ test("provider errors remain actionable; only successful file writes appear as p
   assert.deepEqual(activity.files, ["/fixture/done.md"]);
   assert.equal(activity.log[0].value, "Failed");
   assert.doesNotMatch(JSON.stringify(activity), /private data/);
+  const launched = turnActivity([
+    { role: "toolResult", toolCallId: "bg", toolName: "bash", details: { exitCode: 0, backgroundJobs: [{ observeOnly: true, label: "private data" }] }, content: [] },
+  ], session.cwd, false);
+  assert.equal(launched.log[0].value, "Backgrounded");
+  assert.doesNotMatch(JSON.stringify(launched), /private data/);
   const rows = sessionRows([{ ...session, cwd: "/one/dir" }, { ...session, id: "two", cwd: "/two/dir" }], {
     runningSessionIds: new Set(), waitingSessionIds: new Set(), pinnedSessionIds: new Set(), unreadSessionIds: new Set(),
   }, new Map());

@@ -34,6 +34,33 @@ test("names the action in progress", () => {
   assert.deepEqual(read({ messages: [user(1), answered, user(3)] }), { kind: "waitingModel" });
 });
 
+test("says finishing only for an answer that completed the run", () => {
+  const text = { type: "text" as const, text: "끝" };
+  const ended = (ending: Partial<AssistantMessage>, ...content: AssistantContentBlock[]) => ({ ...assistant(2, ...content), ...ending }) as AssistantMessage;
+  const paused = ended({ stopReason: "stop", stopDetails: { type: "pause_turn" } } as Partial<AssistantMessage>, text);
+  for (const unfinished of [paused, ended({}, text)]) {
+    assert.deepEqual(read({ messages: [user(1), unfinished] }), { kind: "waitingModel" });
+  }
+  for (const ending of [{ stopReason: "stop", errorMessage: "broke" }, { stopReason: "length" }, { stopReason: "error" }] as const) {
+    const messages = [user(1), ended(ending, text)];
+    assert.deepEqual(read({ messages }), { kind: "failed" });
+    // What the run does next takes the line over the failure.
+    assert.deepEqual(read({ messages, retrying: true }), { kind: "retrying" });
+    assert.deepEqual(read({ messages, isCompacting: true }), { kind: "compacting", reason: null });
+    assert.deepEqual(read({ messages, phase: running("bash") }), { kind: "tools", names: ["bash"] });
+    assert.deepEqual(read({ messages, phase: null, streaming: [text] }), { kind: "answering" });
+    assert.deepEqual(read({ messages: [...messages, user(3)] }), { kind: "waitingModel" });
+  }
+  // Cursor runs its tools inside the answer and their results follow it.
+  const ranTools = [user(1), ended({ stopReason: "stop" }, call("a", "bash"), text), result("a", "bash")];
+  const toolResults = new Map([["a", result("a", "bash")]]);
+  assert.deepEqual(read({ messages: ranTools, toolResults }), { kind: "finishing" });
+  assert.deepEqual(read({ messages: ranTools, toolResults, retrying: true }), { kind: "retrying" });
+  assert.deepEqual(read({ messages: ranTools.slice(0, 2) }), { kind: "tools", names: ["bash"] });
+  // A call without a closing answer still has to be followed up.
+  assert.deepEqual(read({ messages: [user(1), ended({ stopReason: "stop" }, text, call("a", "bash")), result("a", "bash")], toolResults }), { kind: "waitingModel" });
+});
+
 test("a shell command or compaction started beside running subagents is not the earlier request", () => {
   const idle = { agentRunning: false, bashRunning: false, isCompacting: false, activeSubagents: 1 };
   assert.equal(isTurnRunning(idle), true);

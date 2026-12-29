@@ -22,7 +22,7 @@ import { isUtf8 } from "node:buffer";
 import { ingestPlan } from "../native/records";
 import { projectLine } from "./project";
 
-const INDEX_VERSION = 6;
+const INDEX_VERSION = 7;
 const CHUNK_BYTES = 4 << 20;
 const LINE_SEPARATORS = [Buffer.from("\u2028"), Buffer.from("\u2029")];
 

@@ -9,6 +9,7 @@ import { FlowMotionToggle, useFlowMotionPaused } from "./flow-motion";
 import { MakerRunFlow, MakerStatusPair, VERDICT_LABEL } from "./DispatchCard";
 import { useAnswerStatusText, type AnswerStatusTranslate } from "./i18n";
 import { elapsedText } from "./SubagentProgress";
+import { attentionStage } from "./status-labels";
 import { EarlierAttempts, StageNode, StageRows, StageWord, stageLook } from "./WorkFlow";
 
 /** 그래프에서 고를 수 있는 노드: 단계, Maker 하나, 변경 파일 묶음, 변경 문서 묶음. */
@@ -46,8 +47,7 @@ function defaultNode(flow: WorkFlow, fileCount: number): NodeKey | null {
   const selectable = flow.stages.filter((view) => stageHasDetail(view, flow, fileCount));
   const loop = flow.loops[flow.loops.length - 1];
   const pick = (flow.next?.returning && loop ? selectable.find((view) => view.stage === loop.from) : undefined)
-    ?? selectable.find((view) => view.status === "failed")
-    ?? selectable.find((view) => view.status === "unverified" || view.status === "stale")
+    ?? attentionStage(selectable)
     ?? selectable.findLast((view) => view.status !== "notNeeded" && view.status !== "skipped")
     ?? selectable[selectable.length - 1];
   if (pick) return `stage:${pick.stage}`;

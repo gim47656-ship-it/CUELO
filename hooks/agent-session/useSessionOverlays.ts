@@ -13,7 +13,7 @@ import type { SessionLoadingApi } from "./useSessionLoading";
 export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
   const {
     onAttentionNeeded, dispatchNotice, setExtensionDialog, setInboxQuestions, extensionDialogIdRef,
-    deferredExtensionDialogRef, setExtensionResponse, extensionResponseRef, setExtensionCustomUi,
+    deferredExtensionDialogRef, questionSeqRef, setExtensionResponse, extensionResponseRef, setExtensionCustomUi,
     statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, sessionIdRef, messagesRef, entryIdsRef, localCommandOutputsRef,
     updateMessages, updateEntryIds, opts,
   } = ctx;
@@ -40,6 +40,16 @@ export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
       setExtensionResponse(null);
     }
   }, [showExtensionDialog, deferredExtensionDialogRef, extensionDialogIdRef, extensionResponseRef, setExtensionDialog, setExtensionResponse, setInboxQuestions]);
+
+  /** Drops every question the server no longer waits on: one closed while this view was not listening. */
+  const reconcileQuestions = useCallback((pending: readonly string[]) => {
+    setInboxQuestions(current => current.some(q => !pending.includes(q.id)) ? current.filter(q => pending.includes(q.id)) : current);
+    // The deferred one goes first, so closing the shown dialog does not bring it up.
+    const deferred = deferredExtensionDialogRef.current;
+    if (deferred && !pending.includes(deferred.id)) deferredExtensionDialogRef.current = null;
+    const id = extensionDialogIdRef.current;
+    if (id !== null && !pending.includes(id)) clearExtensionDialog(id);
+  }, [clearExtensionDialog, deferredExtensionDialogRef, extensionDialogIdRef, setInboxQuestions]);
 
   const respondToExtensionUi = useCallback(async (
     request: ExtensionUiDialogRequest,
@@ -144,6 +154,7 @@ export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
     }
 
     if (request.method === "form" && request.background) {
+      questionSeqRef.current += 1;
       setInboxQuestions(current => current.some(q => q.id === request.id) ? current : [...current, request]);
       return;
     }
@@ -158,6 +169,7 @@ export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
       case "ask":
       case "form":
       case "plan_review": {
+        questionSeqRef.current += 1;
         const previousId = extensionDialogIdRef.current;
         const action = workbench().dialog(previousId !== null, previousId === request.id, replayed);
         if (!action) break;
@@ -212,10 +224,10 @@ export function useSessionOverlays(ctx: SessionStateApi & SessionLoadingApi) {
         });
         break;
     }
-  }, [addNotice, clearExtensionDialog, onAttentionNeeded, chatInputRef, showExtensionDialog, deferredExtensionDialogRef, extensionDialogIdRef, setExtensionCustomUi, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setInboxQuestions]);
+  }, [addNotice, clearExtensionDialog, onAttentionNeeded, chatInputRef, showExtensionDialog, deferredExtensionDialogRef, extensionDialogIdRef, questionSeqRef, setExtensionCustomUi, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setInboxQuestions]);
 
   return {
-    clearExtensionDialog, respondToExtensionUi, respondToInbox, sendExtensionCustomInput, addNotice,
+    clearExtensionDialog, reconcileQuestions, respondToExtensionUi, respondToInbox, sendExtensionCustomInput, addNotice,
     appendCommandOutput, handleExtensionUiRequest,
   };
 }

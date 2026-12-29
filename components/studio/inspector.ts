@@ -4,8 +4,7 @@ import { accountWindows, cacheHitPercent, latestAnswerCredential, sessionUsageRe
 import type { UsageReport } from "@/lib/hanse-resource-client";
 import { extractTurnWrittenFiles } from "@/lib/turn-written-files";
 import { safeChange } from "./changes";
-import { toolLabel } from "./projection";
-import { toolNonSuccess } from "@/lib/tool-outcome";
+import { toolRow } from "./projection";
 import type { AgentMessage, ToolResultMessage } from "@/lib/types";
 import type { StudioFrame } from "@/native/studio/bridge";
 import type { Agent } from "./session";
@@ -58,8 +57,7 @@ export function turnActivity(messages: readonly AgentMessage[], cwd: string | un
     if (message.role === "user") break;
     if (message.role === "toolResult") {
       results.set(message.toolCallId, message);
-      if (log.length < 4) log.push({ label: toolLabel(message.toolName, ko),
-        value: toolNonSuccess(message) ? (ko ? "실패" : "Failed") : (ko ? "완료" : "Completed"), tool: "log" });
+      if (log.length < 4) log.push({ ...toolRow(message, ko), tool: "log" });
     } else if (message.role === "assistant" && files.size < 16 && Array.isArray(message.content)) {
       for (const item of extractTurnWrittenFiles(message.content, results, cwd)) {
         if (safeChange(cwd, item.filePath)) files.add(item.filePath);
@@ -75,7 +73,7 @@ export function turnActivity(messages: readonly AgentMessage[], cwd: string | un
 }
 
 export function useStudioInspector(state: Agent | null, catalog: ReturnType<typeof useStudioCommands>,
-  activity: ReturnType<typeof turnActivity>, reports: readonly UsageReport[] | undefined, ko: boolean) {
+  activity: ReturnType<typeof turnActivity>, reports: readonly UsageReport[] | undefined, ko: boolean, progress: string) {
   const { model, provider, preset, branch, branchCount, effort, hasModels } = catalog;
   const messages = state?.messages;
   const windows = useMemo(() => {
@@ -106,13 +104,7 @@ export function useStudioInspector(state: Agent | null, catalog: ReturnType<type
   if (!state.isNew && windows.weekly) usageRows.push({ label: ko ? "주간 잔여량" : "Week remaining", value: `${windows.weekly.percent}%`, tool: "resource" });
   if (usageRows.length) inspector.push({ title: ko ? "사용량" : "Usage", rows: usageRows });
   const live: Row[] = [];
-  if (state.agentPhase?.kind === "running_tools") {
-    for (const tool of state.agentPhase.tools.slice(0, 3)) live.push({ label: toolLabel(tool.name, ko), value: ko ? "실행 중" : "Running", tool: "log" });
-  } else if (state.bashRunning || state.agentPhase?.kind === "running_command") {
-    live.push({ label: ko ? "명령 실행 중" : "Running command", tool: "log" });
-  } else if (state.agentRunning) {
-    live.push({ label: state.streamState.streamingMessage ? (ko ? "응답 작성 중" : "Writing reply") : (ko ? "모델 대기 중" : "Waiting for model"), tool: "log" });
-  }
+  if (progress) live.push({ label: progress, tool: "log" });
   const workers = state.subagents.filter(worker => worker.status === "running");
   if (workers.length) live.push({ label: ko ? "실행 중인 서브에이전트" : "Active subagents", value: String(workers.length), tool: "subagents" });
   if (live.length || activity.log.length) inspector.push({ title: ko ? "이번 턴 로그" : "Turn log", rows: [...live, ...activity.log] });

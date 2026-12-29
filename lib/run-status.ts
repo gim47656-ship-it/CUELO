@@ -1,6 +1,7 @@
 import type { AgentPhase } from "@/hooks/agent-session/types";
 import { readTurnSpan } from "./answer-status/turn-summary";
 import { countToolCallBlocks } from "./message-display";
+import { answerOutcome } from "./run-outcome";
 import type { WrittenFile } from "./turn-written-files";
 import type { AgentMessage, AssistantContentBlock, AssistantMessage, OpenRequestEvidence, ToolCallContent, ToolResultMessage } from "./types";
 
@@ -12,8 +13,8 @@ export type RunActivity =
   | { kind: "tools"; names: string[] }
   /** The model is still writing this call's arguments. */
   | { kind: "preparing"; name: string }
-  /** `finishing`: the answer is complete and the run is settling; no model call is pending. */
-  | { kind: "thinking" | "answering" | "command" | "retrying" | "waitingModel" | "finishing" };
+  /** `finishing`, `failed`: the answer completed or failed and the run is settling; no model call is known to be pending. */
+  | { kind: "thinking" | "answering" | "command" | "retrying" | "waitingModel" | "finishing" | "failed" };
 
 export interface RunActivityInput {
   agentRunning: boolean;
@@ -68,10 +69,9 @@ export function readRunActivity(input: RunActivityInput): RunActivity | null {
   // A reloaded view learns that the run is live but gets no start event for a tool already in flight, so
   // the calls of the newest answer that have no result yet are what names it.
   const answer = trailingAnswer(input.messages);
-  const calls = (answer?.content ?? []).filter(isToolCall);
   const names = phase?.kind === "running_tools"
     ? phase.tools.map((tool) => tool.name)
-    : calls.filter((call) => !input.toolResults.has(call.toolCallId)).map((call) => call.toolName);
+    : (answer?.content ?? []).filter(isToolCall).filter((call) => !input.toolResults.has(call.toolCallId)).map((call) => call.toolName);
   if (names.includes("ask")) return { kind: "question" };
   // `task` and `wait` only hold the turn open; the work is the subagents'.
   if (activeSubagents > 0 && names.length > 0 && names.every((name) => name === "task" || name === "wait")) {
@@ -79,7 +79,8 @@ export function readRunActivity(input: RunActivityInput): RunActivity | null {
   }
   if (names.length > 0) return { kind: "tools", names };
   if (input.retrying) return { kind: "retrying" };
-  return { kind: answer?.stopReason === "stop" && calls.length === 0 ? "finishing" : "waitingModel" };
+  const outcome = answer && answerOutcome(answer);
+  return { kind: outcome === "completed" ? "finishing" : outcome === "failed" ? "failed" : "waitingModel" };
 }
 
 export interface TurnProgress {

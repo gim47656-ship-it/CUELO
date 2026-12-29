@@ -6,6 +6,7 @@ import { resolveLocalFilePath } from "@/lib/file-links";
 import { getRelativeFilePath } from "@/lib/file-paths";
 import type { AssistantContentBlock, ToolCallContent, ToolResultMessage } from "@/lib/types";
 import { reduceFlow, RunEvidence, shellEvidence, type FlowEntry, type ShellEvidence } from "@/lib/native/evidence";
+import { ReleaseEvidence } from "./release-evidence";
 
 /**
  * 한 턴의 작업 흐름: 조사 → 수정 → 검사 → 교차리뷰 → 커밋·푸시 → CI → 배포 단계마다 무슨 일이 있었는지,
@@ -209,10 +210,10 @@ function isDocFile(file: string): boolean {
 }
 
 /**
- * 실행에 쓰이지 않는다고 정해진 작업 기록: `doc/history/` 아래와 `HANDOFF.md`. 다른 문서(AGENTS·규칙·skill·프롬프트·README 등)는
- * 빌드·실행 입력일 수 있어 기록이 아니다.
+ * 실행에 쓰이지 않는 작업 기록: `doc/history/` 아래, 그 기록만 연결한 색인 변경과 `HANDOFF.md`.
+ * 그 밖의 문서는 빌드·실행 입력일 수 있다.
  */
-function isWorkRecordFile(file: string, cwd: string | undefined): boolean {
+function isWorkRecordFile(file: string, cwd: string | undefined, diff: unknown): boolean {
   // 위로 올라가는 원 경로는 정규화해서 작업 기록으로 승격하지 않는다.
   if (file.split(/[\\/]/).includes("..")) return false;
   const base = cwd ? resolveLocalFilePath(cwd) ?? cwd : undefined;
@@ -220,6 +221,10 @@ function isWorkRecordFile(file: string, cwd: string | undefined): boolean {
   // 작업 폴더 밖이거나, 절대 경로를 상대화할 폴더를 모르면 기록이라고 단정하지 않는다.
   if (/^[\\/]/.test(own) || /^[a-zA-Z]:[\\/]/.test(own)) return false;
   const segments = own.split(/[\\/]/).filter((segment) => segment !== "" && segment !== ".");
+  if (segments.join("/") === "doc/README.md" && typeof diff === "string") {
+    const changed = diff.split("\n").filter(line => /^[+-]/.test(line));
+    return changed.length > 0 && changed.every(line => /^[+-]\d+\|-\s+[^|]*\]\(history\/[^()]+\)$/.test(line));
+  }
   return segments.at(-1) === "HANDOFF.md"
     || (segments[0] === "doc" && segments[1] === "history" && segments.length > 2);
 }
@@ -228,7 +233,8 @@ function isWorkRecordFile(file: string, cwd: string | undefined): boolean {
 function isRecordOnlyEdit(block: ToolCallContent, result: ToolResultMessage | undefined, cwd: string | undefined): boolean {
   if (!result || !(isWriteToolName(block.toolName) || isEditToolName(block.toolName))) return false;
   const paths = readTouchedPaths(block.input, result);
-  return paths.length > 0 && paths.every((path) => isWorkRecordFile(path, cwd));
+  const diff = paths.length === 1 ? (result.details as { diff?: unknown } | undefined)?.diff : undefined;
+  return paths.length > 0 && paths.every((path) => isWorkRecordFile(path, cwd, diff));
 }
 
 export type WorkStep = PlainStep | CommandStep | ReviewStep | CommitStep;
@@ -819,6 +825,8 @@ export function requestEvidence(blocks: readonly AssistantContentBlock[], result
 function readFlow(blocks: readonly AssistantContentBlock[], toolResults: ReadonlyMap<string, ToolResultMessage>,
   live: boolean, priorCiHeads: readonly CiSuccessHead[], cwd: string | undefined, jobNotices: readonly JobNotice[], checks?: CheckRun[]): WorkFlow {
   let trail: RunEvidence | undefined;
+  let release: ReleaseEvidence | undefined;
+  let commit: string | null = null;
   let firstDeploy = Infinity;
   const list = Array.isArray(blocks) ? blocks : [];
   const launches: ReadonlyMap<string, ToolResultMessage> = toolResults instanceof Map ? toolResults : new Map();
@@ -829,9 +837,15 @@ function readFlow(blocks: readonly AssistantContentBlock[], toolResults: Readonl
     const result = results.get(block.toolCallId);
     const command = readBashCommand(block);
     if (command === null) {
+      if (release && result && block.toolName === "wait") release.wait(result);
       const step = readStep(block, result, live, cwd);
+      if (step?.stage === "commit" && step.outcome === "done") commit = step.commit;
+      if (step?.stage === "edit" && step.outcome === "done" && !step.recordOnly && !step.dispatch) commit = null;
       if (step) read.push({ step, order });
       return;
+    }
+    if (result && (command.includes("watch-ci.mjs") || command.includes("updates/apply") || (release && command.includes("cuelo-cloud-update/")))) {
+      (release ??= new ReleaseEvidence(live)).observe(command, result, order, commit, recordedExit(result), () => resultText(result));
     }
     const analysis = judgeCommand(command, result, true);
     if (checks) {
@@ -848,6 +862,7 @@ function readFlow(blocks: readonly AssistantContentBlock[], toolResults: Readonl
     }
     if (analysis.github) observeRuns(trail ??= new RunEvidence(), command, result, order, analysis.github);
     for (const step of readShellSteps(block, result, live, cwd, command, analysis)) {
+      if (step.stage === "commit" && step.outcome === "done") commit = step.commit;
       // 백그라운드로 넘어간 뒤 완료 기록이 없는 검사는 결과가 빠진 것이 아니라 job의 끝이 기록되지 않은 것이다.
       const launch = result ? undefined : launches.get(block.toolCallId);
       if (step.stage === "check" && step.reason === "noResult" && launch && launchedJob(launch)) step.reason = "noCompletion";
@@ -868,5 +883,11 @@ function readFlow(blocks: readonly AssistantContentBlock[], toolResults: Readonl
     const wall = details && typeof details === "object" && "wallTimeMs" in details && typeof details.wallTimeMs === "number" ? details.wallTimeMs : 0;
     return { at: typeof launch?.timestamp === "number" ? launch.timestamp : NaN, wall };
   }) ?? null;
+  // These are not `gh run`/Linux update commands. Merge only after native
+  // linking so an unrelated shell query or READY line cannot judge them.
+  if (release?.entries.length) {
+    read.push(...release.entries);
+    read.sort((a, b) => a.order - b.order);
+  }
   return reduceFlow(read, live, publication, WORK_STAGES, checkIdentity);
 }
