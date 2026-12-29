@@ -26,7 +26,7 @@ import type { UpkeepEvidence } from "./types";
 import { openSessionIndex, sessionIndexPath } from "../session-index";
 import { getAgentDir, getSessionsDir } from "@oh-my-pi/pi-utils";
 import { emptyFirstPass, emptyPlanHolds, FileSignals, isRealRequest, type FirstPassCounts, type PlanHoldCounts } from "./review-signals";
-import type { DeployCutover } from "./deploy";
+import type { DeployCutover } from "../deployment-history";
 
 const DAY_MS = 86_400_000;
 const YIELD_EVERY_MS = 8;

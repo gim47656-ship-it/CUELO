@@ -185,9 +185,8 @@ export interface RunSummary {
   /** 이 run의 구성 서명. Experiment Lab의 묶음 키와 같은 규칙이다. 하네스는 들어가지 않는다. */
   configSignature: string;
   /**
-   * run 시작 시각에 설치돼 있던 CUELO 하네스 revision(40자 commit). WSL 갱신 기록
-   * (`START old=`·`READY`·`ROLLED_BACK`·`ROLLBACK_FAILED`)으로만 정하며, 첫 기록 이전·기록 밖에서
-   * 바뀐 구간·기록이 없는 PC는 `null`(unknown)이다. 추정하지 않는다.
+   * run 시작 시각에 설치돼 있던 하네스의 40자 커밋. PC 갱신 기록 또는 클라우드의
+   * 갱신 기록과 요청별 완료 결과로 확인한다. 기록 이전이거나 바뀐 시각을 알 수 없으면 null이다.
    */
   harnessRevision: string | null;
 }

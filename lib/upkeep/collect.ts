@@ -17,7 +17,9 @@ import {
   INCIDENT_FLOOR, MODEL_COST_FLOOR_USD, NUDGE_WATCH_PER_100, NUDGE_PROBLEM_PER_100,
   REWRITE_WATCH_SHARE, REWRITE_PROBLEM_SHARE, REWRITE_WATCH_USD, REWRITE_PROBLEM_USD, criterionIdForMetric,
 } from "./criteria";
-import { ciForRevision, deployCutovers, inspectDeploy, type DeployState } from "./deploy";
+import { readDeploymentHistory } from "../deployment-history";
+import { inspectDeploy, type DeployState } from "./deploy";
+import { ciForRevision } from "./revision-ci";
 import { activeCheckMarks, precisionByRule, type CheckMark } from "./checks";
 import { activeFixMarks, isFixableMetricId } from "./fixes";
 import { toolRecurrence } from "./recurrence";
@@ -1005,8 +1007,8 @@ async function buildReport(): Promise<UpkeepReport> {
   const handoffs = readHandoffs(repo, new Date(start));
   const marks = activeFixMarks(agentDir, start - 7 * DAY_MS);
   const checks = activeCheckMarks(agentDir, start);
-  // 배포 교체 구간은 세션 스캔이 다시 쓰기를 배포 몫으로 가를 때 쓰므로 먼저 읽는다(로그 몇십 개, 짧다).
-  const deployLogs = await deployCutovers(agentDir);
+  // 교체 구간, 현재 설치판과 기준 구간은 한 번 읽은 같은 배포 기록으로 판단한다.
+  const deployLogs = await readDeploymentHistory(agentDir);
   // 안정 기준 대비: 기준 구간(고정 전)과 그 뒤 현재 구간을 같은 세션 스캔·원장 읽기로 함께 센다.
   let baselineRecord: BaselineRecord | null = null;
   const baselineWarnings: string[] = [];
@@ -1021,7 +1023,7 @@ async function buildReport(): Promise<UpkeepReport> {
   const rangeIndex = (range: { from: number; to: number } | null) => (range ? ranges.indexOf(range) : -1);
   const [scan, deploy, skills, ledgerRanges] = await Promise.all([
     scanSessions(getSessionsDir(agentDir), start, Object.values(marks), deployLogs.cutovers, false, ranges),
-    inspectDeploy(agentDir, repo),
+    inspectDeploy(deployLogs, repo),
     installedSkills(agentDir),
     ranges.length ? collectLedgerRanges(agentDir, ranges) : Promise.resolve([]),
   ]);
@@ -1066,7 +1068,7 @@ async function buildReport(): Promise<UpkeepReport> {
         if (outside) {
           record = freezeBaseline(agentDir, plan, null, measureMix(scan.windows[1], 0), start, "기준 구간이 세션 스캔 범위(최근 14일) 밖으로 밀린 뒤에야 고정하게 되어 값을 잴 수 없었습니다") ?? record;
         } else if (base && ledgerRanges && !scan.warnings.length) {
-          const ci = repo ? await ciForRevision(repo, record.privateSha) : null;
+          const ci = repo ? await ciForRevision(repo, record.privateSha, record.publicSha) : null;
           if (ci) record = freezeBaseline(agentDir, plan, measureRange({ ...base, ci }), measureMix(base.counts, base.makers), start) ?? record;
           else baselineWarnings.push("기준판 리비전의 CI를 조회하지 못해 기준선 고정을 다음 보고서로 미룹니다.");
         }

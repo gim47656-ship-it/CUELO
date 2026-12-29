@@ -20,11 +20,11 @@ import {
   listExperiments,
   listRuns,
   median,
-  parseHarnessDeployLog,
   parseTaskRoleMap,
   pickBottlenecks,
   unionCoverageMs,
 } from "./run-xray";
+import { readDeploymentHistory } from "./deployment-history";
 import { parseExperimentResponse } from "./hanse-efficiency-client";
 
 /** Narrows a lookup the test expects to hit; a miss fails with the label. */
@@ -252,25 +252,47 @@ const REV_A = "a".repeat(40);
 const REV_B = "b".repeat(40);
 const REV_C = "c".repeat(40);
 
-test("갱신 기록은 단계 줄만 읽고 빌드 출력·미리 빌드 실패는 사건으로 세지 않는다", () => {
-  const events = parseHarnessDeployLog([
-    `2026-10-10T02:31:16Z START old=${REV_A} target=${REV_B} distro=Ubuntu`,
-    "2026-10-10T02:31:16Z HOLD pid=1918",
-    "  READY 이건 빌드 출력이다",
-    "2026-10-10T02:38:00Z FAIL prebuild of bbbbbbbbbbbb; the running version is unchanged",
-    `2026-10-10T02:48:54Z READY ${REV_B} OK   web 127.0.0.1 GET /x -> 200 OK`,
-    `2026-10-10T03:00:00Z ROLLED_BACK ${REV_B}`,
-    `2026-10-10T04:00:00Z ROLLBACK_FAILED ${REV_C}`,
-    "2026-10-10T05:00:00Z START old= target=x",
-  ].join("\n"));
-  assert.deepEqual(events.map((event) => [event.kind, event.revision]), [
-    ["start", REV_A],
-    ["ready", REV_B],
-    ["rolled-back", REV_B],
-    ["rollback-failed", null],
-    ["start", null],
-  ]);
-  assert.equal(events[1].at, Date.parse("2026-10-10T02:48:54Z"));
+test("PC의 배포판, 교체 구간과 하네스는 같은 단계 기록을 따르고 빌드 출력은 무시한다", async () => {
+  const root = mkdtempSync(join(tmpdir(), "deploy-history-"));
+  try {
+    const agent = join(root, "agent");
+    const dir = join(root, "wsl-update");
+    mkdirSync(dir);
+    const log = join(dir, "20261010T023116Z.log");
+    writeFileSync(log, [
+      `2026-10-10T02:31:16Z START old=${REV_A} target=${REV_B} distro=Ubuntu`,
+      "2026-10-10T02:31:16Z HOLD pid=1918",
+      "2026-10-10T02:38:00Z FAIL prebuild of bbbbbbbbbbbb; the running version is unchanged",
+    ].join("\n"));
+    const next = join(dir, "20261010T024000Z.log");
+    writeFileSync(next, [
+      `2026-10-10T02:40:00Z START old=${REV_A} target=${REV_B}`,
+      "2026-10-10T02:48:00Z DRAINED active=0",
+      `2026-10-10T02:48:54Z READY ${REV_B} OK   web 127.0.0.1 GET /x -> 200 OK`,
+      `  READY ${REV_C}`,
+    ].join("\n"));
+    const ready = { revision: REV_B, at: Date.parse("2026-10-10T02:48:54Z") };
+    const installed = await readDeploymentHistory(agent);
+    assert.deepEqual(installed.current, ready);
+    assert.deepEqual(installed.ready, [ready]);
+    assert.deepEqual(installed.cutovers, [{ from: Date.parse("2026-10-10T02:48:00Z"), to: ready.at }]);
+    assert.equal(installed.coveredFrom, Date.parse("2026-10-10T02:31:16Z"));
+    const attempt = join(dir, "20261010T025900Z.log");
+    writeFileSync(attempt, `2026-10-10T02:59:00Z START old=${REV_B} target=${REV_C}\n2026-10-10T03:00:00Z ROLLED_BACK ${REV_B}`);
+    const rolledBack = await readDeploymentHistory(agent);
+    assert.deepEqual(rolledBack.current, ready);
+    assert.equal(rolledBack.cutovers[1].from, Date.parse("2026-10-10T02:59:00Z"));
+    assert.deepEqual(rolledBack.events.map(event => [event.kind, event.revision]), [
+      ["start", REV_A], ["start", REV_A], ["ready", REV_B], ["start", REV_B], ["rolled-back", REV_B],
+    ]);
+    writeFileSync(attempt, `2026-10-10T04:00:00Z ROLLBACK_FAILED ${REV_C}\n2026-10-10T05:00:00Z START old= target=x`);
+    const failed = await readDeploymentHistory(agent);
+    assert.equal(failed.current, null);
+    assert.deepEqual(failed.ready, [ready]);
+    assert.deepEqual(failed.events.slice(-2).map(event => [event.kind, event.revision]), [["rollback-failed", null], ["start", null]]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("첫 기록 이전은 unknown이고 READY 시각과 같은 run부터 새 revision이다", () => {
@@ -753,7 +775,11 @@ function fixtureTest(name: string, body: () => void | Promise<void>) {
     const home = mkdtempSync(join(tmpdir(), "run-xray-"));
     try {
       const result = spawnSync(process.execPath, ["run", fileURLToPath(import.meta.url)], {
-        env: { ...process.env, RUN_XRAY_CASE: name, HOME: home, USERPROFILE: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: BUN_CACHE },
+        env: {
+          ...process.env, RUN_XRAY_CASE: name, HOME: home, USERPROFILE: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: BUN_CACHE,
+          // 별도 프로필을 선택해도 하네스 기록은 stats.db 옆에 있다.
+          PI_CODING_AGENT_DIR: join(home, "profile", "agent"),
+        },
         encoding: "utf8",
         timeout: 60_000,
       });

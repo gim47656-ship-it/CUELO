@@ -203,6 +203,8 @@ async function createTrackedFilePatch(
     : [relativePath];
   try {
     return await git(executor, repositoryRoot, [
+      // Both paths came from status. A route such as [id] must not match its sibling i.
+      "--literal-pathspecs",
       "diff",
       "--no-color",
       "--no-ext-diff",

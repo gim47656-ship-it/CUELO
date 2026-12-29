@@ -17,9 +17,10 @@ import { RunBatch, failureKind, messageWindows, roleSegments, sortedCoverage, ty
 import { openStatsDb, PARENT_TRANSCRIPT_RE } from "./annual-stats";
 import { syncAllSessions } from "@oh-my-pi/omp-stats/aggregator";
 import { closeDb } from "@oh-my-pi/omp-stats/db";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { readDeploymentHistory, type HarnessDeployEvent } from "./deployment-history";
 import { toolNonSuccess, type ToolNonSuccess } from "./tool-outcome";
 import { readSpawnBrief } from "./harness-contracts/spawn-brief.mjs";
 import {
@@ -165,47 +166,10 @@ function setLabel(values: string[]): string | null {
   return values.length === 1 ? values[0] : `{${values.join(",")}}`;
 }
 
-/** CUELO WSL 갱신 기록에서 하네스 revision을 정하는 데 쓰는 줄 하나. */
-export interface HarnessDeployEvent {
-  at: number;
-  kind: "start" | "ready" | "rolled-back" | "rollback-failed";
-  /** `start`는 갱신 전에 돌던 revision, 나머지는 그 시각부터 도는 revision. 알 수 없으면 `null`. */
-  revision: string | null;
-}
-
 /** `from`부터 다음 구간 시작 전까지 설치돼 있던 revision. `null`은 unknown이다. */
 export interface HarnessSegment {
   from: number;
   revision: string | null;
-}
-
-const DEPLOY_LINE_RE =
-  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z) (START old=(\S*)|READY ([0-9a-f]{40})|ROLLED_BACK ([0-9a-f]{40})|ROLLBACK_FAILED)(?:\s|$)/;
-const REVISION_RE = /^[0-9a-f]{40}$/;
-
-/**
- * 갱신 스크립트(`Tools/CUELO_Setup/linux/update.sh`)가 `say`로 남긴 줄만 읽는다. 형식은
- * `<UTC ISO 초> <단계> ...`이며 빌드 출력처럼 다른 줄은 건너뛴다. 미리 빌드 실패(`FAIL prebuild`)는
- * 실행 중인 버전을 바꾸지 않으므로 사건이 아니다.
- */
-export function parseHarnessDeployLog(text: string): HarnessDeployEvent[] {
-  const events: HarnessDeployEvent[] = [];
-  for (const line of text.split("\n")) {
-    const match = DEPLOY_LINE_RE.exec(line);
-    if (!match) continue;
-    const at = Date.parse(match[1]);
-    if (!Number.isFinite(at)) continue;
-    if (match[3] !== undefined) {
-      events.push({ at, kind: "start", revision: REVISION_RE.test(match[3]) ? match[3] : null });
-    } else if (match[4] !== undefined) {
-      events.push({ at, kind: "ready", revision: match[4] });
-    } else if (match[5] !== undefined) {
-      events.push({ at, kind: "rolled-back", revision: match[5] });
-    } else {
-      events.push({ at, kind: "rollback-failed", revision: null });
-    }
-  }
-  return events;
 }
 
 /**
@@ -538,41 +502,10 @@ interface UserRow {
   timestamp: number;
 }
 
-
-/** 갱신 기록 파일별 파싱 결과. 끝난 갱신의 기록은 바뀌지 않으므로 크기·수정 시각이 같으면 다시 읽지 않는다. */
-const deployLogCache = new Map<string, { size: number; mtimeMs: number; events: HarnessDeployEvent[] }>();
-const DEPLOY_LOG_NAME_RE = /^\d{8}T\d{6}Z\.log$/;
-
-/**
- * 이 PC의 WSL 갱신 기록(`~/.omp/wsl-update/<UTC>.log`)으로 하네스 시간선을 만든다. 폴더가 없거나
- * 읽지 못하면 빈 시간선이며, 그러면 모든 run이 unknown이다.
- */
 async function loadHarnessTimeline(): Promise<HarnessSegment[]> {
-  const dir = join(homedir(), ".omp", "wsl-update");
-  let names: string[];
-  try {
-    names = (await readdir(dir)).filter((name) => DEPLOY_LOG_NAME_RE.test(name)).sort();
-  } catch {
-    return [];
-  }
-  const events: HarnessDeployEvent[] = [];
-  for (const name of names) {
-    const path = join(dir, name);
-    try {
-      const info = await stat(path);
-      const cached = deployLogCache.get(path);
-      if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) {
-        events.push(...cached.events);
-        continue;
-      }
-      const parsed = parseHarnessDeployLog(await readFile(path, "utf8"));
-      deployLogCache.set(path, { size: info.size, mtimeMs: info.mtimeMs, events: parsed });
-      events.push(...parsed);
-    } catch {
-      // 읽는 도중 사라진 파일은 건너뛴다. 그 구간은 다음 START의 old 대조로 unknown이 된다.
-    }
-  }
-  return buildHarnessTimeline(events);
+  // stats.db와 서버 교체 기록은 호스트 단위다. 선택한 에이전트 프로필 아래에서 찾지 않는다.
+  const history = await readDeploymentHistory(join(homedir(), ".omp", "agent"));
+  return buildHarnessTimeline(history.events);
 }
 
 let statsSync: Promise<void> | null = null;

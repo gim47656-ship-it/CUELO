@@ -7,7 +7,7 @@ import { type AgentSessionWrapper, getRunningRpcSessionIds } from "@/lib/rpc-man
 import { maintainRecordedSessionWorktrees, startSessionWithWorktree } from "@/lib/session-worktree/runtime";
 import { invalidateSessionListCache } from "@/lib/session-reader";
 import { getUpdateMutationBlock } from "@/lib/update-maintenance";
-import { inspectDeploy } from "@/lib/upkeep/deploy";
+import { readDeploymentHistory } from "@/lib/deployment-history";
 import { collectCloudChanges, findMorningRepo, importNightlyOutcomes, type MorningPlan, morningStateAfterRun, parseSkillNames, planMorningRun, type ReleaseInfo, readMorningState, writeMorningState } from "@/lib/upkeep/morning";
 import { type NightlyResult, parseNightlyResult } from "@/lib/upkeep/nightly-result";
 import { refreshUpkeepAfterMarkChange } from "@/lib/upkeep/collect";
@@ -86,7 +86,7 @@ async function planAndRun(dryRun: boolean, skills: string[], nightlyResult: Nigh
     const repoCwd = findMorningRepo();
     const warnings: string[] = [];
     // 지난 보고 기준이 없거나 이 저장소에 없으면 이 PC에 마지막으로 배포한 리비전을 기준으로 삼는다. 이미 설치한 변경을 다시 알리지 않게.
-    const deployed = repoCwd ? (await inspectDeploy(agentDir, repoCwd)).deployed : null;
+    const deployed = repoCwd ? (await readDeploymentHistory(agentDir)).current?.revision ?? null : null;
     const changes = repoCwd ? await collectCloudChanges(repoCwd, { reported: state?.reportedSha ?? null, deployed }, now) : null;
     if (changes) warnings.push(...changes.warnings);
     const release = await readRelease(warnings);
