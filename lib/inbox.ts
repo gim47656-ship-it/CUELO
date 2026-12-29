@@ -4,7 +4,7 @@ import { getRegistry } from "./rpc/registry";
 import type { AgentSessionWrapper } from "./rpc/wrapper";
 import { readArchivedIds } from "./session-archive";
 import { isTrialSessionCwd, listAllSessions, mergeSessionLists } from "./session-reader";
-import { skillExpansionToCommand } from "./slash-display";
+import { requestPreview } from "./request-preview";
 import type { AskFormBlock } from "./ask-form/types";
 import type { ExtensionUiRequest, SessionInfo } from "./types";
 
@@ -120,7 +120,7 @@ function recentLimit(value: string | null): number {
 }
 
 function firstMessageText(text: string): string {
-  return clip(skillExpansionToCommand(text) ?? text, TITLE_CHARS);
+  return clip(requestPreview(text), TITLE_CHARS);
 }
 
 export async function buildInbox(limit: string | null = null): Promise<Inbox> {

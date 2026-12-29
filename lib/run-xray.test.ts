@@ -791,6 +791,46 @@ function fixtureTest(name: string, body: () => void | Promise<void>) {
   });
 }
 
+fixtureTest("session detail counts overlapping generation, untimed calls and idle time without inventing a later effort", async () => {
+  const dir = join(homedir(), ".omp");
+  mkdirSync(dir, { recursive: true });
+  const db = new Database(join(dir, "stats.db"));
+  db.run(SCHEMA);
+  const file = join(dir, `2023-11-14T22-13-20-000Z_${SESSION_ID}.jsonl`);
+  const base = 1_700_000_000_000;
+  const effort = (ms: number, thinkingLevel: string) =>
+    line({ type: "thinking_level_change", thinkingLevel, timestamp: new Date(base + ms).toISOString() });
+  writeFileSync(file, [effort(0, "high"), effort(21_500, "low")].join("\n"));
+  assert.deepEqual((await listRuns(SESSION_ID)).runs, []);
+  insertUser(db, file, "u1", base);
+  insertMessage(db, file, "a1", base + 1_000, "test", "m", "stop", 900);
+  const tail = await getRunDetail(SESSION_ID, "u1");
+  assert.deepEqual([tail.endedAt, tail.wallClockMs, tail.busyMs, tail.unmeasuredMs], [base + 1_900, 1_900, 900, 1_000]);
+  insertMessage(db, file, "a2", base + 1_600, "test", "m", "stop", 100);
+  const overlap = await getRunDetail(SESSION_ID, "u1");
+  const [role] = overlap.roles;
+  assert.deepEqual([role.startedAt, role.endedAt, role.spanMs], [base + 1_000, base + 1_900, 900]);
+  assert.deepEqual([role.busyMs, role.totalTokens, role.estimatedCostUsd], [1_000, 30, 0.5]);
+  assert.deepEqual([overlap.endedAt, overlap.unmeasuredMs], [base + 1_900, 1_000]);
+
+  insertUser(db, file, "u2", base + 10_000);
+  insertMessage(db, file, "a3", base + 11_000, "test", "m", "stop", null);
+  insertUser(db, file, "u3", base + 20_000);
+  insertMessage(db, file, "a4", base + 21_000, "test", "m", "stop", 2_000);
+  const idle = await getRunDetail(SESSION_ID, "u1");
+  assert.deepEqual([idle.endedAt, idle.wallClockMs, idle.unmeasuredMs], [base + 10_000, 10_000, 9_100]);
+  const [untimed] = (await getRunDetail(SESSION_ID, "u2")).roles;
+  assert.deepEqual([untimed.startedAt, untimed.endedAt], [base + 11_000, base + 11_000]);
+  assert.deepEqual([untimed.spanMs, untimed.busyMs, untimed.untimedRequests], [0, 0, 1]);
+  const last = await getRunDetail(SESSION_ID, "u3");
+  assert.deepEqual(last.roles[0].efforts, ["high"]);
+  assert.equal(last.endedAt, base + 23_000);
+  insertUser(db, file, "u4", base + 22_000);
+  db.close();
+  const clipped = await getRunDetail(SESSION_ID, "u3");
+  assert.deepEqual([clipped.endedAt, clipped.unmeasuredMs], [base + 22_000, 1_000]);
+});
+
 fixtureTest("limited lists and individual details keep tied user boundaries and earlier request ends", async () => {
   makeCoverageFixture();
   const db = new Database(join(homedir(), ".omp", "stats.db"));
@@ -805,6 +845,31 @@ fixtureTest("limited lists and individual details keep tied user boundaries and 
   assert.deepEqual([latest.index, latest.endedAt, latest.totalTokens], [3, boundary + 1000, 15]);
   assert.deepEqual([detail.endedAt, detail.unmeasuredMs, detail.roles[0].ttftMs], [latest.endedAt, 995, 0]);
   assert.deepEqual([empty.wallClockMs, empty.outcome, empty.roles.length], [0, "interrupted", 0]);
+  const [earlier] = (await listRuns(SESSION_ID, 1, latest.entryId)).runs;
+  assert.deepEqual([earlier.entryId, earlier.index, earlier.endedAt, earlier.totalTokens], ["u2", 2, boundary, 0]);
+  const oldest = await listRuns(SESSION_ID, 20, earlier.entryId);
+  assert.deepEqual(oldest.runs.map(run => run.entryId), ["u1"]);
+  assert.deepEqual((await listRuns(SESSION_ID, 20, "u1")).runs, []);
+  await assert.rejects(listRuns(SESSION_ID, 20, "missing"), { status: 404 });
+  await assert.rejects(listRuns(SESSION_ID, 20, " "), { status: 400 });
+});
+
+fixtureTest("run titles restore the request behind a preamble before cutting, leaving the transcript alone", async () => {
+  makeCoverageFixture();
+  const db = new Database(join(homedir(), ".omp", "stats.db"));
+  const file = defined(db.query<{ session_file: string }, []>("SELECT session_file FROM user_messages LIMIT 1").get()).session_file;
+  db.close();
+  const preamble = "[자율 진행] 전체 문제를 이해하고 가장 효과적인 방법으로 끝까지 해결해라. 구현과 작업 분할은 스스로 판단하고, 기존 동작을 지키며 실제 실행 결과로 검증해라. 통과한 검사는 반복하지 말고 미확인 사항은 밝혀라.\n\n";
+  const long = `${"가".repeat(119)}🙂끝`;
+  const transcript = [
+    line({ type: "message", id: "u1", message: { role: "user", content: [{ type: "text", text: `${preamble}첫 요청` }] } }),
+    JSON.stringify({ type: "message", id: "u2", message: { role: "user", content: preamble + long } }),
+  ].join("\n");
+  writeFileSync(file, transcript);
+  const titles = new Map((await listRuns(SESSION_ID)).runs.map((run) => [run.entryId, run.title]));
+  assert.deepEqual([titles.get("u1"), titles.get("u2")], ["첫 요청", "가".repeat(119)]);
+  assert.equal((await getRunDetail(SESSION_ID, "u1")).title, "첫 요청");
+  assert.equal(readFileSync(file, "utf8"), transcript);
 });
 
 fixtureTest("요청 timestamp를 생성 시작으로 해석해 겹침과 창 경계를 올바르게 센다", async () => {

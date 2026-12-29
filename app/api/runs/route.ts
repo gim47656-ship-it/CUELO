@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 const MAX_SESSION_ID_CHARS = 200;
 
-// GET /api/runs?sessionId=<id>&limit=<n> - 세션의 run 목록. 최신 run이 먼저 온다.
+// GET /api/runs?sessionId=<id>&limit=<n>&before=<entryId> - newest first, excluding the cursor.
 export async function GET(req: Request) {
   if (!isApiRequestAllowed(req)) {
     return NextResponse.json({ error: "Untrusted API request" }, { status: 403 });
@@ -21,7 +21,7 @@ export async function GET(req: Request) {
     }
     const limit = listLimit(params.get("limit"), RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT);
     await syncStatsDb();
-    return NextResponse.json(await listRuns(sessionId, limit));
+    return NextResponse.json(await listRuns(sessionId, limit, params.get("before")));
   } catch (error) {
     return listFailure(error);
   }

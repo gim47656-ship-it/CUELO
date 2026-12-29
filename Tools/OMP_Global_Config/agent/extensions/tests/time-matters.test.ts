@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { TIME_MATTERS } from "../elapsed-time";
+import { decideAutoEffort, parseAutoEffortConfig, type AutoEffortInput } from "../lib/auto-effort-policy";
 
 /** Runs a real session on a local fake model and returns what each request would have sent. */
 async function requests(modelId: string, drive: (session: AgentSession) => Promise<unknown>, options: Partial<CreateAgentSessionOptions> = {}) {
@@ -82,12 +83,23 @@ test("a pinned xhigh or max and an ultrathink request get no time pressure; Auto
     await session.prompt("Prove it again.");
   }, { thinkingLevel: "xhigh" as Effort });
   expect([xhigh!, high!, max!].map(sentences)).toEqual([0, 1, 1]);
-  let leftover: unknown;
-  const [deep, ordinary] = await requests("claude-opus-5-6", async (session) => {
-    await session.prompt("ultrathink about the race.");
-    leftover = session.thinkingLevel;
-    await session.prompt("Now rename it.");
-  }, { thinkingLevel: "auto" });
-  expect(leftover).toBe("max");
-  expect([deep!, ordinary!].map(sentences)).toEqual([0, 1]);
+  // Use the real short-follow-up policy. Without it the SDK tries to ask the
+  // fixture's unused HTTP endpoint for a judgment until the 4s deadline.
+  const key = Symbol.for("cuelo.autoThinkingPolicy");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+  const defaults = parseAutoEffortConfig(undefined);
+  try {
+    Reflect.set(globalThis, key, (input: AutoEffortInput) => decideAutoEffort(input, defaults));
+    let leftover: unknown;
+    const [deep, ordinary] = await requests("claude-opus-5-6", async (session) => {
+      await session.prompt("ultrathink about the race.");
+      leftover = session.thinkingLevel;
+      await session.prompt("Now rename it.");
+    }, { thinkingLevel: "auto" });
+    expect(leftover).toBe("max");
+    expect([deep!, ordinary!].map(sentences)).toEqual([0, 1]);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, key, previous);
+    else Reflect.deleteProperty(globalThis, key);
+  }
 });

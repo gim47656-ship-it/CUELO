@@ -546,6 +546,32 @@ test("a core test's private scratch is removed when it passes or throws, and san
   } finally { rmSync(base, { recursive: true, force: true }); }
 });
 
+test("a core fixture's late cache writer finishes before its scratch disappears", { skip: process.platform !== "linux" }, async (t) => {
+  const base = fixture(t);
+  const receipt = join(base, "closed");
+  const scratch = await withTestScratch({ PATH: process.env.PATH }, "core-late-test.ts", async env => {
+    const writer = spawn(process.execPath, ["-e", `
+      const fs = require("node:fs");
+      process.once("SIGTERM", () => {
+        fs.writeFileSync(process.env.TMPDIR + "/cache", "last write");
+        fs.writeFileSync("closed", "flushed");
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(1), 10000);
+      process.stdout.write("ready");
+    `], { env, cwd: base, stdio: ["ignore", "pipe", "inherit"] });
+    t.after(() => { if (writer.exitCode === null && writer.signalCode === null) writer.kill("SIGKILL"); });
+    await new Promise((resolve, reject) => {
+      writer.once("error", reject);
+      writer.once("exit", code => reject(new Error(`writer exited before ready: ${code}`)));
+      writer.stdout.once("data", resolve);
+    });
+    return env.TMPDIR;
+  }, base);
+  assert.equal(readFileSync(receipt, "utf8"), "flushed");
+  assert.equal(existsSync(scratch), false);
+});
+
 test("extension tests get a private pwsh cache that is removed afterwards; GitHub runs keep their environment", async () => {
   const base = mkdtempSync(join(tmpdir(), "ci-local-scratch-"));
   try {

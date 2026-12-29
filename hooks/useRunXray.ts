@@ -1,39 +1,95 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import {
-  createHanseEfficiencyClient,
-  EfficiencyClientError,
-  type HanseEfficiencyClient,
-} from "@/lib/hanse-efficiency-client";
+import { useEffect, useMemo, useState } from "react";
+import { createHanseEfficiencyClient, type HanseEfficiencyClient } from "@/lib/hanse-efficiency-client";
 import {
   EXPERIMENT_DEFAULT_SESSIONS,
   RUN_LIST_DEFAULT_LIMIT,
-  type ExperimentResponse,
   type ExperimentScope,
   type ExperimentView,
-  type RunDetail,
+  type RunListResponse,
   type RunSummary,
 } from "@/lib/run-xray-types";
 import type { WorkspaceEfficiencyTab } from "@/lib/workspace-layout";
 
-export interface RunXrayListState {
-  status: "idle" | "loading" | "ready" | "empty" | "error";
+type Filters = ExperimentView & { folder: string | null; scope: ExperimentScope };
+type Read<T> = (signal: AbortSignal) => Promise<T>;
+
+function readError(reason: unknown): Error {
+  return reason instanceof Error ? reason : new Error(String(reason));
+}
+
+// Keep a successful response on a refresh, but never use it for a different session, selection or filter.
+function useRead<T>(read: Read<T> | null, active: boolean, refresh: number) {
+  const request = useMemo(() => active && read ? { read, refresh } : null, [active, read, refresh]);
+  const [result, setResult] = useState<{
+    request: NonNullable<typeof request>;
+    data: T | null;
+    error: Error | null;
+  }>();
+
+  useEffect(() => {
+    if (!request) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    void request.read(signal).then(data => {
+      if (!signal.aborted) setResult({ request, data, error: null });
+    }, reason => {
+      if (signal.aborted) return;
+      setResult(previous => ({
+        request,
+        data: previous?.request.read === request.read ? previous.data : null,
+        error: readError(reason),
+      }));
+    });
+    return () => controller.abort();
+  }, [request]);
+
+  return {
+    loading: request !== null && result?.request !== request,
+    error: result?.request === request ? result.error : null,
+    data: result?.request.read === read ? result.data : null,
+    previous: result?.data,
+  };
+}
+
+interface RunPages {
+  first: RunListResponse | null;
   runs: RunSummary[];
-  error: string | null;
+  before?: string;
+  error?: Error;
 }
 
-export interface RunXrayDetailState {
-  status: "idle" | "loading" | "ready" | "error";
-  runId: string | null;
-  detail: RunDetail | null;
-  error: string | null;
-}
-
-export interface RunXrayExperimentState {
-  status: "idle" | "loading" | "ready" | "empty" | "error";
-  response: ExperimentResponse | null;
-  error: string | null;
+function useRunPages(client: HanseEfficiencyClient, first: RunListResponse | null, active: boolean) {
+  const [pages, setPages] = useState<RunPages>({ first, runs: first?.runs ?? [] });
+  if (first !== pages.first) {
+    // Reuse older pages only when the refreshed page still meets them in the same session.
+    const newest = first?.runs ?? [];
+    const anchor = newest.at(-1);
+    const i = anchor ? pages.runs.findIndex(run => run.runId === anchor.runId && run.index === anchor.index) : -1;
+    setPages({ first, runs: i < 0 ? newest : newest.concat(pages.runs.slice(i + 1)) });
+  }
+  const { runs, before, error } = pages;
+  useEffect(() => {
+    if (!active || !first || !before) return;
+    const controller = new AbortController();
+    void client.listRuns(first.sessionId, RUN_LIST_DEFAULT_LIMIT, controller.signal, before).then(page => {
+      if (controller.signal.aborted) return;
+      setPages(current => ({ first, runs: current.runs.concat(page.runs) }));
+    }, reason => {
+      if (controller.signal.aborted) return;
+      setPages(current => ({ first, runs: current.runs, error: readError(reason) }));
+    });
+    return () => controller.abort();
+  }, [active, before, client, first]);
+  const last = runs.at(-1);
+  return {
+    runs, error, loading: Boolean(before),
+    remaining: last ? last.index - 1 : 0,
+    load: () => {
+      if (last && last.index > 1 && !before) setPages({ first, runs, before: last.entryId });
+    },
+  };
 }
 
 export interface UseRunXrayOptions {
@@ -44,192 +100,34 @@ export interface UseRunXrayOptions {
   client?: HanseEfficiencyClient;
 }
 
-export interface UseRunXray {
-  list: RunXrayListState;
-  detail: RunXrayDetailState;
-  experiments: RunXrayExperimentState;
-  selectedRunId: string | null;
-  selectRun: (runId: string | null) => void;
-  refreshRuns: () => void;
-  refreshExperiments: (folder?: string | null, scope?: ExperimentScope, view?: ExperimentView) => void;
-  experimentFolder: string | null;
-}
+/** Read only the visible tab. A manual refresh includes its selected run, without polling. */
+export function useRunXray({ sessionId, visible, activeTab, client: override }: UseRunXrayOptions) {
+  const [client] = useState(() => override ?? createHanseEfficiencyClient());
+  const [refresh, setRefresh] = useState(0);
+  const [selectedRunId, selectRun] = useState<string | null>(null);
+  const [filters, setFilters] = useState<Filters>({ folder: null, scope: "all", groupBy: "config", harness: null });
 
-/** 구성 비교 기본 보기: 구성별 묶음, 하네스 필터 없음. */
-const DEFAULT_EXPERIMENT_VIEW: ExperimentView = { groupBy: "config", harness: null };
+  const showRuns = visible && activeTab === "governor";
+  const loadList = useMemo(() => sessionId ? (signal: AbortSignal) =>
+    client.listRuns(sessionId, RUN_LIST_DEFAULT_LIMIT, signal) : null, [client, sessionId]);
+  const list = useRead(loadList, showRuns, refresh);
+  const older = useRunPages(client, list.data, showRuns && !list.loading);
+  const runs = older.runs;
+  // A different session or a run that fell out of the latest page must also lose its detail.
+  if (selectedRunId && !runs.some(run => run.runId === selectedRunId)) selectRun(null);
+  const loadDetail = useMemo(() => selectedRunId ? (signal: AbortSignal) =>
+    client.getRun(selectedRunId, signal) : null, [client, selectedRunId]);
+  // Only the list endpoint syncs stats.db. A concurrent detail read can return the previous totals.
+  const detail = useRead(loadDetail, showRuns && !list.loading, refresh);
 
-function toMessage(error: unknown, fallback: string): string {
-  if (error instanceof EfficiencyClientError) return error.message;
-  if (error instanceof Error) return error.message;
-  return fallback;
-}
+  const loadExperiments = useMemo(() => (signal: AbortSignal) =>
+    client.listExperiments(filters.folder, EXPERIMENT_DEFAULT_SESSIONS, filters.scope, signal, filters),
+    [client, filters]);
+  const experiments = useRead(loadExperiments, visible && activeTab === "lab", refresh);
 
-/**
- * Run 목록·상세·구성 비교를 읽는 훅. 기록 읽기만 하며 새 계측을 시작하지
- * 않는다. 자동 폴링이나 주기 타이머는 만들지 않고 수동 새로고침만 제공한다.
- */
-export function useRunXray({ sessionId, visible, activeTab, client: clientOverride }: UseRunXrayOptions): UseRunXray {
-  const [client] = useState<HanseEfficiencyClient>(() => clientOverride ?? createHanseEfficiencyClient());
-  const [list, setList] = useState<RunXrayListState>({ status: "idle", runs: [], error: null });
-  const [detail, setDetail] = useState<RunXrayDetailState>({ status: "idle", runId: null, detail: null, error: null });
-  const [experiments, setExperiments] = useState<RunXrayExperimentState>({ status: "idle", response: null, error: null });
-  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
-  const [experimentFolder, setExperimentFolder] = useState<string | null>(null);
-  const listControllerRef = useRef<AbortController | null>(null);
-  const detailControllerRef = useRef<AbortController | null>(null);
-  const experimentControllerRef = useRef<AbortController | null>(null);
-  const experimentFolderRef = useRef<string | null>(null);
-
-  // 세션이 바뀌면 이전 선택과 상세를 버린다. 목록이 오기 전 낡은 상세를
-  // 보여주지 않기 위해서다.
-  const [stateSessionId, setStateSessionId] = useState(sessionId);
-  if (stateSessionId !== sessionId) {
-    setStateSessionId(sessionId);
-    setSelectedRunId(null);
-    setDetail({ status: "idle", runId: null, detail: null, error: null });
-    setList({ status: "idle", runs: [], error: null });
-  }
-  useEffect(() => {
-    detailControllerRef.current?.abort();
-    detailControllerRef.current = null;
-  }, [sessionId]);
-
-  const requestRuns = useCallback(() => {
-    if (!visible || activeTab !== "governor" || !sessionId) return;
-    listControllerRef.current?.abort();
-    const controller = new AbortController();
-    listControllerRef.current = controller;
-    setList((current) => ({
-      status: "loading",
-      runs: current.status === "ready" || current.status === "empty" ? current.runs : [],
-      error: null,
-    }));
-    void client.listRuns(sessionId, RUN_LIST_DEFAULT_LIMIT, controller.signal)
-      .then((response) => {
-        if (controller.signal.aborted || listControllerRef.current !== controller) return;
-        if (response.runs.length === 0) {
-          setList({ status: "empty", runs: [], error: null });
-          return;
-        }
-        setList({ status: "ready", runs: response.runs, error: null });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || listControllerRef.current !== controller) return;
-        setList({ status: "error", runs: [], error: toMessage(error, "실행 목록을 불러오지 못했습니다.") });
-      });
-  }, [activeTab, client, sessionId, visible]);
-
-  const requestDetail = useCallback((runId: string) => {
-    if (!visible) return;
-    detailControllerRef.current?.abort();
-    const controller = new AbortController();
-    detailControllerRef.current = controller;
-    setDetail({ status: "loading", runId, detail: null, error: null });
-    void client.getRun(runId, controller.signal)
-      .then((loaded) => {
-        if (controller.signal.aborted || detailControllerRef.current !== controller) return;
-        setDetail({ status: "ready", runId, detail: loaded, error: null });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || detailControllerRef.current !== controller) return;
-        setDetail({ status: "error", runId, detail: null, error: toMessage(error, "실행 상세를 불러오지 못했습니다.") });
-      });
-  }, [client, visible]);
-
-  const requestExperiments = useCallback((
-    folder: string | null,
-    scope: ExperimentScope = "all",
-    view: ExperimentView = DEFAULT_EXPERIMENT_VIEW,
-  ) => {
-    if (!visible || activeTab !== "lab") return;
-    experimentControllerRef.current?.abort();
-    const controller = new AbortController();
-    experimentControllerRef.current = controller;
-    setExperiments((current) => ({
-      status: "loading",
-      response: current.status === "ready" || current.status === "empty" ? current.response : null,
-      error: null,
-    }));
-    void client.listExperiments(folder, EXPERIMENT_DEFAULT_SESSIONS, scope, controller.signal, view)
-      .then((response) => {
-        if (controller.signal.aborted || experimentControllerRef.current !== controller) return;
-        if (response.configs.length === 0) {
-          setExperiments({ status: "empty", response, error: null });
-          return;
-        }
-        setExperiments({ status: "ready", response, error: null });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || experimentControllerRef.current !== controller) return;
-        setExperiments({ status: "error", response: null, error: toMessage(error, "구성 비교를 불러오지 못했습니다.") });
-      });
-  }, [activeTab, client, visible]);
-
-  // 실행 통제 보기가 켜질 때 목록을 불러온다. 폴더 선택은 구성 비교의
-  // 몫이므로 이 이펙트는 폴더 변경에 반응하지 않는다.
-  useEffect(() => {
-    if (!visible || activeTab !== "governor") return;
-    requestRuns();
-    return () => {
-      listControllerRef.current?.abort();
-      listControllerRef.current = null;
-    };
-  }, [activeTab, requestRuns, sessionId, visible]);
-
-  // 구성 비교 보기가 켜질 때 집계를 불러온다. run 목록과는 독립적이다.
-  // 폴더 변경은 refreshExperiments가 직접 요청하므로 이 이펙트는 폴더에
-  // 반응하지 않고 중복 요청을 만들지 않는다.
-  useEffect(() => {
-    if (!visible || activeTab !== "lab") return;
-    requestExperiments(experimentFolderRef.current);
-    return () => {
-      experimentControllerRef.current?.abort();
-      experimentControllerRef.current = null;
-    };
-  }, [activeTab, requestExperiments, visible]);
-
-  // 선택한 run의 상세를 지연 로드한다.
-  useEffect(() => {
-    if (!visible || activeTab !== "governor" || selectedRunId === null) return;
-    requestDetail(selectedRunId);
-    return () => {
-      detailControllerRef.current?.abort();
-      detailControllerRef.current = null;
-    };
-  }, [activeTab, requestDetail, selectedRunId, visible]);
-
-  useEffect(() => () => {
-    listControllerRef.current?.abort();
-    detailControllerRef.current?.abort();
-    experimentControllerRef.current?.abort();
-  }, []);
-
-  const selectRun = useCallback((runId: string | null) => {
-    detailControllerRef.current?.abort();
-    detailControllerRef.current = null;
-    setSelectedRunId(runId);
-    if (runId === null) {
-      setDetail({ status: "idle", runId: null, detail: null, error: null });
-    }
-  }, []);
-
-  const refreshRuns = useCallback(() => {
-    requestRuns();
-  }, [requestRuns]);
-
-  const refreshExperiments = useCallback((
-    folder?: string | null,
-    scope: ExperimentScope = "all",
-    view: ExperimentView = DEFAULT_EXPERIMENT_VIEW,
-  ) => {
-    // undefined는 기존 선택 유지, null은 명시적인 전체 폴더 조회다.
-    const next = folder === undefined ? experimentFolderRef.current : folder;
-    if (folder !== undefined) {
-      experimentFolderRef.current = folder;
-      setExperimentFolder(folder);
-    }
-    requestExperiments(next, scope, view);
-  }, [requestExperiments]);
-
-  return { list, detail, experiments, selectedRunId, selectRun, refreshRuns, refreshExperiments, experimentFolder };
+  return {
+    list, runs, older, detail, selectedRunId, selectRun, experiments, filters,
+    changeFilters: (patch: Partial<Filters>) => setFilters(current => ({ ...current, ...patch })),
+    refresh: () => setRefresh(value => value + 1),
+  };
 }

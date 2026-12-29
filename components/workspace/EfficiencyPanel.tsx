@@ -1,26 +1,24 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActionButton, Badge, ToggleButton } from "@seed-design/react";
 import { useI18n } from "@/hooks/useI18n";
 import { useRunXray } from "@/hooks/useRunXray";
 import { formatDurationMs, formatNumber, formatTokens } from "@/components/workspace/efficiency-format";
 import { RunTurnView } from "@/components/workspace/RunTurnView";
-import type { HanseEfficiencyClient } from "@/lib/hanse-efficiency-client";
+import { EfficiencyClientError, type HanseEfficiencyClient } from "@/lib/hanse-efficiency-client";
 import type {
   ExperimentConfig,
   ExperimentConfigRole,
   ExperimentHarnessCount,
   ExperimentResponse,
-  ExperimentScope,
-  ExperimentView,
   RunBottleneck,
   RunDetail,
   RunOutcome,
   RunRoleSegment,
   RunSummary,
 } from "@/lib/run-xray-types";
-import { HARNESS_UNKNOWN_FILTER } from "@/lib/run-xray-types";
+import { HARNESS_UNKNOWN_FILTER, RUN_LIST_DEFAULT_LIMIT } from "@/lib/run-xray-types";
 import type { WorkspaceEfficiencyTab } from "@/lib/workspace-layout";
 
 export interface EfficiencyPanelProps {
@@ -144,24 +142,45 @@ function PurposeBadge({ purpose, t }: { purpose: string | null; t: (key: string)
   );
 }
 
+function ReadError({ label, error }: { label: string; error: Error }) {
+  const { t } = useI18n();
+  const kind = error instanceof EfficiencyClientError ? error.kind : null;
+  const message = kind === "unreachable" ? t("efficiency.unreachable")
+    : kind === "invalid-response" ? t("efficiency.invalidResponse") : error.message;
+  return (
+    <div className="p-4 text-sm text-text [overflow-wrap:anywhere]" role="alert">
+      <div className="font-medium">{label}</div>
+      <div className="mt-1 text-xs text-text-muted">{message}</div>
+    </div>
+  );
+}
+
 function RunListItem({
   run,
-  selected,
+  detail,
   onSelect,
   t,
 }: {
   run: RunSummary;
-  selected: boolean;
+  detail: ReturnType<typeof useRunXray>["detail"] | null;
   onSelect: () => void;
   t: (key: string, params?: Record<string, string | number>) => string;
 }) {
+  const button = useRef<HTMLButtonElement>(null);
+  const detailId = useId();
+  const selected = detail !== null;
+  useLayoutEffect(() => {
+    if (selected) button.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [selected]);
   const title = run.title && run.title.trim().length > 0 ? run.title : t("efficiency.noTitle");
   return (
     <li>
       <button
+        ref={button}
         type="button"
         onClick={onSelect}
-        aria-current={selected ? "true" : undefined}
+        aria-expanded={selected}
+        aria-controls={selected ? detailId : undefined}
         className={classNames("efficiency-run-item", selected && "is-selected")}
       >
         <span className="efficiency-run-top">
@@ -177,6 +196,14 @@ function RunListItem({
           </span>
         </span>
       </button>
+      {detail && (
+        <div className="efficiency-detail-pane" id={detailId} aria-busy={detail.loading}>
+          {detail.error && <ReadError label={t("efficiency.detailError")} error={detail.error} />}
+          {detail.data ? <GovernorDetail detail={detail.data} t={t} /> : detail.loading ? (
+            <div className="p-4 text-sm text-text-muted" role="status">{t("efficiency.loadingDetail")}</div>
+          ) : null}
+        </div>
+      )}
     </li>
   );
 }
@@ -284,7 +311,7 @@ function BottleneckRow({ item, t }: {
   );
 }
 
-export function GovernorDetail({ detail, t }: {
+function GovernorDetail({ detail, t }: {
   detail: RunDetail;
   t: (key: string, params?: Record<string, string | number>) => string;
 }) {
@@ -468,103 +495,68 @@ export function EfficiencyPanel({
   const visible = open;
   const xray = useRunXray({ sessionId, visible, activeTab, client });
   const [manualFolder, setManualFolder] = useState<string>("");
-  const folders = useMemo(
-    () => xray.experiments.response?.folders ?? [],
-    [xray.experiments.response],
-  );
+  const response = xray.experiments.data;
+  const folders = xray.experiments.previous?.folders ?? [];
   const baselineRuns = useMemo(
-    () => xray.experiments.response?.configs.reduce((max, config) => Math.max(max, config.runCount), 0) ?? 0,
-    [xray.experiments.response],
+    () => response?.configs.reduce((max, config) => Math.max(max, config.runCount), 0) ?? 0,
+    [response],
   );
-  // 화면에 보이는 폴더는 **실제로 요청한 폴더**여야 한다. 세션 cwd를 기본값처럼
-  // 보여주면 전체 폴더 수치를 특정 폴더 수치로 오해하게 된다. DB의 folder 값은
-  // `/E/Projects-Tools/` 형태라 세션 cwd와 형식도 다르다.
-  const effectiveFolder = xray.experimentFolder;
-  // 토글은 화면에 올라온 응답의 범위를 그대로 가리킨다. 눌린 상태와 실제 집계가
-  // 어긋나면(예: 탭을 다시 열어 기본 범위로 돌아온 뒤) 화면이 거짓말을 하게 된다.
-  const scope: ExperimentScope = xray.experiments.response?.scope ?? "all";
-  // 하네스 묶음·필터도 같은 이유로 응답에 실린 값을 그대로 가리키고, 다른 조작은 이 보기를 유지한다.
-  const view: ExperimentView = {
-    groupBy: xray.experiments.response?.groupBy ?? "config",
-    harness: xray.experiments.response?.harness ?? null,
-  };
-  const harnessOptions = xray.experiments.response?.harnesses ?? [];
+  const { folder: effectiveFolder, scope, harness, groupBy } = xray.filters;
+  const harnessOptions = response?.harnesses ?? [];
 
   if (!open) return null;
 
-  const busy = (activeTab === "governor" && xray.list.status === "loading")
-    || (activeTab === "lab" && xray.experiments.status === "loading");
+  const busy = activeTab === "governor" ? xray.list.loading || xray.detail.loading || xray.older.loading : xray.experiments.loading;
   const refreshLabel = busy ? t("efficiency.refreshing") : t("efficiency.refresh");
   const timestampLabel = activeTab === "governor"
-    ? (xray.list.runs.length > 0 ? t("efficiency.runsValue").replace("{value}", String(xray.list.runs.length)) : "")
-    : (xray.experiments.response ? t("efficiency.runsValue").replace("{value}", String(xray.experiments.response.runCount)) : "");
-
-  const handleRefresh = () => {
-    if (activeTab === "governor") xray.refreshRuns();
-    else xray.refreshExperiments(undefined, scope, view);
-  };
+    ? (xray.runs.length > 0 ? t("efficiency.runsValue", { value: xray.runs.length }) : "")
+    : (response ? t("efficiency.runsValue", { value: response.runCount }) : "");
 
   const renderGovernor = () => {
     if (!sessionId) return <p className="efficiency-empty">{t("efficiency.noSession")}</p>;
-    if (xray.list.status === "idle" || xray.list.status === "loading") {
+    if (xray.list.loading && !xray.runs.length) {
       return <div className="p-4 text-sm text-text-muted" role="status">{t("efficiency.loadingRuns")}</div>;
     }
-    if (xray.list.status === "error") {
-      return (
-        <div className="p-4 text-sm text-text" role="alert">
-          <div className="font-medium">{t("efficiency.runsError")}</div>
-          <div className="mt-1 text-xs text-text-muted">{xray.list.error}</div>
-        </div>
-      );
-    }
-    if (xray.list.status === "empty") {
+    if (xray.list.error === null && xray.list.data && !xray.runs.length) {
       return <p className="efficiency-empty">{t("efficiency.runsEmpty")}</p>;
     }
     return (
       <div className="efficiency-governor">
+        {xray.list.error && <ReadError label={t("efficiency.runsError")} error={xray.list.error} />}
         <ul className="efficiency-run-list">
-          {xray.list.runs.map((run) => (
+          {xray.runs.map((run) => (
             <RunListItem
               key={run.runId}
               run={run}
-              selected={xray.selectedRunId === run.runId}
+              detail={xray.selectedRunId === run.runId ? xray.detail : null}
               onSelect={() => xray.selectRun(xray.selectedRunId === run.runId ? null : run.runId)}
               t={t}
             />
           ))}
         </ul>
-        <div className="efficiency-detail-pane">
-          {xray.selectedRunId === null || xray.detail.status === "idle" ? (
-            <p className="efficiency-empty">{t("efficiency.selectRun")}</p>
-          ) : xray.detail.status === "loading" ? (
-            <div className="p-4 text-sm text-text-muted" role="status">{t("efficiency.loadingDetail")}</div>
-          ) : xray.detail.status === "error" ? (
-            <div className="p-4 text-sm text-text" role="alert">
-              <div className="font-medium">{t("efficiency.detailError")}</div>
-              <div className="mt-1 text-xs text-text-muted">{xray.detail.error}</div>
-            </div>
-          ) : xray.detail.detail ? (
-            <GovernorDetail detail={xray.detail.detail} t={t} />
-          ) : null}
-        </div>
+        {xray.older.remaining > 0 && (
+          <div className="px-4 py-2">
+            <ActionButton variant="neutralWeak" size="xsmall" onClick={xray.older.load} disabled={busy}>
+              {xray.older.loading ? t("efficiency.loadingRuns") : t("efficiency.older", { value: Math.min(xray.older.remaining, RUN_LIST_DEFAULT_LIMIT) })}
+            </ActionButton>
+            {xray.older.error && <ReadError label={t("efficiency.runsError")} error={xray.older.error} />}
+          </div>
+        )}
+        {!xray.selectedRunId && xray.runs.length > 0 && (
+          <p className="efficiency-empty">{t("efficiency.selectRun")}</p>
+        )}
       </div>
     );
   };
 
   const renderLab = () => {
-    if (xray.experiments.status === "idle" || xray.experiments.status === "loading") {
+    if (xray.experiments.loading) {
       return <div className="p-4 text-sm text-text-muted" role="status">{t("efficiency.loadingExperiments")}</div>;
     }
-    if (xray.experiments.status === "error") {
-      return (
-        <div className="p-4 text-sm text-text" role="alert">
-          <div className="font-medium">{t("efficiency.experimentsError")}</div>
-          <div className="mt-1 text-xs text-text-muted">{xray.experiments.error}</div>
-        </div>
-      );
+    if (xray.experiments.error) {
+      return <ReadError label={t("efficiency.experimentsError")} error={xray.experiments.error} />;
     }
-    const response = xray.experiments.response;
-    if (xray.experiments.status === "empty" || !response) {
+    if (!response?.configs.length) {
       return (
         <>
           <p className="efficiency-empty">{t("efficiency.experimentsEmpty")}</p>
@@ -615,7 +607,7 @@ export function EfficiencyPanel({
       <header className="flex min-h-12 items-center gap-3 px-3">
         <h1 id={headingId} className="m-0 text-sm font-semibold text-text">{t("efficiency.title")}</h1>
         <span className="min-w-0 flex-1 truncate text-right font-mono text-[11px] tabular-nums text-text-dim">{timestampLabel}</span>
-        <ActionButton variant="neutralWeak" size="xsmall" onClick={handleRefresh} disabled={busy}>
+        <ActionButton variant="neutralWeak" size="xsmall" onClick={xray.refresh} disabled={busy}>
           {refreshLabel}
         </ActionButton>
       </header>
@@ -650,7 +642,7 @@ export function EfficiencyPanel({
             onChange={(event) => {
               const next = event.target.value === "" ? null : event.target.value;
               setManualFolder(next ?? "");
-              xray.refreshExperiments(next, scope, view);
+              xray.changeFilters({ folder: next });
             }}
           >
             <option value="">{t("efficiency.folderAll")}</option>
@@ -668,9 +660,9 @@ export function EfficiencyPanel({
             aria-label={t("efficiency.folder")}
             onChange={(event) => setManualFolder(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                const next = manualFolder.trim() === "" ? null : manualFolder.trim();
-                xray.refreshExperiments(next, scope, view);
+              if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+                const next = manualFolder.trim() || null;
+                xray.changeFilters({ folder: next });
               }
             }}
           />
@@ -680,11 +672,8 @@ export function EfficiencyPanel({
           <select
             id={`${tabPanelId}-harness`}
             className="efficiency-folder-select font-mono"
-            value={view.harness ?? ""}
-            onChange={(event) => {
-              const harness = event.target.value === "" ? null : event.target.value;
-              xray.refreshExperiments(undefined, scope, { groupBy: view.groupBy, harness });
-            }}
+            value={harness ?? ""}
+            onChange={(event) => xray.changeFilters({ harness: event.target.value || null })}
           >
             <option value="">{t("efficiency.harnessAll")}</option>
             {harnessOptions.map((entry) => (
@@ -692,9 +681,9 @@ export function EfficiencyPanel({
                 {`${harnessLabel(entry.revision, t)} (${entry.runCount})`}
               </option>
             ))}
-            {view.harness && !harnessOptions.some((entry) => (entry.revision ?? HARNESS_UNKNOWN_FILTER) === view.harness) ? (
-              <option value={view.harness}>
-                {view.harness === HARNESS_UNKNOWN_FILTER ? t("efficiency.harnessUnknown") : view.harness.slice(0, 7)}
+            {harness && !harnessOptions.some((entry) => (entry.revision ?? HARNESS_UNKNOWN_FILTER) === harness) ? (
+              <option value={harness}>
+                {harness === HARNESS_UNKNOWN_FILTER ? t("efficiency.harnessUnknown") : harness.slice(0, 7)}
               </option>
             ) : null}
           </select>
@@ -703,7 +692,7 @@ export function EfficiencyPanel({
               variant="neutralWeak"
               size="xsmall"
               pressed={scope === "attributed"}
-              onPressedChange={(pressed) => xray.refreshExperiments(undefined, pressed ? "attributed" : "all", view)}
+              onPressedChange={(pressed) => xray.changeFilters({ scope: pressed ? "attributed" : "all" })}
             >
               {t("efficiency.scopeAttributed")}
             </ToggleButton>
@@ -714,8 +703,8 @@ export function EfficiencyPanel({
             <ToggleButton
               variant="neutralWeak"
               size="xsmall"
-              pressed={view.groupBy === "harness"}
-              onPressedChange={(pressed) => xray.refreshExperiments(undefined, scope, { groupBy: pressed ? "harness" : "config", harness: view.harness })}
+              pressed={groupBy === "harness"}
+              onPressedChange={(pressed) => xray.changeFilters({ groupBy: pressed ? "harness" : "config" })}
             >
               {t("efficiency.groupByHarness")}
             </ToggleButton>

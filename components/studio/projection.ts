@@ -11,6 +11,7 @@ import { getAssistantErrorMessage } from "@/lib/message-display";
 import { conversationItemText } from "@/lib/chat-search";
 import { redactSecrets } from "@/lib/redact-secrets.mjs";
 import { stripSuperModeHeader } from "@/lib/harness-contracts/super-mode";
+import { requestPreview } from "@/lib/request-preview";
 import { renderTranscript } from "@/lib/transcript-plan";
 import { getViewLabels } from "../app-shell/view-labels";
 import type { Agent } from "./session";
@@ -37,7 +38,7 @@ export function toolRow(message: ToolResultMessage, ko: boolean) {
 
 export function queuedLabel(text: string) {
   const prompt = parseDocumentPrompt(text);
-  const message = stripSuperModeHeader(prompt?.message ?? text).text;
+  const message = requestPreview(prompt?.message ?? text);
   if (!prompt) return message;
   const files = prompt.documents.map(doc => getFileName(doc.name)).join(", ");
   return `${message ? `${message}\n\n` : ""}Attached: ${files}`;
@@ -45,7 +46,7 @@ export function queuedLabel(text: string) {
 
 export const sessionKey = (id: string) => `session:${id}`;
 export function sessionTitle(row: SessionInfo) {
-  const text = row.name?.trim() || stripSuperModeHeader(getDocumentPromptDisplayText(row.firstMessage ?? "")).text.trim().slice(0, 120);
+  const text = row.name?.trim() || requestPreview(row.firstMessage ?? "").trim().slice(0, 120).replace(/[\uD800-\uDBFF]$/, "");
   return text.replace(/\s+/g, " ") || row.id.slice(0, 12);
 }
 

@@ -12,6 +12,7 @@
  * - 공백 coverage의 요청 구간은 `[timestamp, timestamp + (duration ?? 0)]`이다.
  */
 
+import { requestPreview } from "./request-preview";
 import type { Database } from "bun:sqlite";
 import { RunBatch, failureKind, messageWindows, roleSegments, sortedCoverage, type StatsMessage } from "./native/workload";
 import { openStatsDb, PARENT_TRANSCRIPT_RE } from "./annual-stats";
@@ -467,12 +468,11 @@ async function readTranscriptFile(file: string): Promise<TranscriptScan> {
       }
       if (record?.type !== "message" || record.message?.role !== "user" || typeof record.id !== "string") continue;
       const content = record.message.content;
-      if (!Array.isArray(content)) continue;
-      for (const block of content) {
-        if (block?.type === "text" && typeof block.text === "string") {
-          scan.titles.set(record.id, block.text.replace(/\s+/g, " ").trim().slice(0, 120));
-          break;
-        }
+      const text = typeof content === "string" ? content
+        : Array.isArray(content) ? content.find(block => block?.type === "text" && typeof block.text === "string")?.text : undefined;
+      if (typeof text === "string") {
+        // Restore the request before cutting, or a shared preamble fills every title.
+        scan.titles.set(record.id, requestPreview(text).replace(/\s+/g, " ").trim().slice(0, 120).replace(/[\uD800-\uDBFF]$/, ""));
       }
     } else {
       if (TASK_CALL_NAME.test(line)) taskLines.push(line);
@@ -585,7 +585,9 @@ interface SessionData {
   childScans: Map<string, TranscriptScan>;
 }
 
-async function loadSessionDataByParent(db: Database, sessionId: string, parentFile: string, selection?: string | number): Promise<SessionData> {
+type RunPage = { limit: number; before: string | null };
+
+async function loadSessionDataByParent(db: Database, sessionId: string, parentFile: string, selection?: string | RunPage): Promise<SessionData> {
   const stem = parentFile.slice(0, -".jsonl".length);
   // 자식 transcript는 `<stem>\` 또는 `<stem>/`로 시작하는 파일이다. `session_file`은 BINARY(UTF-8) 비교라
   // 같은 접두사 문자열은 `[접두사, 다음 문자)` 구간 하나이고(`/`→`0`, `\`→`]`는 바로 다음 바이트),
@@ -614,10 +616,13 @@ async function loadSessionDataByParent(db: Database, sessionId: string, parentFi
   // Only detail needs tool rows, per-kind tokens and TTFT. The list needs
   // the last observed tool timestamp, not every call in every earlier run.
   const detail = typeof selection === "string";
-  const first = detail ? users.findIndex(user => user.entry_id === selection)
-    : typeof selection === "number" ? Math.max(0, users.length - selection) : 0;
-  if (first < 0) throw new RunXrayError("기록을 찾을 수 없습니다.", 404);
-  const end = detail ? first + 1 : users.length;
+  // An entry ID, not a timestamp or offset, also identifies the boundary when
+  // two prompts share a millisecond or new prompts arrive between pages.
+  const anchor = detail ? selection : selection?.before;
+  const position = anchor == null ? users.length : users.findIndex(user => user.entry_id === anchor);
+  if (position < 0) throw new RunXrayError("기록을 찾을 수 없습니다.", 404);
+  const end = detail ? position + 1 : position;
+  const first = detail ? position : selection ? Math.max(0, end - selection.limit) : 0;
   let filter = `session_file IN (${placeholders})`;
   const args: (string | number)[] = [...files];
   let priorEnd = -Infinity;
@@ -670,7 +675,7 @@ type Observation = RunSummary & { unmeasured: RunUnmeasuredReason[]; rework: boo
  */
 function buildSessionRuns(data: SessionData, harness: readonly HarnessSegment[]) {
   const { first, end, users } = data;
-  if (!users.length) return [];
+  if (first === end) return [];
   const batch = new RunBatch(users[users.length - 1].timestamp, data.lastTool, data.priorEnd);
   // The last window's end is the maximum of all request endpoints and
   // tool times by construction, so no last-window interval needs clipping.
@@ -732,17 +737,18 @@ function unionUnmeasured(details: ReadonlyArray<{ unmeasured: RunUnmeasuredReaso
 // 공개 API (라우트에서 호출)
 // ---------------------------------------------------------------------------
 
-/** `GET /api/runs` — 최신 run이 먼저 온다. */
-export async function listRuns(sessionId: string, limit: number = RUN_LIST_DEFAULT_LIMIT): Promise<RunListResponse> {
+/** `GET /api/runs` — 기준 항목 바로 앞까지, 최신 run이 먼저 온다. */
+export async function listRuns(sessionId: string, limit: number = RUN_LIST_DEFAULT_LIMIT, before: string | null = null): Promise<RunListResponse> {
   if (!sessionId.trim()) throw new RunXrayError("sessionId가 필요합니다.", 400);
-  const clamped = Math.min(Math.max(Math.floor(limit), 1), RUN_LIST_MAX_LIMIT);
+  if (before !== null && (!before.trim() || before.length > 200)) throw new RunXrayError("이전 실행의 기준 ID가 올바르지 않습니다.", 400);
+  const clamped = Number.isFinite(limit) ? Math.min(Math.max(Math.floor(limit), 1), RUN_LIST_MAX_LIMIT) : RUN_LIST_DEFAULT_LIMIT;
   const db = await openStatsDb();
   if (!db) return { sessionId, runs: [], unmeasured: [] };
   try {
     const parentFile = resolveParentSessionFile(db, sessionId);
     if (!parentFile) return { sessionId, runs: [], unmeasured: [] };
-    const data = await loadSessionDataByParent(db, sessionId, parentFile, clamped || undefined);
-    const picked = buildSessionRuns(data, await loadHarnessTimeline()).reverse().slice(0, clamped);
+    const data = await loadSessionDataByParent(db, sessionId, parentFile, { limit: clamped, before });
+    const picked = buildSessionRuns(data, await loadHarnessTimeline()).reverse();
     return {
       sessionId,
       runs: picked.map(result => result.row),

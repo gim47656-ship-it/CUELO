@@ -15,6 +15,7 @@ import {
 } from "./git-status";
 import { selectGitExecutor, type GitExecutor } from "./wsl-git";
 
+const UNTRACKED_READ_CONCURRENCY = 8;
 const execFileAsync = promisify(execFile);
 const GIT_TIMEOUT_MS = 10_000;
 const GIT_STATUS_MAX_BUFFER = 8 * 1024 * 1024;
@@ -112,11 +113,11 @@ async function readTrackedLineStats(
   }
 }
 
-function countUntrackedTextLines(filePath: string): number {
+async function countUntrackedTextLines(filePath: string): Promise<number> {
   try {
-    const stat = fs.lstatSync(filePath);
+    const stat = await fs.promises.lstat(filePath);
     if (!stat.isFile() || stat.size > TEXT_PREVIEW_MAX_BYTES) return 0;
-    const content = fs.readFileSync(filePath);
+    const content = await fs.promises.readFile(filePath);
     if (hasNullByte(content) || content.length === 0) return 0;
     // LF is a single byte in UTF-8. Count the final unterminated line as well.
     let lines = content[content.length - 1] === 10 ? 0 : 1;
@@ -125,6 +126,20 @@ function countUntrackedTextLines(filePath: string): number {
   } catch {
     return 0;
   }
+}
+
+/** 파일을 몇 개씩만 비동기로 읽어, 새 파일이 많아도 다른 요청이 사이에 처리되게 한다. */
+async function countUntrackedLines(files: GitFileStatus[]): Promise<number> {
+  const pending = files.filter((file) => file.status === "untracked").values();
+  let total = 0;
+  // worker들이 iterator 하나를 나눠 가져 동시에 여는 파일 수가 worker 수를 넘지 않는다.
+  await Promise.all(Array.from({ length: UNTRACKED_READ_CONCURRENCY }, async () => {
+    for (const file of pending) {
+      const lines = await countUntrackedTextLines(file.filePath);
+      total += lines;
+    }
+  }));
+  return total;
 }
 
 export async function getGitStatus(cwd: string): Promise<GitStatusResponse> {
@@ -156,10 +171,7 @@ export async function getGitStatus(cwd: string): Promise<GitStatusResponse> {
       worktreeStatus: entry.worktreeStatus,
     }];
   });
-  const untrackedAdditions = files.reduce(
-    (total, file) => total + (file.status === "untracked" ? countUntrackedTextLines(file.filePath) : 0),
-    0,
-  );
+  const untrackedAdditions = await countUntrackedLines(files);
 
   return {
     isGitRepository: true,

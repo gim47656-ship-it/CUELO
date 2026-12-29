@@ -411,6 +411,8 @@ export async function withTestScratch(env, name, body, scratch = ramScratch) {
   try {
     return await body({ ...env, TMPDIR: dir });
   } finally {
+    // Package discovery can outlive `bun run` and recreate TMPDIR while writing its compile cache.
+    await stopProcessesUsing(dir, "TMPDIR");
     rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -798,14 +800,16 @@ async function runPrivateFiles(env, signal, installCache, runId) {
   } else console.log("skipped: .publicignore absent (public mirror): push path filter tests");
 }
 
-/** Ends the daemons, and whatever else a test left running, that were started with a daemon directory of this run. */
-async function stopProcessesUsing(directory) {
+/** End helpers using this run's daemon tree or a single test's private scratch, never the inherited temp. */
+async function stopProcessesUsing(directory, variable = "OMP_DAEMON_DIR") {
   if (process.platform !== "linux") return;
+  const prefix = `${variable}=`;
+  const owned = `${prefix}${directory}/`;
   const left = () => readdirSync("/proc").filter((pid) => {
     if (!/^\d+$/.test(pid)) return false;
     try {
-      const entry = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").find(e => e.startsWith("OMP_DAEMON_DIR="));
-      return entry !== undefined && `${entry}/`.startsWith(`OMP_DAEMON_DIR=${directory}/`);
+      const entry = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").find(e => e.startsWith(prefix));
+      return entry !== undefined && `${entry}/`.startsWith(owned);
     } catch { return false; } // It ended meanwhile, or belongs to another user.
   });
   // Three seconds to end, then a kill. git_finalize kills an interrupted run after ten.

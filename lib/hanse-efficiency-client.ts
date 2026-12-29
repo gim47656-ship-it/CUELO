@@ -42,7 +42,7 @@ export class EfficiencyClientError extends Error {
 export type EfficiencyFetch = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
 
 export interface HanseEfficiencyClient {
-  listRuns: (sessionId: string, limit: number, signal?: AbortSignal) => Promise<RunListResponse>;
+  listRuns: (sessionId: string, limit: number, signal?: AbortSignal, before?: string) => Promise<RunListResponse>;
   getRun: (runId: string, signal?: AbortSignal) => Promise<RunDetail>;
   listExperiments: (
     folder: string | null,
@@ -306,9 +306,11 @@ export function createHanseEfficiencyClient(
   };
 
   return {
-    async listRuns(sessionId, limit, signal) {
+    async listRuns(sessionId, limit, signal, before) {
+      const params = new URLSearchParams({ sessionId, limit: String(limit) });
+      if (before !== undefined) params.set("before", before);
       const { response, body } = await request(
-        `${EFFICIENCY_RUNS_BASE}?sessionId=${encodeURIComponent(sessionId)}&limit=${encodeURIComponent(String(limit))}`,
+        `${EFFICIENCY_RUNS_BASE}?${params}`,
         { method: "GET", signal },
       );
       return decodeRunList(body, "실행 목록 응답이 올바르지 않습니다.", response.status);

@@ -22,8 +22,7 @@ import { readArchivedIds, setSessionArchived } from "../session-archive";
 import { compressedJson } from "../compressed-json";
 import { projectTreeForResponse } from "../project-tree";
 import { computeSessionTotalActiveMs } from "../session-timing";
-import { skillExpansionToCommand } from "../slash-display";
-import { getDocumentPromptUserMessage } from "../document-attachments";
+import { requestPreview } from "../request-preview";
 import type { SessionEntry, SessionInfo } from "../types";
 import type { SessionTokenReading } from "../api-types";
 
@@ -43,8 +42,8 @@ export class HistoryIO {
 
   archived() { return readArchivedIds(); }
   headline(row: SessionInfo) {
-    // Parse the complete skill envelope before shortening the visible text.
-    const text = skillExpansionToCommand(row.firstMessage) ?? row.firstMessage;
+    // Restore the request from the complete envelope before shortening the visible text.
+    const text = requestPreview(row.firstMessage);
     if (text.length <= 200 && text === row.firstMessage) return row;
     return { ...row, firstMessage: text.length > 200 ? text.slice(0, 200).replace(/[\uD800-\uDBFF]$/, "") + "…" : text };
   }
@@ -169,7 +168,7 @@ export class HistoryIO {
         ? content.filter((block) => block.type === "text").map((block) => block.text).join("\n") : "";
       const info = header ? {
         path: filePath, id: header.id, cwd: header.cwd ?? "", name: sm.getSessionName(), created: header.timestamp,
-        modified, messageCount: context.messages.length, firstMessage: getDocumentPromptUserMessage(firstText) || "(no messages)",
+        modified, messageCount: context.messages.length, firstMessage: requestPreview(firstText) || "(no messages)",
         parentSessionId, transient: !after,
       } : null;
       return JSON.stringify({ sessionId: this.id, filePath, info, leafId, tree, context, totalActiveMs, ...(contextUsage ? { contextUsage } : {}) });

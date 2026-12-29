@@ -19,11 +19,6 @@
       "count": 6
     }
   },
-  "Tools/CUELO_Setup/tests/efficiency-regression.test.cjs": {
-    "@typescript-eslint/no-require-imports": {
-      "count": 8
-    }
-  },
   "Tools/OMP_Global_Config/agent/cuelo-plugins/screen-fast-path/worker.ts": {
     "prefer-const": {
       "count": 2

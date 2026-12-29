@@ -107,6 +107,8 @@ ul.efficiency-stack {
 }
 
 .efficiency-run-list {
+  /* 마지막 행도 상세 응답을 기다리는 동안 요약이 들어갈 만큼 스크롤할 수 있어야 한다. */
+  --run-summary-space: 9rem;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -136,11 +138,18 @@ ul.efficiency-stack {
 }
 
 .efficiency-run-item.is-selected {
+  scroll-margin-block-end: var(--run-summary-space);
   background: var(--bg-selected);
+}
+
+.efficiency-run-item.is-selected .efficiency-run-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .efficiency-run-top {
   display: grid;
+  inline-size: 100%;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
@@ -176,7 +185,8 @@ ul.efficiency-stack {
 }
 
 .efficiency-detail-pane {
-  margin-block-start: 8px;
+  margin-block-end: 12px;
+  min-block-size: var(--run-summary-space);
   min-inline-size: 0;
 }
 
