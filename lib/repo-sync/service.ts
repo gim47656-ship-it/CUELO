@@ -63,7 +63,8 @@ export function originName(url: string): string | null {
   return match && validName(match[1]) ? match[1] : null;
 }
 function installPaths(home: string) {
-  return [resolve(home, "cuelo-run"), resolve(home, "app"), process.env.CUELO_APP_DIR, ...readBusySnapshots(join(home, ".omp/agent")).map((s) => s.appDir)]
+  const root = resolve(home);
+  return [join(root, "cuelo-run"), join(root, "app"), process.env.CUELO_APP_DIR, ...readBusySnapshots(join(root, ".omp/agent")).map((s) => s.appDir)]
     .filter((p): p is string => !!p).map((p) => { try { return realpathSync(p); } catch { return resolve(p); } });
 }
 /**

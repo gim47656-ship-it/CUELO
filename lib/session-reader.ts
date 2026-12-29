@@ -102,7 +102,8 @@ async function sessionProject(cwd: string, verdicts: Map<string, Promise<DirVerd
 /** `test_session` workspaces live under `<agentDir>/test-sessions/`; sessions opened there are trial runs. */
 export function isTrialSessionCwd(cwd: string, agentDir: string = getAgentDir()): boolean {
   if (!cwd) return false;
-  const root = resolve(agentDir, "test-sessions");
+  // Resolve only the runtime root. Resolving the child too makes Next trace **/*/test-sessions.
+  const root = join(resolve(agentDir), "test-sessions");
   const target = resolve(cwd);
   return target === root || target.startsWith(root + sep);
 }

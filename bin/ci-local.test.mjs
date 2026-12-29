@@ -100,12 +100,19 @@ test("app gates block tests on failure and the candidate runs every file once ac
   await run(12, "");
   assert.equal(steps().at(-1), "test");
   assert.deepEqual(steps().sort(), ["lint", "test", "typecheck"]);
-  // Across the shards the checks run once and every shard tests its own part.
-  for (const [shard, expected] of [["1/3", ["typecheck", "lint", "test"]], ["2/3", ["test"]], ["3/3", ["test"]]]) {
+  // Across the shards each check runs on exactly one runner and every shard tests its own part.
+  for (const [shard, expected] of [["1/3", ["test"]], ["2/3", ["typecheck", "test"]], ["3/3", ["lint", "test"]],
+    ["1/2", ["lint", "test"]], ["2/2", ["typecheck", "test"]], ["1/1", ["typecheck", "lint", "test"]]]) {
     await run(11, "", shard);
-    assert.deepEqual(steps(), expected);
-    assert.match(readFileSync(join(dir, "args"), "utf8"), new RegExp(`--isolate --shard=${shard}`));
+    assert.deepEqual(steps(), expected, shard);
+    const args = readFileSync(join(dir, "args"), "utf8");
+    if (shard !== "1/1") assert.match(args, new RegExp(`--isolate --shard=${shard}`));
   }
+  // A failed check blocks its own shard's tests.
+  await assert.rejects(run(11, "typecheck", "2/3"), /typecheck: exit 21/);
+  assert.deepEqual(steps(), ["typecheck"]);
+  await assert.rejects(run(11, "lint", "3/3"), /lint: exit 22/);
+  assert.deepEqual(steps(), ["lint"]);
 
   // Exercise Bun's real directory discovery, including a nested file and a similarly named sibling.
   const files = ["session-index/nested/a", "security-audit/b", "session-index-other/c", "d"];

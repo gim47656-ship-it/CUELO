@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, join, resolve } from "node:path";
+import { basename, isAbsolute, join, relative, resolve } from "node:path";
 import { withFileLock } from "@oh-my-pi/pi-utils/file-lock";
 import { writePrivateFileAtomicSync } from "@/lib/atomic-file";
 import type { CueloUpdateResponse } from "@/lib/api-types";
@@ -133,7 +133,7 @@ export function detectInstallMode(input: DetectInput): SelfUpdateModeInfo {
     && exists("/etc/cuelo/cloud-update-enabled")) {
     return { mode: "cloud", supported: true, reason: null };
   }
-  if (inServiceUnit && resolve(input.appRoot) === resolve(serviceRoot) && exists(updateScript)) {
+  if (inServiceUnit && relative(input.appRoot, serviceRoot) === "" && exists(updateScript)) {
     return { mode: "wsl", supported: true, reason: null };
   }
 

@@ -148,10 +148,11 @@ function normalizeRequest(requestId: string): ExternalUpdateRequest | null {
     : Number(raw.completionContractVersion);
   if (completionContractVersion !== 0 && completionContractVersion !== 1) return null;
   const maintenanceDirectory = resolve(String(raw.maintenanceDirectory ?? ""));
-  const expectedMaintenance = resolve(join(externalUpdateRoot(), "maintenance", requestId));
+  // externalUpdateRoot() is already absolute; these are runtime receipts, not build assets.
+  const expectedMaintenance = join(externalUpdateRoot(), "maintenance", requestId);
   const transactionReceiptPath = resolve(String(raw.transactionReceiptPath ?? ""));
-  const expectedTransaction = resolve(join(externalUpdateRoot(), "transactions", `${requestId}.json`));
-  const expectedResult = resolve(resultPath(requestId));
+  const expectedTransaction = join(externalUpdateRoot(), "transactions", `${requestId}.json`);
+  const expectedResult = resultPath(requestId);
   if (
     maintenanceDirectory !== expectedMaintenance
     || transactionReceiptPath !== expectedTransaction
@@ -381,7 +382,7 @@ function normalizeDeploymentCompletion(
     || !existsSync(rollbackPackagePath)
     || requiredShims.some((name) => !backedUpShims.includes(name) || !existsSync(join(rollbackShimDirectory, name)))
   ) return null;
-  const expectedCleanupPath = resolve(join(request.maintenanceDirectory, "cleanup.json"));
+  const expectedCleanupPath = join(request.maintenanceDirectory, "cleanup.json");
   if (
     resolve(String(cleanupOwner.progressPath ?? "")) !== expectedCleanupPath
     || Number(cleanupOwner.ownerPid) <= 0

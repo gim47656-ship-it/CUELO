@@ -46,6 +46,11 @@ function readSkillLock(path: string): Record<string, SkillLockEntry> {
   }
 }
 
+// Profile locations are chosen at runtime. Don't trace every skills directory in the build tree.
+function skillsDir(...root: string[]): string {
+  return join(...root, "skills");
+}
+
 function isWithin(path: string, root: string): boolean {
   const rel = relative(resolve(root), resolve(path));
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
@@ -131,8 +136,8 @@ export function annotateSkillsWithInstallInfo(
   const projectEntries = readSkillLock(projectLockPath);
   // omp reads its own `~/.omp/agent/skills` plus the Claude layout that the
   // `skills` CLI writes into; treat both as managed install roots.
-  const globalSkillsRoots = [join(agentDir, "skills"), join(homedir(), ".claude", "skills")];
-  const projectSkillsRoots = [join(cwd, ".omp", "skills"), join(cwd, ".claude", "skills")];
+  const globalSkillsRoots = [skillsDir(agentDir), skillsDir(homedir(), ".claude")];
+  const projectSkillsRoots = [skillsDir(cwd, ".omp"), skillsDir(cwd, ".claude")];
 
   return skills.map((skill) => {
     if (!existsSync(skill.filePath)) return skill;

@@ -314,7 +314,7 @@ export function changedTestCommand(changed, hidden, command = extensionTestComma
   return tests.length ? [...command.filter((arg) => !arg.startsWith("./")), "--isolate", ...tests] : undefined;
 }
 
-/** Only the first shard (or an unsharded run) runs a suite's fixed steps, so each runs exactly once per suite. */
+/** Only the first shard (or an unsharded run) runs a harness suite's fixed steps, so each runs exactly once per suite. */
 export const runsFixedSteps = (shard) => !shard || shard.index === 1;
 
 export function setupTestCommands(privateCheckout) {
@@ -527,8 +527,11 @@ export async function runGates(gates, env, signal, { cwd, cores, gib } = localHo
 
 export async function runApp(env, signal, host = localHost(), shard = undefined) {
   const { cwd, cores, gib } = host;
-  // Next typegen writes .next/types and next-env.d.ts, both ignored by ESLint.
-  if (runsFixedSteps(shard)) await runGates(["typecheck", "lint"], env, signal, host);
+  // Across shards each check runs on one runner: typecheck on shard 2 and lint on shard 3 of three, beside the two shortest
+  // test parts (public run 52497401756: tests 122/115/96 s, typecheck 19 s, lint 40 s). Fewer shards wrap around to shard 1.
+  // Lint needs no typegen: ESLint ignores .next/types and next-env.d.ts.
+  const gates = ["typecheck", "lint"].filter((_, at) => !shard || (at + 1) % shard.count === shard.index - 1);
+  await runGates(gates, env, signal, host);
   const githubActions = env.GITHUB_ACTIONS === "true";
   const localTimeout = githubActions ? [] : ["--timeout=60000"];
   const flags = appTestFlags(cores, githubActions ? Infinity
