@@ -676,6 +676,13 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     }
     return { checks: [], waiver };
   }
+  // A version pin only exempts suites that opted in and have no other matching input.
+  // Unpublished manifest changes have a different base; never narrow those or drop the last check.
+  const scoped = selected.filter(check => !check.paths.includes("!version-only:package.json") ||
+    selectBy.some(file => file !== "package.json" && selectsCheck(check.paths, file)));
+  const narrow = base && base !== "unborn" && scoped.length > 0 && scoped.length < selected.length &&
+    paths.includes("package.json") && !options.selectionPaths?.includes("package.json");
+  const checksFor = async (tree: string) => narrow && await packageVersionOnly(git, base, tree) ? scoped : selected;
   const planned = await planDelegation(options, git, selected, publicationHead);
   const notes: (string | undefined)[] = [planned?.note];
   const withNotes = (result: FinalizeChecksResult): FinalizeChecksResult => {
@@ -683,12 +690,18 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     return context ? { ...result, candidateContext: context } : result;
   };
   const plan = planned?.plan;
-  if (!plan) return withNotes(await runLocalChecks(options, root, git, paths, source, selected, configPath, publicationHead));
-  const delegatedDefinitions = new Set(plan.checks.map((check) => check.definition));
+  const localOnly = () => runLocalChecks(options, root, git, paths, source, selected, configPath, publicationHead);
+  if (!plan && !narrow) return withNotes(await localOnly());
+  const delegatedDefinitions = new Set(plan?.checks.map((check) => check.definition));
   const isDelegated = (check: Check) => delegatedDefinitions.has(JSON.stringify(check));
   const gitCommand = options.git ?? "git";
   /** Starts remote verification of exactly this tree; undefined keeps every check local (policy change, or no service before a dispatch). */
-  const start = async (tree: string): Promise<Delegation | undefined> => {
+  const start = async (tree: string, checks: readonly Check[]): Promise<Delegation | undefined> => {
+    if (!plan) return undefined;
+    // The job list, its reuse key and the reported results must describe the same checks.
+    const definitions = new Set(checks.map(check => JSON.stringify(check)));
+    const remote = { ...plan, checks: plan.checks.filter(check => definitions.has(check.definition)) };
+    if (!remote.checks.length) return undefined;
     const policy = await candidatePolicyChange(git, plan, tree);
     if (policy) {
       notes.push(policy);
@@ -696,8 +709,8 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     }
     const commit = publicationHead ? await candidateCommit(exec, gitCommand, root, tree, publicationHead) : options.configHead!;
     try {
-      const handle = await startRemoteVerification(plan, { commit, tree }, { exec, git: gitCommand, root, signal: options.signal, onProgress: options.onProgress, pollMs: options.remotePollMs });
-      return { commit, tree, handle };
+      const handle = await startRemoteVerification(remote, { commit, tree }, { exec, git: gitCommand, root, signal: options.signal, onProgress: options.onProgress, pollMs: options.remotePollMs });
+      return { commit, tree, handle, checks };
     } catch (error) {
       if (!(error instanceof RemoteUnavailable) || options.signal?.aborted) throw error;
       notes.push(`Remote candidate checks were unavailable (${error.message}); the checks ran locally.`);
@@ -706,7 +719,7 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
   };
   /** Runs the local-only checks (on the same tree) while the remote run proceeds; a local failure cancels the remote run. */
   const finish = async (delegation: Delegation, runLocal?: (checks: readonly Check[]) => Promise<FinalizeChecksResult>): Promise<FinalizeChecksResult> => {
-    const local = selected.filter((check) => !isDelegated(check));
+    const local = delegation.checks.filter((check) => !isDelegated(check));
     let localResult: FinalizeChecksResult | undefined;
     try {
       if (local.length) localResult = await runLocal!(local);
@@ -726,32 +739,36 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     const queue = [...localResult?.checks ?? []];
     const remoteResult = (name: string): CheckResult => ({ name, seconds: run.seconds, reused: run.reused, remote: { runId: run.runId, url: run.url } });
     return withNotes({
-      checks: selected.map((check) => isDelegated(check) ? remoteResult(check.name) : queue.shift()!),
+      checks: delegation.checks.map((check) => isDelegated(check) ? remoteResult(check.name) : queue.shift()!),
       ...(publicationHead ? { publicationHead, candidateTree: delegation.tree } : {}),
       candidateContext: [localResult?.candidateContext, `Remote candidate checks verified commit ${delegation.commit} (tree ${delegation.tree}) in ${run.url}.`].filter(Boolean).join(" "),
     });
   };
   if (!publicationHead) {
     // Integration: the clean checkout is the rebased commit itself, so its tree is the candidate both sides verify.
-    const delegation = await start((await gitOutput(git, ["rev-parse", "--verify", `${options.configHead}^{tree}`])).trim());
+    const checks = options.configHead ? await checksFor(options.configHead) : selected;
+    const delegation = plan && await start((await gitOutput(git, ["rev-parse", "--verify", `${options.configHead}^{tree}`])).trim(), checks);
     const runLocal = (checks: readonly Check[]) => runSelectedChecks(options, root, paths, source, checks, root, git);
-    return delegation ? finish(delegation, runLocal) : withNotes(await runLocal(selected));
+    return delegation ? finish(delegation, runLocal) : withNotes(await runLocal(checks));
   }
-  if (selected.every(isDelegated)) {
+  if (selected.every(isDelegated) && !narrow) {
     // The same private-index staging the finalizer repeats under its lock; the finalizer refuses a commit whose tree differs.
     const tree = await withCandidate(options, root, publicationHead, paths, git, async (_cwd, _git, candidateTree) => candidateTree, false);
-    const delegation = await start(tree);
-    return delegation ? finish(delegation) : withNotes(await runLocalChecks(options, root, git, paths, source, selected, configPath, publicationHead));
+    const delegation = await start(tree, selected);
+    return delegation ? finish(delegation) : withNotes(await localOnly());
   }
   // Local-only checks run on the materialized candidate, never on working bytes that could differ from the tree sent remotely.
-  const shared = await inCandidate(options, root, git, paths, source, configPath, publicationHead, async (run, tree) => {
-    const delegation = await start(tree);
-    return delegation && finish(delegation, (checks) => run(checks, `The local checks ran on the materialized candidate tree ${tree}, the same tree verified remotely.`));
+  return inCandidate(options, root, git, paths, source, configPath, publicationHead, async (run, tree) => {
+    const checks = await checksFor(tree);
+    const delegation = await start(tree, checks);
+    if (!delegation) {
+      return withNotes(await run(checks, checks === scoped ? "Isolated candidate: version-only package.json; other inputs selected suites." : "Checks ran on the isolated candidate."));
+    }
+    return finish(delegation, (local) => run(local, `The local checks ran on the materialized candidate tree ${tree}, the same tree verified remotely.`));
   });
-  return shared ?? withNotes(await runLocalChecks(options, root, git, paths, source, selected, configPath, publicationHead));
 }
 
-type Delegation = { commit: string; tree: string; handle: RemoteHandle };
+type Delegation = { commit: string; tree: string; handle: RemoteHandle; checks: readonly Check[] };
 
 /**
  * The checks the trusted target tip delegates to remote verification (finalize-remote.ts). Without a policy on the target
@@ -792,22 +809,7 @@ async function packageVersionOnly(git: ReadGit, base: string, tree: string): Pro
 
 async function runLocalChecks(options: Options, root: string, git: ReadGit, paths: readonly string[], source: string | undefined,
   selected: readonly Check[], configPath: string, publicationHead: string | undefined): Promise<FinalizeChecksResult> {
-  const inputs = [...paths, ...(options.selectionPaths ?? [])];
-  const scoped = selected.filter(check => !check.paths.includes("!version-only:package.json") ||
-    inputs.some(file => file !== "package.json" && selectsCheck(check.paths, file)));
-  // Never narrow an unpublished manifest from a different base or eliminate the last check.
-  const narrow = scoped.length > 0 && scoped.length < selected.length && paths.includes("package.json") &&
-    !options.selectionPaths?.includes("package.json");
-  if (!publicationHead) {
-    if (narrow && options.configBase && options.configHead && await packageVersionOnly(git, options.configBase, options.configHead)) selected = scoped;
-    return runSelectedChecks(options, root, paths, source, selected, root, git);
-  }
-  if (narrow && publicationHead !== "unborn") {
-    return inCandidate(options, root, git, paths, source, configPath, publicationHead, async (run, tree) => {
-      const versionOnly = await packageVersionOnly(git, publicationHead, tree);
-      return run(versionOnly ? scoped : selected, versionOnly ? "Isolated candidate: version-only package.json; other inputs selected suites." : "Checks ran on the isolated candidate.");
-    });
-  }
+  if (!publicationHead) return runSelectedChecks(options, root, paths, source, selected, root, git);
   const excluded = await excludedPaths(git, paths, true);
   if (!excluded.length) {
     const result = await runSelectedChecks(options, root, paths, source, selected, root, git, "The checks ran on the publication candidate in place; no dirty paths were excluded.");

@@ -264,7 +264,13 @@ pub(super) fn timeline(s: &Workspace, p: Paint, pad: f32) -> El {
             move |_: &Workspace, n| Cow::Owned(key(n)),
             move |s: &Workspace, n| {
                 let item = &s.data.messages[s.questions[n]];
-                let excerpt: String = item.text.chars().take(140).collect();
+                let excerpt: String = item
+                    .question_preview
+                    .as_deref()
+                    .unwrap_or(&item.text)
+                    .chars()
+                    .take(140)
+                    .collect();
                 let label = format!("{}/{} {}", n + 1, s.questions.len(), excerpt);
                 let active = s.reading == Some(n);
                 hit(&key(n), &label, p)

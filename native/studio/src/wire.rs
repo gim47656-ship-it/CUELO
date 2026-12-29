@@ -181,6 +181,8 @@ pub struct Message {
     pub id: String,
     pub role: Role,
     pub text: String,
+    #[serde(rename = "questionPreview")]
+    pub question_preview: Option<String>,
     pub label: Option<String>,
     pub time: Option<String>,
     #[serde(default)]

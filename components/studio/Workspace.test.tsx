@@ -1399,6 +1399,28 @@ test("Rune appearance selections use the existing reversible local stores and le
   }
 });
 
+test("question labels follow the typed request without changing copied text or retaining an obsolete label", () => {
+  const text = `${SUPER_MODE_HEADER}\n\n+persistent\n\nReview index.ts`;
+  const document = composeDocumentPrompt("Read this", [{ name: "notes.txt", mimeType: "text/plain", size: 7, text: "private" }]);
+  const { rows } = conversation([
+    { role: "user", content: text, timestamp: 1 },
+    { role: "user", content: document, timestamp: 2 },
+    { role: "user", content: "[자율 진행] personal note", timestamp: 3 },
+  ], ["one", "two", "three"], false, false, false, false);
+  assert.equal(rows[0].questionPreview, "Review index.ts");
+  assert.equal(rows[0].text, "+persistent\n\nReview index.ts");
+  assert.equal(rows[1].questionPreview, "Read this");
+  assert.equal(rows[1].text, "Read this\n\nAttached: notes.txt");
+  assert.doesNotMatch(JSON.stringify(rows), /private/);
+  assert.equal(rows[2].text, "[자율 진행] personal note");
+  const frame = { title: "CUELO", active: "one", sessions: [], tools: [], messages: rows };
+  const encode = studioEncoder();
+  encode(frame);
+  const update = JSON.parse(encode({ ...frame, messages: [rows[0], { ...rows[1], questionPreview: "Revised" }, rows[2]] }));
+  assert.equal(update.keepMessages, 1);
+  assert.equal(update.messages[0].questionPreview, "Revised");
+});
+
 test("provider errors remain actionable; only successful file writes appear as previews; project aliases do not merge paths", () => {
   const error = conversation([{ role: "assistant", model: "demo", provider: "qa", stopReason: "error", content: [],
     errorMessage: "400 QA-400 token=private-value user@example.org" }], ["fail"], false, false, false, false);

@@ -1,5 +1,6 @@
 "use client";
 import { surface, Surface, dom } from "@/components/workbench";
+import { requestPreview } from "@/lib/request-preview";
 
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 
@@ -185,7 +186,8 @@ interface RailTickProps {
 
 // Memoized so moving through the conversation re-renders two ticks, not all.
 const RailTick = memo(function RailTick({ question, position, count, active, focusable, onJump, onMoveFocus }: RailTickProps) {
-  const preview = question.text.length > 140 ? `${question.text.slice(0, 140)}…` : question.text;
+  const text = requestPreview(question.text).trim();
+  const preview = text.length > 140 ? `${text.slice(0, 140).replace(/[\uD800-\uDBFF]$/, "")}…` : text;
   return (
     surface("question_tick", [], {
       questionRailTick: () => dom<"button">({

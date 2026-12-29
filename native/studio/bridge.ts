@@ -18,6 +18,8 @@ export interface StudioMessage {
   id: string;
   role: "user" | "assistant" | "tool" | "system" | "error" | "thinking";
   text: string;
+  /** Only the question rail uses this shorter label. Copy and search still read text. */
+  questionPreview?: string;
   label?: string;
   time?: string;
   live?: boolean;
@@ -204,7 +206,7 @@ export async function warmStudio(): Promise<void> {
 function unchanged(a: StudioMessage | undefined, b: StudioMessage | undefined) {
   if (!a || !b) return false;
   return a === b || a.id === b.id && a.role === b.role && a.text === b.text && a.live === b.live &&
-    a.label === b.label && a.detail === b.detail && a.time === b.time;
+    a.questionPreview === b.questionPreview && a.label === b.label && a.detail === b.detail && a.time === b.time;
 }
 
 /** Rows and tools hold only primitive fields. A session change rebuilds their

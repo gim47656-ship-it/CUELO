@@ -254,6 +254,45 @@ test("repositories without a policy on the target, or other targets, keep local 
   expect(await f.localRuns()).toEqual(["suite-a"]);
 });
 
+test("remote and local checks use the same version-only decision on the pinned release tree", async () => {
+  const optIn = ["package.json", "!version-only:package.json"];
+  const f = await fixture({
+    checks: [check("app", ["src/", ...optIn]), check("extensions", ["ext/", ...optIn]),
+      check("core", ["core/", ...optIn]), check("public", ["package.json"])],
+    remote: { app: 1, extensions: 2 },
+  });
+  const file = join(f.root, "package.json");
+  const manifest = (version: string, extra = {}) => JSON.stringify({ name: "cuelo", version, ...extra }, null, 2) + "\n";
+  await writeFile(file, manifest("1.0.0"));
+  f.git("add", "package.json");
+  f.git("commit", "-qm", "release base");
+  const configBase = f.git("rev-parse", "HEAD");
+  await writeFile(file, manifest("1.0.1"));
+  const names = (result: Awaited<ReturnType<typeof f.run>>) => result?.checks.map(item => [item.name, !!item.remote]);
+  const files = ["src/main.txt", "package.json"];
+  expect(names(await f.run({ files: ["package.json"] }))).toEqual([["public", false]]);
+  expect(f.state.dispatched).toEqual([]);
+  await writeFile(join(f.root, "src", "main.txt"), "app change");
+  const release = await f.run({ files });
+  const appOnly = [["app", true], ["public", false]];
+  expect(names(release)).toEqual(appOnly);
+  const dispatch = f.state.dispatched[0];
+  expect(dispatch["inputs[tree]"]).toBe(release!.candidateTree!);
+  expect(JSON.parse(dispatch["inputs[jobs]"])).toEqual([{ suite: "app", shard: "1/1" }]);
+  const all = [["app", true], ["extensions", true], ["core", false], ["public", false]];
+  // A verified app-only run on this very tree cannot cover unpublished changes to the manifest.
+  expect(names(await f.run({ files, selectionPaths: ["package.json"] }))).toEqual(all);
+  expect(JSON.parse(f.state.dispatched[1]["inputs[jobs]"])).toEqual([
+    { suite: "app", shard: "1/1" }, { suite: "extensions", shard: "1/2" }, { suite: "extensions", shard: "2/2" },
+  ]);
+  expect(await f.localRuns()).toContain("core");
+  f.git("commit", "-qam", "release");
+  const configHead = f.git("rev-parse", "HEAD");
+  expect(names(await f.run({ publicationCandidate: false, configBase, configHead, files }))).toEqual(appOnly);
+  await writeFile(file, manifest("1.0.2", { scripts: { test: "bun test" } }));
+  expect(names(await f.run({ files: ["package.json"] }))).toEqual(all);
+});
+
 test("integration verifies the rebased commit itself against the fetched target tip", async () => {
   const f = await fixture();
   await writeFile(join(f.root, "src", "main.txt"), "integrated\n");

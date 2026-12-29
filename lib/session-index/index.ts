@@ -24,6 +24,9 @@ import { projectLine } from "./project";
 
 const INDEX_VERSION = 7;
 const CHUNK_BYTES = 4 << 20;
+// The wait blocks the event loop and only saves parsing files directly, so it covers little more than another process's
+// one-chunk write (about 100 ms for 4 MiB on the arm64 server).
+const BUSY_TIMEOUT_MS = 250;
 const LINE_SEPARATORS = [Buffer.from("\u2028"), Buffer.from("\u2029")];
 
 /** Length of the prefix of `bytes` that ends with a line end (CR, LF, U+2028 or U+2029), 0 when there is none. */
@@ -137,7 +140,7 @@ export function sessionIndexPath(agentDir: string): string {
 function initDatabase(path: string): Database {
   const db = new Database(path, { create: true });
   try {
-    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`);
     db.exec("PRAGMA synchronous = NORMAL");
     const current = () => db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version === INDEX_VERSION;
     if (!current()) {

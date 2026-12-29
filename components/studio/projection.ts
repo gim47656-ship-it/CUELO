@@ -79,7 +79,12 @@ export function conversation(raw: AgentMessage[], entryIds: string[], busy: bool
     const id = `${entry || `pending:${item.idx}`}:${item.kind === "answer" ? item.runIndex : 0}`;
     const role = msg.role === "user" || msg.role === "assistant" ? msg.role : "system";
     let text = conversationItemText(item, messages);
-    if (msg.role === "user") text = stripSuperModeHeader(getDocumentPromptDisplayText(text)).text;
+    let questionPreview: string | undefined;
+    if (msg.role === "user") {
+      const request = requestPreview(text).trim();
+      text = stripSuperModeHeader(getDocumentPromptDisplayText(text)).text;
+      if (request && request !== text) questionPreview = request.slice(0, 140).replace(/[\uD800-\uDBFF]$/, "");
+    }
     if (msg.role === "assistant" && msg.replyTranslation?.kind === "translated") {
       if (translated.has(item.idx)) continue;
       translated.add(item.idx);
@@ -90,7 +95,8 @@ export function conversation(raw: AgentMessage[], entryIds: string[], busy: bool
     if (images) text += `${text ? "\n" : ""}${ko ? `이미지 ${images}개` : `Images: ${images}`}`;
     const error = msg.role === "assistant" ? getAssistantErrorMessage(msg, { hideThinking }) : null;
     if (entry) details.set(id, entry);
-    if (text) rows.push({ id, role, text, ...(entry && (images || translated.has(item.idx)) ? { detail: id } : {}) });
+    if (text) rows.push({ id, role, text, ...(questionPreview ? { questionPreview } : {}),
+      ...(entry && (images || translated.has(item.idx)) ? { detail: id } : {}) });
     if (error) rows.push({ id: `${id}:error`, role: "error", text: rendererError(error), ...(entry ? { detail: id } : {}) });
   }
   return { rows, details, hasProcess: process.length > 0 };
