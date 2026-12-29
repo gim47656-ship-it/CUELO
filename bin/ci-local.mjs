@@ -15,7 +15,7 @@ const coreVersionPattern = "\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za
 const coreVersion = new RegExp(`^${coreVersionPattern}$`);
 const suites = ["harness-extensions", "harness-core", "public-notes", "public-scan", "private-files", "app"];
 const usage = `Usage: node bin/ci-local.mjs <${suites.join(" | ")}> [...]`;
-// Keep small runners serial. On larger hosts, overlapping many disk-backed SDK and git
+// Keep small shared hosts serial. On larger hosts, overlapping many disk-backed SDK and git
 // fixtures can exhaust the five-second test budget even with no other suite running.
 // Local publication starts the app, extension and core suites together. On a
 // 12-core host with a running VM, their workers and tmpfs exhausted RAM. Leave
@@ -290,7 +290,11 @@ const bunShardFlags = (shard) => shard && shard.count > 1 ? ["--isolate", `--sha
  * Local width 4: on a 12-core PC the whole suite took 89 s at --parallel=4 and 135 s at --parallel=2 (2026-12-06,
  * after splitting the long git-finalizer files so none exceeds about 18 s).
  */
-export function extensionTestCommand(shard, githubActions = process.env.GITHUB_ACTIONS === "true", width = harnessWidth(availableParallelism(), sharedGiB).extensions) {
+export function extensionTestCommand(shard, githubActions = process.env.GITHUB_ACTIONS === "true", width) {
+  // Each Actions shard has its own runner, unlike local suites sharing one machine.
+  const cores = availableParallelism();
+  width ??= githubActions && shard?.count > 1 && cores >= 2 && cores < 8
+    ? 2 : harnessWidth(cores, sharedGiB).extensions;
   return ["bun", "test", ...(githubActions ? [] : ["--timeout=60000"]), ...(width > 1 ? [`--parallel=${width}`] : []),
     ...bunShardFlags(shard), "./agent/extensions/tests", "./agent/extensions/command-guard",
     "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
