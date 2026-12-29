@@ -154,6 +154,27 @@ test("check labels come from the command words, not from paths", () => {
   assert.equal(readCheckRun(bash("c", "test -s out.log"), exited("c", 0)), null);
 });
 
+test("Python unittest and actionlint keep their own labels and exit evidence in the work summary", () => {
+  const unit = "python3 -B -m unittest discover -s .github/scripts -p test_release.py -v";
+  const lint = "/tmp/build-tools/actionlint .github/workflows/release.yml";
+  const flow = flowOf([[bash("py", unit), exited("py", 0)], [bash("yaml", lint), exited("yaml", 1)]]);
+  const checks = viewOf(flow, "check");
+  assert.equal(checks.status, "failed");
+  assert.deepEqual(checks.steps.map(step => [step.stage === "check" && step.labels, step.outcome]),
+    [[["test"], "passed"], [["lint"], "failed"]]);
+  const read = (cmd: string) => readCheckRun(bash("c", cmd), exited("c", 0));
+  assert.deepEqual(read("env PYTHONPATH=. python -I -m unittest lint")?.labels, ["test"]);
+  assert.deepEqual(read("python3 -m unittest && actionlint")?.labels, ["test", "lint"]);
+  assert.equal(read(`${unit} | tail -2`)?.state, "unverified");
+  assert.equal(read(`${lint} || true`)?.state, "unverified");
+  for (const cmd of [
+    "python3 -m unittest discover -h", "python3 -V -m unittest", "python3 -c pass -m unittest",
+    "python3 script.py -m unittest", "python3 -m unittest.mock", "python3 -W -m unittest",
+    "rg actionlint release.yml", "command -v actionlint", "actionlint --help", "actionlint -version",
+    "actionlint -init-config", "actionlint --version=true", "echo python3 -m unittest",
+  ]) assert.equal(read(cmd), null, cmd);
+});
+
 test("CI and deploy commands are their own stages and never count as checks", () => {
   const watch = "gh run watch 39264328918 -R owner/repo --exit-status >/dev/null 2>&1; ec=$?; gh run view 39264328918 -R owner/repo --json status,conclusion -q '.status+\" \"+.conclusion'; exit $ec";
   for (const command of [watch, "gh run list --workflow \"Verify build\" --limit 3", DEPLOY]) {

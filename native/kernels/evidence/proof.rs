@@ -118,7 +118,7 @@ fn trace_shell<'a>(shell: &mut Shell, depth: usize, budget: &mut usize, facts: &
                     }
                     if call.decisive & CHECK != 0 {
                         facts.optional |= words.iter().any(|w| w == "--if-present");
-                        if !refused { facts.labels.collect(words,call.at); }
+                        if !refused { facts.labels.collect(words,call.at,call.check_label); }
                     }
                     let shown = echoes.get(i).copied().flatten().filter(|hit| p+1 == pipelines && k == 0
                         && (hit.first || !many) && !call.detached && !command.uncertain);
@@ -132,7 +132,7 @@ fn trace_shell<'a>(shell: &mut Shell, depth: usize, budget: &mut usize, facts: &
                     trace.missing |= call.decisive & !proven;
                     (call.stages,call.decisive)
                 };
-                if refused && depth == 0 && stages & CHECK != 0 { facts.labels.collect(words,call.at); }
+                if refused && depth == 0 && stages & CHECK != 0 { facts.labels.collect(words,call.at,call.check_label); }
                 if p+1 < pipelines { echoable &= if many { 0 } else { call.neutral }; }
                 let filters = if pipefail && call.filter { decided } else { 0 };
                 if !(last && final_exit) { trace.masked |= ALL & !(filters | call.neutral | decisive); }

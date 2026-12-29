@@ -138,24 +138,52 @@ fn check_word(word: &str) -> bool {
     }
     (start == 0 || s[start-1] != b'-') && label(&s[start..]) != 0
 }
-fn check(name: &str, args: &Words) -> bool {
-    if matches!(name,"test"|"[") || args.iter().any(|w| matches!(w.as_str(),"--help"|"-h"|"--version")) { return false; }
-    check_word(name) || (matches!(name,"bun"|"bunx"|"npm"|"npx"|"pnpm"|"yarn"|"node"|"python"|"python3"|"deno")
-        && ((name == "node" && node_test(args)) || runner_target(args).is_some_and(|w| check_word(w))))
+// Stop at the interpreter's entry point. A script or -c argument can itself
+// contain "-m unittest"; -V and the help modes exit without running a module.
+fn python_unittest(args: &Words) -> bool {
+    let mut words = args.iter().map(String::as_str);
+    while let Some(arg) = words.next() {
+        match arg {
+            "-m" => return words.next() == Some("unittest"),
+            "-X"|"-W"|"--check-hash-based-pycs" => { words.next(); }
+            _ if arg.strip_prefix('-').is_some_and(|s| !s.is_empty() && s.bytes().all(|c| b"bBdEIOPqsSuvx".contains(&c))) => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+// Some(0) keeps the usual command-word labels. Exact tools supply their own
+// label so neither a path nor a test selector can change what was run.
+fn check(name: &str, args: &Words) -> Option<u32> {
+    if matches!(name,"test"|"[") || args.iter().any(|w| matches!(w.as_str(),"--help"|"-h"|"--version")) { return None; }
+    if name == "actionlint" {
+        let query = args.iter().any(|w| w.strip_prefix('-').is_some_and(|flag|
+            matches!(flag.trim_start_matches('-').split('=').next(), Some("h"|"help"|"version"|"init-config"))));
+        return (!query).then_some(label(b"lint"));
+    }
+    if matches!(name,"python"|"python3") && python_unittest(args) { return Some(label(b"test")); }
+    let runner = matches!(name,"bun"|"bunx"|"npm"|"npx"|"pnpm"|"yarn"|"node"|"python"|"python3"|"deno");
+    let known = check_word(name) || (name == "node" && node_test(args))
+        || (runner && runner_target(args).is_some_and(|w| check_word(w)));
+    known.then_some(0)
 }
 #[derive(Default)]
 pub struct Labels { bits: u32, seen: u32 }
 impl Labels {
     pub fn bits(&self) -> u32 { self.bits }
-    pub fn collect(&mut self, words: &Words, at: usize) {
+    fn insert(&mut self, id: u32) {
+        if id != 0 && self.seen & (1 << id) == 0 {
+            self.bits |= id << (self.seen.count_ones() * 3);
+            self.seen |= 1 << id;
+        }
+    }
+    pub fn collect(&mut self, words: &Words, at: usize, explicit: u32) {
+        if explicit != 0 { return self.insert(explicit); }
         for (i,w) in words.iter().enumerate() {
             if i == at && w == "test" { continue; }
             for part in w.trim_start_matches('-').split(':') {
-                let id = label(part.as_bytes());
-                if id != 0 && self.seen & (1 << id) == 0 {
-                    self.bits |= id << (self.seen.count_ones() * 3);
-                    self.seen |= 1 << id;
-                }
+                self.insert(label(part.as_bytes()));
             }
         }
     }
@@ -180,6 +208,7 @@ fn git_write(args: &Words) -> Option<u8> {
 #[derive(Default)]
 pub struct Invocation<'a> {
     pub at: usize,
+    pub check_label: u32,
     pub stages: u8,
     pub decisive: u8,
     pub neutral: u8,
@@ -212,7 +241,10 @@ pub fn classify(words: &Words) -> Invocation<'_> {
         call.stages |= DEPLOY;
         call.revision = words.get(i+1).map(String::as_str).filter(|s| (7..=40).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit()));
     }
-    if check(name,args) { call.stages |= CHECK; }
+    if let Some(id) = check(name,args) {
+        call.stages |= CHECK;
+        call.check_label = id;
+    }
     if name == "git" && let Some(op) = git_write(args) {
         call.neutral |= COMMIT;
         call.git = op;
