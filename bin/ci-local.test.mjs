@@ -179,13 +179,16 @@ test("shared memory limits nested workers without changing extension coverage", 
   }
 });
 
-test("extension shards run the same bun test directories, differ only in --isolate --shard, and only the first runs the fixed steps", () => {
+test("extension shards share test directories and only the candidate matrix uses timing weights", () => {
   const unsharded = extensionTestCommand(undefined, true, 1);
   assert.ok(!unsharded.some((arg) => arg.startsWith("--shard") || arg === "--isolate"));
-  for (let index = 1; index <= 3; index++) {
-    const argv = extensionTestCommand(parseShard(`${index}/3`), true, 1);
-    assert.deepEqual(argv.filter((arg) => !arg.startsWith("--shard=") && arg !== "--isolate"), unsharded);
-    assert.deepEqual(argv.filter((arg) => arg.startsWith("--shard=") || arg === "--isolate"), ["--isolate", `--shard=${index}/3`]);
+  const timings = "--timings=agent/extensions/tests/fixtures/extension-timings.json";
+  for (const count of [3, 6]) {
+    for (let index = 1; index <= count; index++) {
+      const shard = `${index}/${count}`;
+      const argv = extensionTestCommand(parseShard(shard), true, 1);
+      assert.deepEqual(argv, ["bun", "test", "--isolate", `--shard=${shard}`, ...(count === 3 ? [timings] : []), ...unsharded.slice(2)]);
+    }
   }
   assert.deepEqual(extensionTestCommand(parseShard("1/1"), true, 1), unsharded);
   assert.ok(extensionTestCommand(undefined, false, 1).includes("--timeout=60000"));

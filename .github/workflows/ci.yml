@@ -79,8 +79,19 @@ jobs:
         run: node .github/scripts/ci-summary.mjs
 
   native:
-    name: Rebuild Rust kernels and verify Rune rules
+    name: ${{ matrix.check }}
     if: github.repository == 'gim47656-ship-it/CUELO'
+    # The two Studio targets and the kernels each rebuild from the checkout.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - check: Rebuild Rust kernels and verify Rune rules
+            command: bash native/verify.sh
+          - check: Test Rune Studio
+            command: cargo test --locked --manifest-path native/studio/Cargo.toml
+          - check: Verify Rune Studio web assets
+            command: bun native/studio/generate.mjs --check
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -94,11 +105,8 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install pinned Rust and Wasm target
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
-      - name: Compare generated modules with source and VM results
-        run: |
-          bash native/verify.sh
-          cargo test --locked --manifest-path native/studio/Cargo.toml
-          bun native/studio/generate.mjs --check
+      - name: ${{ matrix.check }}
+        run: ${{ matrix.command }}
 
   verify-linux:
     name: Verify ${{ matrix.task }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }} (Linux)
@@ -173,10 +181,7 @@ jobs:
     if: github.repository == 'gim47656-ship-it/CUELO'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The 4-core runner runs the extension suite in one bun process (--parallel timed out there,
-    # 2026-11-27), 7.5 minutes for about 3,900 tests. Shards on separate runners take the
-    # slowest shard's time instead: CUELO_CI_SHARD splits the files. With three extension shards
-    # the first, which also type-checks and lints Tools, took 5 minutes and held the whole run (2026-12-26).
+    # Shard 1 also type-checks and lints Tools. The public extension jobs keep six shards.
     strategy:
       fail-fast: false
       matrix:

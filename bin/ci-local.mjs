@@ -295,8 +295,11 @@ export function extensionTestCommand(shard, githubActions = process.env.GITHUB_A
   const cores = availableParallelism();
   width ??= githubActions && shard?.count > 1 && cores >= 2 && cores < 8
     ? 2 : harnessWidth(cores, sharedGiB).extensions;
+  // Three candidate shards used to put four long Git fixtures on the same runner.
+  // Bun weights: median per-file test sums from three runs (2026-12-29), rounded to seconds, keeping 2s and up.
+  const timings = githubActions && shard?.count === 3 ? ["--timings=agent/extensions/tests/fixtures/extension-timings.json"] : [];
   return ["bun", "test", ...(githubActions ? [] : ["--timeout=60000"]), ...(width > 1 ? [`--parallel=${width}`] : []),
-    ...bunShardFlags(shard), "./agent/extensions/tests", "./agent/extensions/command-guard",
+    ...bunShardFlags(shard), ...timings, "./agent/extensions/tests", "./agent/extensions/command-guard",
     "./agent/tools/git-finalizer", "./agent/tools/windows-control", "./agent/tools/artifact-search",
     "./agent/tools/vm-build", "./agent/tools/ego-browser", "./agent/tools/deploy-verify",
     "./agent/tools/windows-build", "./agent/cuelo-plugins/scratch-dependency-hint", "./skill-cost", "./effort-judge"];
