@@ -542,6 +542,8 @@ Codex 대화의 추론 강도를 `persistent`로 설정해 두면 정상 종료 
 
 공개 웹 소스 릴리스와 변경 내용은 [GitHub Releases](https://github.com/gim47656-ship-it/CUELO/releases)에서 확인하세요. 새 `package.json` 버전이 공개 `main`에 올라가 CI가 성공하면 GitHub 릴리스와 npm `cuelo` 게시가 자동으로 실행됩니다([릴리스 절차](./docs/release.md)).
 
+Studio 화면 묶음은 소스와 빌드 조건이 같을 때만 이전 릴리스에서 가져옵니다. 두 묶음의 크기와 해시를 확인하지 못하면 새로 빌드합니다. 앱 검사는 그대로 실행합니다.
+
 ### 사용량·사이드 챗·SubAgent 아카이브
 
 사용량 카드, 사이드 챗, SubAgent 아카이브는 앱 서버가 `/api/sidecars/*` 경로로 같은 프로세스 안에서 제공합니다. 별도 포트나 프로세스는 없습니다. 개발자의 인증정보나 대화 기록을 제공하는 서비스가 아니라, 각 사용자 PC의 데이터를 읽는 서비스입니다.

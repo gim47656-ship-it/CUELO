@@ -153,6 +153,9 @@ jobs:
     timeout-minutes: 35
     permissions:
       contents: read
+      actions: read
+    outputs:
+      artifact: ${{ steps.renderer.outputs.artifact }}
     env:
       RUSTUP_TOOLCHAIN: "1.100.0"
     steps:
@@ -161,11 +164,25 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.sha }}
           persist-credentials: false
+      - name: Look for a matching verified renderer
+        id: renderer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ needs.release.outputs.sha }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run && "$GITHUB_SHA" == "$TARGET_SHA" && -f .github/scripts/studio_release.py ]]; then
+            python3 .github/scripts/studio_release.py "$RUNNER_TEMP/studio"
+          else
+            echo 'artifact=studio' >> "$GITHUB_OUTPUT"
+            echo 'reused=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Set up Bun
+        if: steps.renderer.outputs.reused != 'true'
         uses: oven-sh/setup-bun@v2
         with:
           bun-version: "1.4.4"
       - name: Build the renderer archives
+        if: steps.renderer.outputs.reused != 'true'
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
           bun native/studio/generate.mjs --release "$RUNNER_TEMP/studio"
@@ -173,7 +190,7 @@ jobs:
       - name: Keep the archives for the release
         uses: actions/upload-artifact@v4
         with:
-          name: studio
+          name: ${{ steps.renderer.outputs.artifact }}
           path: ${{ runner.temp }}/studio
           if-no-files-found: error
           retention-days: 7
@@ -186,9 +203,9 @@ jobs:
       contents: write
     steps:
       - name: Read the renderer archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
-          name: studio
+          name: ${{ needs.studio.outputs.artifact }}
           path: studio
       - name: Publish the verified web source release
         uses: actions/github-script@v9
