@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
@@ -41,4 +42,18 @@ test("an allowed existing directory passes the gate", async () => {
   const result = await get(root);
   expect(result.status).toBe(200);
   expect(typeof result.body).toBe("object");
+});
+
+test("a repository without a first commit reports staged and untracked added lines", async () => {
+  const repository = join(root, "unborn");
+  mkdirSync(repository);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repository, stdio: "pipe" });
+  git("init", "--quiet");
+  writeFileSync(join(repository, "first.ts"), "1\n2\n");
+  git("add", "--", "first.ts");
+  writeFileSync(join(repository, "first.ts"), "1\n2\n3\n");
+  writeFileSync(join(repository, "other.txt"), "other\n");
+  const result = await get(repository);
+  expect(result.status).toBe(200);
+  expect(result.body).toMatchObject({ additions: 4, deletions: 0 });
 });

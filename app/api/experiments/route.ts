@@ -6,9 +6,9 @@ import {
   type ExperimentGroupBy,
   type ExperimentScope,
 } from "@/lib/run-xray-types";
-import { listExperiments, syncStatsDb } from "@/lib/run-xray";
+import { listExperiments } from "@/lib/run-xray";
 import { isApiRequestAllowed } from "@/lib/request-security";
-import { listFailure, listLimit } from "../runs/list";
+import { listFailure, listLimit, syncStatsDb } from "../runs/list";
 
 export const dynamic = "force-dynamic";
 

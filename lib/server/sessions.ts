@@ -23,6 +23,7 @@ import { compressedJson } from "../compressed-json";
 import { projectTreeForResponse } from "../project-tree";
 import { computeSessionTotalActiveMs } from "../session-timing";
 import { requestPreview } from "../request-preview";
+import { hasRecordedTokens } from "../recorded-tokens";
 import type { SessionEntry, SessionInfo } from "../types";
 import type { SessionTokenReading } from "../api-types";
 
@@ -107,10 +108,7 @@ export class HistoryIO {
         return reading;
       }
       const usage = entry.message.usage;
-      // The SDK normalizes absent legacy usage to an all-zero record.
-      if (!usage || usage.tokensMissing
-        || ![usage.input, usage.output, usage.cacheRead, usage.cacheWrite].every(n => Number.isSafeInteger(n) && n >= 0)
-        || !(usage.input || usage.output || usage.cacheRead || usage.cacheWrite)) {
+      if (!hasRecordedTokens(usage)) {
         reading.missing++;
         continue;
       }

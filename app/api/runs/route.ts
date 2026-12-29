@@ -1,8 +1,8 @@
 import { NextResponse } from "next/server";
 import { RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT } from "@/lib/run-xray-types";
-import { RunXrayError, listRuns, syncStatsDb } from "@/lib/run-xray";
+import { RunXrayError, listRuns } from "@/lib/run-xray";
 import { isApiRequestAllowed } from "@/lib/request-security";
-import { listFailure, listLimit } from "./list";
+import { listFailure, listLimit, syncStatsDb } from "./list";
 
 export const dynamic = "force-dynamic";
 

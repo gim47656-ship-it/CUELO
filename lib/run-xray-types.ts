@@ -408,9 +408,14 @@ export interface RunTurn {
   at: number;
   /** 요청 시작~응답 기록. 둘 중 하나라도 없으면 `null`. */
   durationMs: number | null;
+  /** SDK가 남긴 생성 시간(`message.duration`). 기록이 없거나 유효하지 않으면 `null`. */
+  generationMs: number | null;
+  /** 첫 토큰까지 대기(`message.ttft`). 기록이 없거나 유효하지 않으면 `null`. */
+  ttftMs: number | null;
   model: string | null;
   stopReason: string | null;
   effort: string | null;
+  /** 토큰이 기록되지 않았거나 셀 수 없으면 `null`(0과 다르다). */
   usage: RunTurnUsage | null;
   /** `requestControls.tools.active` 수. 기록이 없으면 `null`. */
   activeTools: number | null;

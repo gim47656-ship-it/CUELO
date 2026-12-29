@@ -1,11 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { ActionButton, Badge, ToggleButton } from "@seed-design/react";
 import { formatDurationMs, formatNumber, formatTokens } from "@/components/workspace/efficiency-format";
+import { useI18n } from "@/hooks/useI18n";
+import { useRunRead } from "@/hooks/useRunXray";
 import { EFFICIENCY_RUNS_BASE } from "@/lib/hanse-efficiency-client";
 import {
   RUN_TURN_PAGE_DEFAULT,
+  RUN_TURN_PAGE_MAX,
+  type RunDetail,
   type RunPrelude,
   type RunTurn,
   type RunTurnEntryText,
@@ -187,14 +191,18 @@ function ToolCallRow({ call, runId, role, turnEntryId, t }: {
 function TurnItem({ turn, runId, role, t }: { turn: RunTurn; runId: string; role: string; t: Translate }) {
   const meta = [
     turn.model,
-    formatDurationMs(turn.durationMs),
+    turn.generationMs != null
+      ? t("efficiency.sawGeneration", { value: formatDurationMs(turn.generationMs) })
+      : t("efficiency.sawElapsed", { value: formatDurationMs(turn.durationMs) }),
+    turn.ttftMs != null ? t("efficiency.sawFirstToken", { value: formatDurationMs(turn.ttftMs) }) : null,
     turn.usage
       ? t("efficiency.sawUsage", {
           input: formatTokens(turn.usage.input),
           output: formatTokens(turn.usage.output),
           cacheRead: formatTokens(turn.usage.cacheRead),
+          cacheWrite: formatTokens(turn.usage.cacheWrite),
         })
-      : null,
+      : t("efficiency.sawUsageMissing"),
     turn.stopReason ? t("efficiency.sawStop", { value: turn.stopReason }) : null,
   ].filter(Boolean).join(" · ");
   return (
@@ -228,44 +236,33 @@ function TurnItem({ turn, runId, role, t }: { turn: RunTurn; runId: string; role
   );
 }
 
-function PreludeSection({ runId, role, t }: { runId: string; role: string; t: Translate }) {
-  const [prelude, setPrelude] = useState<RunPrelude | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [rebuilding, setRebuilding] = useState(false);
+type RunSnapshot = Pick<RunDetail, "runId" | "roles">;
 
-  const preludeKey = `${runId}\n${role}`;
-  const [loadedKey, setLoadedKey] = useState(preludeKey);
-  if (loadedKey !== preludeKey) {
-    setLoadedKey(preludeKey);
-    setPrelude(null);
-    setError(null);
-  }
+function ReadError({ error, retry, t }: { error: Error; retry: () => void; t: Translate }) {
+  return (
+    <div className="run-saw-actions" role="alert">
+      <span className="run-saw-dim">{error.message}</span>
+      <ActionButton variant="neutralWeak" size="xsmall" onClick={retry}>{t("efficiency.sawRetry")}</ActionButton>
+    </div>
+  );
+}
 
-  useEffect(() => {
-    const controller = new AbortController();
-    getJson<RunPrelude>(runUrl(runId, "prelude", { role }), controller.signal)
-      .then(setPrelude)
-      .catch((reason: unknown) => {
-        if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason));
-      });
-    return () => controller.abort();
-  }, [runId, role]);
-
-  const rebuild = () => {
-    setRebuilding(true);
-    getJson<RunPrelude>(runUrl(runId, "prelude", { role, rebuild: "1" }))
-      .then(setPrelude)
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : String(reason)))
-      .finally(() => setRebuilding(false));
-  };
+function PreludeSection({ detail, role, t }: { detail: RunSnapshot; role: string; t: Translate }) {
+  const { runId } = detail;
+  // A fresh run detail refreshes the recorded prelude, never an on-demand reconstruction.
+  const [rebuildFor, setRebuildFor] = useState<RunSnapshot | null>(null);
+  const read = useCallback((signal: AbortSignal, request: RunSnapshot | "rebuild") =>
+    getJson<RunPrelude>(runUrl(runId, "prelude", request === "rebuild" ? { role, rebuild: "1" } : { role }), signal),
+  [runId, role]);
+  const { data: prelude, error, retry, loading } = useRunRead(read, true, rebuildFor === detail ? "rebuild" : detail);
 
   const lastDigest = prelude?.recorded.digests.at(-1) ?? null;
   const rebuilt = prelude?.rebuilt;
   return (
     <section className="run-saw-prelude" aria-label={t("efficiency.sawPreludeTitle")}>
       <h4 className="run-saw-subtitle">{t("efficiency.sawPreludeTitle")}</h4>
-      {error ? <p className="run-saw-dim" role="alert">{error}</p> : null}
-      {!prelude && !error ? <p className="run-saw-dim" role="status">{t("efficiency.sawLoading")}</p> : null}
+      {error ? <ReadError error={error} retry={retry} t={t} /> : null}
+      {!prelude && loading ? <p className="run-saw-dim" role="status">{t("efficiency.sawLoading")}</p> : null}
       {prelude ? (
         <>
           <p className="run-saw-group-label">{t("efficiency.sawPreludeRecorded")}</p>
@@ -298,10 +295,10 @@ function PreludeSection({ runId, role, t }: { runId: string; role: string; t: Tr
           ) : null}
           {rebuilt?.status === "not-loaded" ? (
             <p className="run-saw-approx">{t("efficiency.sawPreludeNotLoaded")}</p>
-          ) : rebuilt?.status === "available" ? (
+          ) : rebuilt?.status === "available" && !error ? (
             <div className="run-saw-actions">
-              <ActionButton variant="neutralWeak" size="xsmall" onClick={rebuild} disabled={rebuilding}>
-                {rebuilding ? t("efficiency.sawPreludeLoading") : t("efficiency.sawPreludeReconstruct")}
+              <ActionButton variant="neutralWeak" size="xsmall" onClick={() => setRebuildFor(detail)} disabled={loading}>
+                {loading ? t("efficiency.sawPreludeLoading") : t("efficiency.sawPreludeReconstruct")}
               </ActionButton>
             </div>
           ) : rebuilt?.status === "rebuilt" ? (
@@ -324,58 +321,45 @@ function PreludeSection({ runId, role, t }: { runId: string; role: string; t: Tr
   );
 }
 
-interface TurnsState {
-  status: "idle" | "loading" | "ready" | "error";
-  page: RunTurnsPage | null;
-  turns: RunTurn[];
-  loadingMore: boolean;
-  error: string | null;
+interface TurnRequest {
+  detail: RunSnapshot;
+  role: string;
+  injectedOnly: boolean;
+  previous: RunTurnsPage | null;
+  limit: number;
 }
-
-const IDLE: TurnsState = { status: "idle", page: null, turns: [], loadingMore: false, error: null };
 
 /**
  * Run X-Ray 상세의 "모델이 본 것". 세션 기록으로 다시 맞춘 근사치이며, 사용자가 열 때만
  * 한 쪽(기본 30개)씩 읽는다. 전체 글은 항목마다 따로 읽는다.
  */
-export function RunTurnView({ runId, t }: { runId: string; t: Translate }) {
+export function RunTurnView({ detail }: { detail: RunSnapshot }) {
+  const { t } = useI18n();
+  const { runId } = detail;
   const [open, setOpen] = useState(false);
-  const [role, setRole] = useState("main");
-  const [injectedOnly, setInjectedOnly] = useState(false);
-  const [state, setState] = useState<TurnsState>(IDLE);
-  const controllerRef = useRef<AbortController | null>(null);
-
-  const load = useCallback((offset: number) => {
-    controllerRef.current?.abort();
-    const controller = new AbortController();
-    controllerRef.current = controller;
-    setState((previous) => offset === 0
-      ? { ...IDLE, status: "loading" }
-      : { ...previous, loadingMore: true });
-    const params: Record<string, string> = { role, offset: String(offset), limit: String(RUN_TURN_PAGE_DEFAULT) };
-    if (injectedOnly) params.injectedOnly = "1";
-    getJson<RunTurnsPage>(runUrl(runId, "turns", params), controller.signal)
-      .then((page) => setState((previous) => ({
-        status: "ready",
-        page,
-        turns: offset === 0 ? page.turns : [...previous.turns, ...page.turns],
-        loadingMore: false,
-        error: null,
-      })))
-      .catch((reason: unknown) => {
-        if (controller.signal.aborted) return;
-        setState((previous) => ({ ...previous, status: offset === 0 ? "error" : previous.status, loadingMore: false, error: reason instanceof Error ? reason.message : String(reason) }));
-      });
+  const [request, setRequest] = useState<TurnRequest>({
+    detail, role: "main", injectedOnly: false, previous: null, limit: RUN_TURN_PAGE_DEFAULT,
+  });
+  // Refresh the entire visible range, not just its last page. Never append to a stale snapshot.
+  if (request.detail !== detail) setRequest({ ...request, detail, previous: null });
+  const { role, injectedOnly } = request;
+  const read = useCallback(async (signal: AbortSignal, { previous, limit }: TurnRequest) => {
+    const turns = previous ? previous.turns.slice() : [];
+    let page: RunTurnsPage;
+    do {
+      const params: Record<string, string> = {
+        role, offset: String(turns.length), limit: String(Math.min(RUN_TURN_PAGE_MAX, limit - turns.length)),
+      };
+      if (injectedOnly) params.injectedOnly = "1";
+      page = await getJson<RunTurnsPage>(runUrl(runId, "turns", params), signal);
+      signal.throwIfAborted();
+      turns.push(...page.turns);
+    } while (page.turns.length && turns.length < Math.min(limit, page.total));
+    return { ...page, offset: 0, turns };
   }, [runId, role, injectedOnly]);
-
-  useEffect(() => {
-    if (open) load(0);
-  }, [open, load]);
-
-  useEffect(() => () => controllerRef.current?.abort(), []);
-
-  const page = state.page;
-  const remaining = page ? page.total - state.turns.length : 0;
+  const { data: page, previous, loading, error, retry } = useRunRead(read, open, request);
+  const roles = new Set(["main", ...(previous?.roles ?? detail.roles.map(item => item.id)), role]);
+  const remaining = page ? page.total - page.turns.length : 0;
   const topSources = page
     ? Object.entries(page.counts.bySource).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     : [];
@@ -384,35 +368,41 @@ export function RunTurnView({ runId, t }: { runId: string; t: Translate }) {
     <section className="run-saw" aria-label={t("efficiency.sawSection")}>
       <h3 className="efficiency-section-title">{t("efficiency.sawSection")}</h3>
       <p className="run-saw-approx">{t("efficiency.sawApproxNote")}</p>
-      {!open ? (
-        <div className="run-saw-actions">
-          <ActionButton variant="neutralWeak" size="xsmall" onClick={() => setOpen(true)}>
-            {t("efficiency.sawOpen")}
-          </ActionButton>
-        </div>
-      ) : (
-        <>
-          <div className="run-saw-controls">
-            {page && page.roles.length > 1 ? (
+      <div className="run-saw-controls">
+        <ActionButton variant="neutralWeak" size="xsmall" aria-expanded={open} onClick={() => {
+          setOpen(!open);
+          if (open) setRequest({ ...request, previous: null });
+        }}>
+          {t(open ? "efficiency.sawClose" : "efficiency.sawOpen")}
+        </ActionButton>
+        {open ? (
+          <>
+            {roles.size > 1 ? (
               <label className="run-saw-role">
                 <span>{t("efficiency.sawRole")}</span>
-                <select className="efficiency-folder-select" value={role} onChange={(event) => setRole(event.target.value)}>
-                  {page.roles.map((item) => <option key={item} value={item}>{item}</option>)}
+                <select className="efficiency-folder-select" value={role} onChange={event =>
+                  setRequest({ detail, role: event.target.value, injectedOnly, previous: null, limit: RUN_TURN_PAGE_DEFAULT })}>
+                  {Array.from(roles, item => <option key={item} value={item}>{item}</option>)}
                 </select>
               </label>
             ) : null}
-            <ToggleButton variant="neutralWeak" size="xsmall" pressed={injectedOnly} onPressedChange={setInjectedOnly}>
+            <ToggleButton variant="neutralWeak" size="xsmall" pressed={injectedOnly} onPressedChange={pressed =>
+              setRequest({ detail, role, injectedOnly: pressed, previous: null, limit: RUN_TURN_PAGE_DEFAULT })}>
               {t("efficiency.sawOnlyInjected")}
             </ToggleButton>
-          </div>
-          {state.status === "loading" || state.status === "idle" ? (
-            <p className="efficiency-empty" role="status">{t("efficiency.sawLoading")}</p>
-          ) : state.status === "error" ? (
-            <div className="efficiency-empty" role="alert">
-              <div>{t("efficiency.sawError")}</div>
-              <div className="run-saw-dim">{state.error}</div>
-            </div>
-          ) : page ? (
+          </>
+        ) : null}
+      </div>
+      {open ? (
+        <>
+          {loading && !request.previous ? <p className="efficiency-empty" role="status">{t("efficiency.sawLoading")}</p> : null}
+          {error && !request.previous ? (
+            <>
+              <p className="efficiency-empty">{t("efficiency.sawError")}</p>
+              <ReadError error={error} retry={retry} t={t} />
+            </>
+          ) : null}
+          {page ? (
             <>
               <p className="run-saw-summary">
                 {t("efficiency.sawSummary", {
@@ -428,11 +418,11 @@ export function RunTurnView({ runId, t }: { runId: string; t: Translate }) {
                 <p className="run-saw-names">{topSources.map(([source, count]) => `${source} ${count}`).join(" · ")}</p>
               ) : null}
               <p className="run-saw-dim run-saw-pad">{t("efficiency.sawSecretsMasked")}</p>
-              {state.turns.length === 0 ? (
+              {page.turns.length === 0 ? (
                 <p className="efficiency-empty">{t(injectedOnly ? "efficiency.sawFilterEmpty" : "efficiency.sawEmpty")}</p>
               ) : (
                 <ol className="run-saw-turns">
-                  {state.turns.map((turn) => <TurnItem key={turn.entryId} turn={turn} runId={runId} role={page.role} t={t} />)}
+                  {page.turns.map((turn) => <TurnItem key={turn.entryId} turn={turn} runId={runId} role={page.role} t={t} />)}
                 </ol>
               )}
               {page.trailing.length > 0 && remaining <= 0 ? (
@@ -444,19 +434,20 @@ export function RunTurnView({ runId, t }: { runId: string; t: Translate }) {
                 </div>
               ) : null}
               <div className="run-saw-actions">
-                <span className="run-saw-dim">{t("efficiency.sawShown", { shown: state.turns.length, total: page.total })}</span>
-                {remaining > 0 ? (
-                  <ActionButton variant="neutralWeak" size="xsmall" onClick={() => load(state.turns.length)} disabled={state.loadingMore}>
-                    {state.loadingMore ? t("efficiency.sawLoading") : t("efficiency.sawMore", { value: Math.min(remaining, RUN_TURN_PAGE_DEFAULT) })}
+                <span className="run-saw-dim">{t("efficiency.sawShown", { shown: page.turns.length, total: page.total })}</span>
+                {remaining > 0 && !error ? (
+                  <ActionButton variant="neutralWeak" size="xsmall" disabled={loading} onClick={() =>
+                    setRequest({ ...request, previous: page, limit: page.turns.length + RUN_TURN_PAGE_DEFAULT })}>
+                    {loading && request.previous ? t("efficiency.sawLoading") : t("efficiency.sawMore", { value: Math.min(remaining, RUN_TURN_PAGE_DEFAULT) })}
                   </ActionButton>
                 ) : null}
               </div>
-              {state.error ? <p className="run-saw-dim run-saw-pad" role="alert">{state.error}</p> : null}
-              <PreludeSection runId={runId} role={page.role} t={t} />
+              {error && request.previous ? <ReadError error={error} retry={retry} t={t} /> : null}
+              <PreludeSection key={page.role} detail={detail} role={page.role} t={t} />
             </>
           ) : null}
         </>
-      )}
+      ) : null}
     </section>
   );
 }

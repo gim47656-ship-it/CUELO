@@ -1,5 +1,5 @@
 import { open, stat, type FileHandle } from "node:fs/promises";
-import { isRecord } from "@oh-my-pi/pi-utils";
+import { isRecord } from "@oh-my-pi/pi-utils/type-guards";
 import { readSpawnBrief } from "../harness-contracts/spawn-brief.mjs";
 import { commandCanMiss, failureOutput } from "../native/workload";
 import { requestPreview } from "../request-preview";

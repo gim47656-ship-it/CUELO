@@ -23,6 +23,7 @@ import {
 import { RunXrayError, classifyToolError, type RunTranscriptLocation } from "./run-xray";
 import { TurnBatch } from "./native/workload";
 import { toolNonSuccess } from "./tool-outcome";
+import { hasRecordedTokens } from "./recorded-tokens";
 import {
   RUN_PRELUDE_MAX_CHARS,
   RUN_TURN_ARGS_PREVIEW_CHARS,
@@ -85,6 +86,8 @@ interface StoredRecord {
     model?: unknown;
     stopReason?: unknown;
     timestamp?: unknown;
+    duration?: unknown;
+    ttft?: unknown;
     usage?: unknown;
     requestControls?: unknown;
     toolCallId?: unknown;
@@ -96,6 +99,12 @@ interface StoredRecord {
 
 function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+/** 기록된 경과 시간. 0은 유지하고, 누락·음수·숫자가 아닌 값은 `null`이다. */
+function elapsedMs(value: unknown): number | null {
+  const ms = finiteNumber(value);
+  return ms !== null && ms >= 0 ? ms : null;
 }
 
 function isoTime(value: unknown): number | null {
@@ -250,12 +259,14 @@ function assembleTurns(records: readonly StoredRecord[], byId?: Map<string, Stor
           model: typeof message.model === "string" ? message.model : null,
           stopReason: typeof message.stopReason === "string" ? message.stopReason : null,
           effort: effortInfo && typeof effortInfo.topLevel === "string" ? effortInfo.topLevel : null,
-          usage: usage
+          generationMs: elapsedMs(message.duration),
+          ttftMs: elapsedMs(message.ttft),
+          usage: hasRecordedTokens(usage)
             ? {
-                input: finiteNumber(usage.input) ?? 0,
-                output: finiteNumber(usage.output) ?? 0,
-                cacheRead: finiteNumber(usage.cacheRead) ?? 0,
-                cacheWrite: finiteNumber(usage.cacheWrite) ?? 0,
+                input: usage.input,
+                output: usage.output,
+                cacheRead: usage.cacheRead,
+                cacheWrite: usage.cacheWrite,
                 totalTokens: finiteNumber(usage.totalTokens) ?? 0,
                 costUsd: (cost && finiteNumber(cost.total)) ?? 0,
               }

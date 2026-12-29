@@ -390,7 +390,7 @@ function GovernorDetail({ detail, t }: {
         </section>
       ) : null}
       {/* 기록을 요청 단위로 다시 맞춘 근사 보기. 열 때만 읽고, run이 바뀌면 닫힌 상태로 돌아간다. */}
-      <RunTurnView key={detail.runId} runId={detail.runId} t={t} />
+      <RunTurnView key={detail.runId} detail={detail} />
     </div>
   );
 }

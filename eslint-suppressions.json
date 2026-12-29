@@ -79,11 +79,6 @@
       "count": 1
     }
   },
-  "components/workspace/RunTurnView.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
   "components/workspace/resource-panel/ApiCredits.tsx": {
     "react-hooks/refs": {
       "count": 1

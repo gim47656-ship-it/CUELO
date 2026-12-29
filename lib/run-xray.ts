@@ -16,8 +16,6 @@ import { scanTranscriptFile, type TranscriptScan } from "./transcript-scan/run-m
 import type { Database } from "bun:sqlite";
 import { RunBatch, failureKind, messageWindows, roleSegments, sortedCoverage, type StatsMessage } from "./native/workload";
 import { openStatsDb, PARENT_TRANSCRIPT_RE } from "./annual-stats";
-import { syncAllSessions } from "@oh-my-pi/omp-stats/aggregator";
-import { closeDb } from "@oh-my-pi/omp-stats/db";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readDeploymentHistory, type HarnessDeployEvent } from "./deployment-history";
@@ -258,31 +256,6 @@ async function loadHarnessTimeline(): Promise<HarnessSegment[]> {
   // stats.db와 서버 교체 기록은 호스트 단위다. 선택한 에이전트 프로필 아래에서 찾지 않는다.
   const history = await readDeploymentHistory(join(homedir(), ".omp", "agent"));
   return buildHarnessTimeline(history.events);
-}
-
-let statsSync: Promise<void> | null = null;
-
-/**
- * 읽기 전에 세션 JSONL을 `stats.db`로 증분 동기화한다. 코어는 `/usage`·`omp stats`를 열 때만
- * 동기화하므로, 이것 없이는 그 뒤에 진행된 세션이 효율 탭에서 "기록 없음"으로 보인다.
- * 바뀐 파일만 읽고(`file_offsets`), 동시 요청은 진행 중인 한 번을 같이 기다린다. 실패하면
- * 이미 쌓인 기록으로 계속 보여준다.
- */
-export function syncStatsDb(): Promise<void> {
-  statsSync ??= (async () => {
-    try {
-      await syncAllSessions({ workers: 1 });
-    } finally {
-      closeDb();
-    }
-  })()
-    .catch((error: unknown) => {
-      console.warn("[run-xray] stats sync failed; serving existing stats.db", error);
-    })
-    .finally(() => {
-      statsSync = null;
-    });
-  return statsSync;
 }
 
 

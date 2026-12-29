@@ -45,6 +45,33 @@ async function findRepositoryRoot(executor: GitExecutor, cwd: string): Promise<s
   }
 }
 
+/** 첫 커밋 전에만 참이다. 다른 Git 실패(exit 128, timeout 등)는 첫 커밋 사례가 아니다. */
+async function isUnbornHead(executor: GitExecutor, repositoryRoot: string): Promise<boolean> {
+  try {
+    await git(executor, repositoryRoot, ["rev-parse", "--verify", "--quiet", "HEAD"]);
+    return false;
+  } catch (error) {
+    return (error as { code?: unknown }).code === 1;
+  }
+}
+
+/** HEAD와의 diff. 첫 커밋 전에는 빈 tree가 그 자리를 대신한다. HEAD가 있으면 git 호출은 한 번이다. */
+async function diffAgainstHead(
+  executor: GitExecutor,
+  repositoryRoot: string,
+  args: (base: string) => string[],
+  maxBuffer?: number,
+): Promise<string> {
+  try {
+    return await git(executor, repositoryRoot, args("HEAD"), maxBuffer);
+  } catch (error) {
+    if (!await isUnbornHead(executor, repositoryRoot)) throw error;
+    // hash 계산만 하고 object는 쓰지 않는다. SHA-1과 SHA-256 저장소의 값이 다르다.
+    const emptyTree = (await git(executor, repositoryRoot, ["hash-object", "-t", "tree", "/dev/null"])).trim();
+    return git(executor, repositoryRoot, args(emptyTree), maxBuffer);
+  }
+}
+
 function isWithinPath(parent: string, target: string): boolean {
   const relative = path.relative(path.resolve(parent), path.resolve(target));
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
@@ -88,12 +115,12 @@ async function readTrackedLineStats(
 ): Promise<{ additions: number; deletions: number }> {
   if (!pathspec) return { additions: 0, deletions: 0 };
   try {
-    const output = await git(executor, repositoryRoot, [
+    const output = await diffAgainstHead(executor, repositoryRoot, (base) => [
       "diff",
       "--no-color",
       "--no-ext-diff",
       "--numstat",
-      "HEAD",
+      base,
       "--",
       pathspec,
     ]);
@@ -214,14 +241,14 @@ async function createTrackedFilePatch(
     ? [originalPath, relativePath]
     : [relativePath];
   try {
-    return await git(executor, repositoryRoot, [
+    return await diffAgainstHead(executor, repositoryRoot, (base) => [
       // Both paths came from status. A route such as [id] must not match its sibling i.
       "--literal-pathspecs",
       "diff",
       "--no-color",
       "--no-ext-diff",
       "--unified=3",
-      "HEAD",
+      base,
       "--",
       ...paths,
     ], TEXT_PREVIEW_MAX_BYTES * 4);
@@ -262,19 +289,14 @@ export async function getGitFileDiff(cwd: string, filePath: string): Promise<Git
   if (hasNullByte(currentBuffer)) return { supported: false };
   const newContent = currentBuffer.toString("utf8");
 
-  let patch: string;
+  let patch: string | null;
   if (status === "untracked") {
-    patch = createAddedFilePatch(relativePath, newContent);
+    // 빈 파일은 text hunk가 없다. tracked 빈 파일의 git diff와 같게 처리한다.
+    patch = newContent ? createAddedFilePatch(relativePath, newContent) : null;
   } else {
-    const trackedPatch = await createTrackedFilePatch(executor, repositoryRoot, relativePath, entry.originalPath);
-    if (trackedPatch === null) {
-      if (status !== "added") return { supported: false };
-      patch = createAddedFilePatch(relativePath, newContent);
-    } else {
-      patch = trackedPatch;
-    }
+    patch = await createTrackedFilePatch(executor, repositoryRoot, relativePath, entry.originalPath);
   }
 
-  if (!patch.includes("\n@@ ")) return { supported: false };
+  if (!patch?.includes("\n@@ ")) return { supported: false };
   return { supported: true, status, patch };
 }

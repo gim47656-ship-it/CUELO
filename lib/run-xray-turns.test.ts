@@ -176,6 +176,30 @@ test("paging filters to requests with injections and only the last page carries 
   expect(last.trailing.map((event) => event.entryId)).toEqual(["k1"]);
 });
 
+test("requests keep recorded generation time and first-token wait apart from elapsed time, and unrecorded tokens are not zero", () => {
+  const request = (id: string, at: number, message: Record<string, unknown>) => {
+    const base = assistant(id, at, at + 900, []);
+    return { ...base, message: { ...base.message, ...message } };
+  };
+  const written = { input: 2, output: 4, cacheRead: 0, cacheWrite: 25000, totalTokens: 25006, cost: { total: 0.5 } };
+  const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } };
+  const built = buildRunTurns([
+    request("timed", T0, { duration: 700, ttft: 120, usage: written }),
+    request("instant", T0 + 1000, { duration: 0, ttft: 0, usage: zero }),
+    request("untimed", T0 + 2000, { usage: undefined }),
+    request("negative", T0 + 3000, { duration: -1, ttft: "5", usage: { ...written, tokensMissing: true } }),
+    request("partial", T0 + 4000, { usage: { input: 2, output: 4 } }),
+  ]);
+  const { turns } = pageRunTurns(built, { runId: "s:u", role: "main", roles: ["main"] }, 0, 10, false);
+  expect(turns).toEqual(built.turns);
+  expect(turns.map(({ durationMs, generationMs, ttftMs }) => [durationMs, generationMs, ttftMs])).toEqual([
+    [900, 700, 120], [900, 0, 0], [900, null, null], [900, null, null], [900, null, null],
+  ]);
+  expect(turns.map((turn) => turn.usage)).toEqual([
+    { input: 2, output: 4, cacheRead: 0, cacheWrite: 25000, totalTokens: 25006, costUsd: 0.5 }, null, null, null, null,
+  ]);
+});
+
 test("a token inside a customType, developer tag or tool name never reaches the page, prelude or full-text JSON", () => {
   const data = readRunWindow(
     lines([
