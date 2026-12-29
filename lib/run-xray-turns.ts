@@ -11,7 +11,9 @@
  * - 미리보기·전체 글·인자는 모두 `maskSecrets`를 거친다.
  */
 
-import { readFile, stat } from "node:fs/promises";
+import { open, stat } from "node:fs/promises";
+import { readTranscriptLines } from "./transcript-scan/lines";
+import { fileVersion } from "./session-response-cache";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import {
@@ -55,6 +57,10 @@ const MESSAGE_ID_PREFIX = '{"type":"message","id":"';
 /** 접두사가 맞지 않는 줄의 대체 판정. 키 순서·공백이 달라도 같은 줄로 본다. */
 const MESSAGE_TYPE_RE = /"type"\s*:\s*"message"/;
 const PRELUDE_TYPE_RE = /"customType"\s*:\s*"(?:system-prompt-digest|memory_recall)"/;
+const MESSAGE_ID_BYTES = Buffer.from(MESSAGE_ID_PREFIX);
+/** 코어가 쓰는 메시지 줄 앞머리. 최상위 timestamp만 잡는다. */
+const MESSAGE_HEAD_RE = /^\{"type":"message","id":"[^"\\]*","parentId":(?:null|"[^"\\]*"),"timestamp":"([^"\\]*)"/;
+const MESSAGE_HEAD_BYTES = 256;
 
 /** 이 보기가 읽는 JSONL 항목 필드. 나머지 필드는 무시한다. */
 interface StoredRecord {
@@ -417,57 +423,96 @@ function isPreludeLine(line: string): boolean {
 }
 
 /**
- * 파일에서 창 안 기록만 파싱한다. 부모 창 밖의 줄은 지문·기억 회상 줄만 접두사로 골라
- * 파싱하므로, 긴 세션에서도 다른 run의 도구 결과를 읽지 않는다.
+ * 파일 순서의 줄을 받아 창 안 기록만 모은다. 부모 창 밖의 줄은 지문·기억 회상 줄만 접두사로
+ * 골라 파싱하므로, 긴 세션에서도 다른 run의 도구 결과를 읽지 않는다.
  */
+class WindowScanner {
+  private readonly inside: StoredRecord[] = [];
+  private readonly times: number[] = [];
+  private priorDigest: RunPreludeDigest | null = null;
+  private priorMemory: StoredRecord | null = null;
+  private phase: "before" | "inside" = "before";
+  private readonly startLine: Buffer | null;
+
+  constructor(private readonly window: TranscriptWindow) {
+    this.startLine = window.kind === "entries" ? Buffer.from(`${MESSAGE_ID_PREFIX}${window.startEntryId}"`) : null;
+  }
+
+  /**
+   * 창 시작 전 줄 가운데 결과를 바꿀 수 없는 것을 문자열로 만들기 전에 거른다.
+   * 거르지 않은 줄은 `add`가 판정한다.
+   */
+  skips(line: Buffer): boolean {
+    const window = this.window;
+    if (window.kind === "time") {
+      // 코어가 쓴 메시지 줄은 앞머리에 최상위 timestamp가 있다. 메시지는 지문·기억 회상이 아니다.
+      const at = isoTime(MESSAGE_HEAD_RE.exec(line.toString("latin1", 0, MESSAGE_HEAD_BYTES))?.[1]);
+      return at !== null && at < window.start && (window.end === null || at < window.end);
+    }
+    if (this.phase !== "before") return false;
+    if (line.length >= MESSAGE_ID_BYTES.length && MESSAGE_ID_BYTES.compare(line, 0, MESSAGE_ID_BYTES.length) === 0) {
+      const start = this.startLine!;
+      return line.length < start.length || start.compare(line, 0, start.length) !== 0;
+    }
+    return !line.includes('"message"') && !line.includes("memory_recall") && !line.includes("system-prompt-digest");
+  }
+
+  /** 창 끝에 닿으면 `false`. 그 뒤의 줄은 읽지 않는다. */
+  add(line: string): boolean {
+    if (!line) return true;
+    const window = this.window;
+    if (window.kind === "entries") {
+      const id = messageLineId(line);
+      if (this.phase === "before" && id === window.startEntryId) this.phase = "inside";
+      else if (this.phase === "inside" && id !== null && window.boundaryIds.has(id)) return false;
+      if (this.phase === "before") {
+        if (isPreludeLine(line)) {
+          const record = parseLine(line);
+          if (record?.type !== "custom") return true;
+          if (record.customType === "memory_recall") this.priorMemory = record;
+          else if (record.customType === "system-prompt-digest" && typeof record.data === "string") {
+            this.priorDigest = { entryId: String(record.id ?? ""), at: isoTime(record.timestamp) ?? 0, digest: record.data };
+          }
+        }
+        return true;
+      }
+      const record = parseLine(line);
+      if (record) this.inside.push(record);
+      return true;
+    }
+    const record = parseLine(line);
+    if (!record) return true;
+    const at = isoTime(record.timestamp);
+    if (at === null) return true;
+    if (window.end !== null && at >= window.end) return false;
+    if (at >= window.start) {
+      this.inside.push(record);
+      this.times.push(at);
+    } else if (record.type === "custom" && record.customType === "memory_recall") {
+      this.priorMemory = record;
+    } else if (record.type === "custom" && record.customType === "system-prompt-digest" && typeof record.data === "string") {
+      this.priorDigest = { entryId: String(record.id ?? ""), at, digest: record.data };
+    }
+    return true;
+  }
+
+  finish(): RunWindowData {
+    const byId = new Map<string, StoredRecord>();
+    const built = assembleTurns(this.inside, byId, this.window.kind === "time" ? this.times : undefined);
+    return { built, byId, priorDigest: this.priorDigest, priorMemory: this.priorMemory };
+  }
+}
+
 export function readRunWindow(raw: string, window: TranscriptWindow): RunWindowData {
-  const inside: StoredRecord[] = [];
-  const times: number[] = [];
-  let priorDigest: RunPreludeDigest | null = null;
-  let priorMemory: StoredRecord | null = null;
-  let phase: "before" | "inside" | "after" = "before";
+  const scanner = new WindowScanner(window);
   // Stop at the boundary without allocating slices for the rest of the file.
   for (let next = 0; next < raw.length;) {
     const newline = raw.indexOf("\n", next);
     const line = raw.slice(next, newline < 0 ? raw.length : newline);
     next = newline < 0 ? raw.length : newline + 1;
-    if (!line) continue;
-    if (window.kind === "entries") {
-      const id = messageLineId(line);
-      if (phase === "before" && id === window.startEntryId) phase = "inside";
-      else if (phase === "inside" && id !== null && window.boundaryIds.has(id)) phase = "after";
-      if (phase === "after") break;
-      if (phase === "before") {
-        if (isPreludeLine(line)) {
-          const record = parseLine(line);
-          if (record?.type !== "custom") continue;
-          if (record.customType === "memory_recall") priorMemory = record;
-          else if (record.customType === "system-prompt-digest" && typeof record.data === "string") {
-            priorDigest = { entryId: String(record.id ?? ""), at: isoTime(record.timestamp) ?? 0, digest: record.data };
-          }
-        }
-        continue;
-      }
-      const record = parseLine(line);
-      if (record) inside.push(record);
-      continue;
-    }
-    const record = parseLine(line);
-    if (!record) continue;
-    const at = isoTime(record.timestamp);
-    if (at === null) continue;
-    if (window.end !== null && at >= window.end) break;
-    if (at >= window.start) {
-      inside.push(record);
-      times.push(at);
-    } else if (record.type === "custom" && record.customType === "memory_recall") {
-      priorMemory = record;
-    } else if (record.type === "custom" && record.customType === "system-prompt-digest" && typeof record.data === "string") {
-      priorDigest = { entryId: String(record.id ?? ""), at, digest: record.data };
-    }
+    if (!scanner.add(line)) break;
   }
-  const byId = new Map<string, StoredRecord>();
-  return { built: assembleTurns(inside, byId, window.kind === "time" ? times : undefined), byId, priorDigest, priorMemory };
+  return scanner.finish();
 }
 
 /**
@@ -492,12 +537,11 @@ export function resolveRunRoleTranscript(
 }
 
 /**
- * 창 캐시 상한. 항목 무게는 원본 파일 크기로 어림하고 합이 64 MB를 넘으면 오래된 것부터 버린다.
- * 가장 최근 항목 하나는 상한보다 커도 남긴다.
+ * 파일 크기로 무게를 어림한다. 64 MiB를 넘는 파일의 창은 캐시하지 않는다.
  */
 const WINDOW_CACHE_MAX_ENTRIES = 4;
 const WINDOW_CACHE_MAX_BYTES = 64 * 1024 * 1024;
-/** 키는 파일+창이다. 같은 창의 옛 버전(파일 크기·수정 시각)은 새 버전이 덮어쓴다. */
+/** 키는 파일+창이다. 같은 창의 옛 버전은 새 버전이 덮어쓴다. */
 const windowCache = new Map<string, { version: string; bytes: number; data: RunWindowData }>();
 
 function windowCacheKey(file: string, window: TranscriptWindow): string {
@@ -507,19 +551,29 @@ function windowCacheKey(file: string, window: TranscriptWindow): string {
     : `${file}\0t:${window.start}:${window.end ?? ""}`;
 }
 
-/** 파일이 바뀌면(크기·수정 시각) 다시 읽는다. 진행 중인 run은 쪽을 넘길 때마다 새로 만든다. */
+/** 파일이 바뀌면(`fileVersion`: 크기·시각·inode) 다시 읽는다. 진행 중인 run은 쪽을 넘길 때마다 새로 만든다. */
 export async function loadRunWindow(file: string, window: TranscriptWindow): Promise<RunWindowData> {
-  const info = await stat(file);
+  let info = await stat(file);
   const key = windowCacheKey(file, window);
-  const version = `${info.mtimeMs}:${info.size}`;
+  let version = fileVersion(info);
   const hit = windowCache.get(key);
   windowCache.delete(key);
   if (hit?.version === version) {
     windowCache.set(key, hit);
     return hit.data;
   }
-  const data = readRunWindow(await readFile(file, "utf8"), window);
-  // 상한보다 큰 파일의 창은 캐시하지 않는다. 남은 항목은 개수와 바이트 상한을 함께 지킨다.
+  const handle = await open(file, "r");
+  let data: RunWindowData;
+  try {
+    // stat과 open 사이에 교체됐어도 버전은 실제로 읽는 파일의 것이다.
+    info = await handle.stat();
+    version = fileVersion(info);
+    const scanner = new WindowScanner(window);
+    await readTranscriptLines(handle, info.size, line => scanner.skips(line) || scanner.add(line.toString("utf8")));
+    data = scanner.finish();
+  } finally {
+    await handle.close();
+  }
   if (info.size > WINDOW_CACHE_MAX_BYTES) return data;
   windowCache.set(key, { version, bytes: info.size, data });
   let total = 0;

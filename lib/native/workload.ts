@@ -28,23 +28,33 @@ function borrow() {
 
 // Use UTF-16 so split pages, non-ASCII whitespace and unpaired surrogates all
 // obey the original JS command grammar. No string or parser state is retained.
-export function failureKind(tool: string, command: string | null, text: string) {
+function failureCode(value: string, bash: boolean, command: boolean) {
   const { core, buffer } = borrow();
-  const bash = +(tool === "bash");
-  const parse = (value: string, shell: number) => {
-    const cap = CELLS * 4;
-    let status = 0;
-    for (let i = 0; i < value.length; i += cap) {
-      const part = value.slice(i, i + cap);
-      buffer.write(part, 0, "utf16le");
-      try { status = core.failure(part.length, +(i === 0), +(i + cap >= value.length), bash, shell); }
-      finally { buffer.fill(0, 0, part.length * 2); }
-    }
-    return status;
-  };
-  let status = parse(text.trimEnd(), 0);
-  if (status === 4 && command) status = parse(command, 1);
-  return status === 2 ? "noMatch" : status === 3 ? "cancelled" : "failed";
+  const cap = CELLS * 4;
+  let status = 0;
+  for (let i = 0; i < value.length; i += cap) {
+    const part = value.slice(i, i + cap);
+    buffer.write(part, 0, "utf16le");
+    try { status = core.failure(part.length, +(i === 0), +(i + cap >= value.length), +bash, +command); }
+    finally { buffer.fill(0, 0, part.length * 2); }
+  }
+  return status;
+}
+
+/** Keep only this predicate when the corresponding result may arrive in a later read. */
+export function commandCanMiss(command: string) {
+  return failureCode(command, true, true) === 2;
+}
+
+export function failureOutput(tool: string, text: string) {
+  const status = failureCode(text.trimEnd(), tool === "bash", false);
+  return status === 4 ? "checkCommand" : status === 3 ? "cancelled" : "failed";
+}
+
+export function failureKind(tool: string, command: string | null, text: string) {
+  const output = failureOutput(tool, text);
+  if (output !== "checkCommand") return output;
+  return command && commandCanMiss(command) ? "noMatch" : "failed";
 }
 
 class Slot {

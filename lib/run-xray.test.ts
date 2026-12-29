@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import nodeTest from "node:test";
@@ -20,12 +20,12 @@ import {
   listExperiments,
   listRuns,
   median,
-  parseTaskRoleMap,
   pickBottlenecks,
   unionCoverageMs,
 } from "./run-xray";
 import { readDeploymentHistory } from "./deployment-history";
 import { parseExperimentResponse } from "./hanse-efficiency-client";
+import { scanTranscriptFile, TranscriptScan } from "./transcript-scan/run-metadata";
 
 /** Narrows a lookup the test expects to hit; a miss fails with the label. */
 function defined<T>(value: T | null | undefined, label = "value"): T {
@@ -202,8 +202,14 @@ test("중앙값은 빈 배열이면 0, 짝수면 두 중앙값의 평균이다",
   assert.equal(median([1, 2, 3, 4]), 2.5);
 });
 
+function taskRoles(lines: string[]) {
+  const scan = new TranscriptScan();
+  for (const line of lines) scan.push(Buffer.from(line));
+  return scan.roleMap;
+}
+
 test("PURPOSE는 정상 값만 인정한다", () => {
-  const map = parseTaskRoleMap([
+  const map = taskRoles([
     taskLine("Maker", "maker", "TASK_GUARD:\nPURPOSE: primary\n본문"),
     taskLine("Checker", "checker", "TASK_GUARD:\nPURPOSE: review\n본문").replace('"name":"task"', '"name" : "task"'),
     taskLine("Reworker", "maker", "TASK_GUARD:\nPURPOSE: rework\n본문"),
@@ -216,7 +222,7 @@ test("PURPOSE는 정상 값만 인정한다", () => {
   assert.equal(map.get("NoPurpose")?.purpose, null);
   assert.equal(map.get("Typo")?.purpose, null);
   assert.equal(map.get("Maker")?.agent, "maker");
-  const stepped = parseTaskRoleMap([line({ message: { content: [
+  const stepped = taskRoles([line({ type: "message", message: { role: "assistant", content: [
     { type: "toolCall", name: "task", arguments: { tasks: [
       { name: "Stepped", agent: "maker", steps: ["TASK_GUARD:\nPURPOSE: rework", "PURPOSE: primary"] },
       { name: "Unspecified", agent: "maker", steps: ["Inspect.", "PURPOSE: review"] },
@@ -227,7 +233,7 @@ test("PURPOSE는 정상 값만 인정한다", () => {
 });
 
 test("PURPOSE 파싱은 깨진 줄과 task 외 호출을 건너뛴다", () => {
-  const map = parseTaskRoleMap([
+  const map = taskRoles([
     "깨진 JSON {",
     line({ type: "message", id: "x", message: { role: "assistant", content: [] } }),
     line({
@@ -242,6 +248,51 @@ test("PURPOSE 파싱은 깨진 줄과 task 외 호출을 건너뛴다", () => {
   ]);
   assert.equal(map.size, 1);
   assert.equal(map.get("Late")?.purpose, "primary");
+});
+
+test("a growing transcript shares completed metadata, preserves late tool outcomes and rejects rewritten prefixes", async t => {
+  const dir = mkdtempSync(join(tmpdir(), "run-metadata-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "session.jsonl");
+  const heading = (text: string) => line({ type: "message", id: "u", message: { role: "user", content: [{ type: "text", text }] } });
+  const call = line({ type: "message", message: { role: "assistant", content: [
+    { type: "toolCall", name: "bash", id: "b", arguments: { command: "rg --files" } },
+  ] } });
+  const result = line({ type: "message", message: { role: "toolResult", toolName: "bash", toolCallId: "b", isError: true,
+    content: [{ type: "text", text: "Command exited with code 1" }] } });
+  writeFileSync(file, [heading("원본"), call, ""].join("\n"));
+  const initial = await scanTranscriptFile(file);
+  appendFileSync(file, result + "\n");
+  const [a, b] = await Promise.all([scanTranscriptFile(file), scanTranscriptFile(file)]);
+  assert.equal(a.toolError("b"), "noMatch");
+  assert.equal(b.titles.get("u"), "원본");
+  assert.equal(initial.toolError("b"), undefined);
+  writeFileSync(file, [heading("수정"), call.replace("rg --files", "echo failed"), result, ""].join("\n"));
+  const rewritten = await scanTranscriptFile(file);
+  assert.equal(rewritten.titles.get("u"), "수정");
+  assert.equal(rewritten.toolError("b"), "failed");
+  writeFileSync(file + ".tmp", [heading("교체"), call.replace("rg --files", "echo failed"), result, ""].join("\n"));
+  renameSync(file + ".tmp", file);
+  assert.equal((await scanTranscriptFile(file)).titles.get("u"), "교체");
+
+  const bytes = Buffer.from(heading("한글"));
+  const split = bytes.indexOf("글") + 1;
+  writeFileSync(file, bytes.subarray(0, split));
+  assert.equal((await scanTranscriptFile(file)).titles.size, 0);
+  appendFileSync(file, bytes.subarray(split));
+  assert.equal((await scanTranscriptFile(file)).titles.get("u"), "한글");
+  appendFileSync(file, "broken\n");
+  assert.equal((await scanTranscriptFile(file)).titles.size, 0);
+  writeFileSync(file, [heading("먼저"), call, result].join("\n"));
+  const provisional = await scanTranscriptFile(file);
+  assert.equal(provisional.toolError("b"), "noMatch");
+  appendFileSync(file, `broken\n${heading("다음")}\n`);
+  const completed = await scanTranscriptFile(file);
+  assert.equal(completed.toolError("b"), undefined);
+  assert.equal(completed.titles.get("u"), "다음");
+  assert.equal(provisional.titles.get("u"), "먼저");
+  rmSync(file);
+  assert.equal((await scanTranscriptFile(file)).titles.size, 0);
 });
 
 // ---------------------------------------------------------------------------

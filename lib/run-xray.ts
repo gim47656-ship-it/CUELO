@@ -12,18 +12,15 @@
  * - 공백 coverage의 요청 구간은 `[timestamp, timestamp + (duration ?? 0)]`이다.
  */
 
-import { requestPreview } from "./request-preview";
+import { scanTranscriptFile, type TranscriptScan } from "./transcript-scan/run-metadata";
 import type { Database } from "bun:sqlite";
 import { RunBatch, failureKind, messageWindows, roleSegments, sortedCoverage, type StatsMessage } from "./native/workload";
 import { openStatsDb, PARENT_TRANSCRIPT_RE } from "./annual-stats";
 import { syncAllSessions } from "@oh-my-pi/omp-stats/aggregator";
 import { closeDb } from "@oh-my-pi/omp-stats/db";
-import { readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readDeploymentHistory, type HarnessDeployEvent } from "./deployment-history";
-import { toolNonSuccess, type ToolNonSuccess } from "./tool-outcome";
-import { readSpawnBrief } from "./harness-contracts/spawn-brief.mjs";
 import {
   EXPERIMENT_DEFAULT_SESSIONS,
   EXPERIMENT_MAX_SESSIONS,
@@ -31,7 +28,6 @@ import {
   RUN_LIST_DEFAULT_LIMIT,
   RUN_LIST_MAX_LIMIT,
   RUN_ROLE_KINDS,
-  RUN_ROLE_PURPOSES,
   RUN_UNMEASURED_REASONS,
   type ExperimentConfig,
   type ExperimentConfigRole,
@@ -44,7 +40,6 @@ import {
   type RunSummary,
   type RunListResponse,
   type RunRoleKind,
-  type RunRolePurpose,
   type RunUnmeasuredReason,
 } from "./run-xray-types";
 
@@ -232,86 +227,6 @@ export function median(values: readonly number[]): number {
   return (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-function extractPurpose(taskText: string): RunRolePurpose | null {
-  for (const line of taskText.split("\n")) {
-    const match = /^\s*PURPOSE:\s*(\S+)\s*$/.exec(line);
-    if (match) {
-      return (RUN_ROLE_PURPOSES as readonly string[]).includes(match[1])
-        ? (match[1] as RunRolePurpose)
-        : null;
-    }
-  }
-  return null;
-}
-
-const TASK_CALL_NAME = /"name"\s*:\s*"task"/;
-
-/**
- * 부모 JSONL 라인에서 `task` 도구 호출을 찾아 `tasks[].name` →
- * `{agent, purpose}` 맵을 만든다. `purpose`는 `steps[0]` 또는 옛 `task`의
- * `PURPOSE:` 줄에서 `primary|rework|review`만 인정하고 그 외/부재는 `null`이다.
- * 같은 이름이 여러 번 나오면 마지막 호출이 이긴다.
- */
-export function parseTaskRoleMap(
-  lines: Iterable<string>,
-): Map<string, { agent: string; purpose: RunRolePurpose | null }> {
-  const map = new Map<string, { agent: string; purpose: RunRolePurpose | null }>();
-  for (const line of lines) {
-    if (!TASK_CALL_NAME.test(line)) continue;
-    let root: unknown;
-    try {
-      root = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const content = (root as { message?: { content?: unknown } } | null)?.message?.content;
-    if (!Array.isArray(content)) continue;
-    for (const block of content) {
-      if (!block || typeof block !== "object") continue;
-      const call = block as { type?: unknown; name?: unknown; arguments?: unknown };
-      if (call.type !== "toolCall" || call.name !== "task") continue;
-      const args = call.arguments as { tasks?: unknown } | null;
-      for (const item of Array.isArray(args?.tasks) ? args.tasks : [args]) {
-        if (!item || typeof item !== "object") continue;
-        const entry = item as { name?: unknown; agent?: unknown };
-        if (typeof entry.name !== "string" || !entry.name) continue;
-        const name = entry.name.endsWith(".jsonl") ? entry.name.slice(0, -".jsonl".length) : entry.name;
-        const brief = readSpawnBrief(item);
-        map.set(name, {
-          agent: typeof entry.agent === "string" ? entry.agent : "",
-          purpose: brief === undefined ? null : extractPurpose(brief),
-        });
-      }
-    }
-  }
-  return map;
-}
-
-// ---------------------------------------------------------------------------
-// transcript JSONL 스캐너 (문자열 prefilter + 모듈 스코프 캐시)
-// ---------------------------------------------------------------------------
-
-interface EffortMark {
-  at: number;
-  level: string;
-}
-
-interface TranscriptScan {
-  /** 사용자 메시지 id → 공백 정규화 후 120자로 자른 첫 텍스트 블록. */
-  titles: Map<string, string>;
-  /** `thinkingLevel` 변경 타임라인(발생 순서). */
-  effortTimeline: EffortMark[];
-  /** 부모의 `task` 호출에서 뽑은 자식 이름 → 역할 맵. */
-  roleMap: Map<string, { agent: string; purpose: RunRolePurpose | null }>;
-  /**
-   * 대화 밖 보조 호출(`model_usage`) entry id → 목적·role. stats.db는 이 행을 대화 응답과 같은
-   * `messages` 표에 넣고 구분 열을 남기지 않으므로 transcript의 id로만 가려낸다.
-   */
-  helperEntries: Map<string, { purpose: string; role: string | null }>;
-  /** Tool result ID to transcript-derived failure, refusal, or script error. */
-  toolErrors: Map<string, ToolErrorKind | ToolNonSuccess>;
-}
-
 export type ToolErrorKind = "failed" | "noMatch" | "cancelled";
 
 /**
@@ -320,169 +235,6 @@ export type ToolErrorKind = "failed" | "noMatch" | "cancelled";
  */
 export function classifyToolError(toolName: string, command: string | null, text: string): ToolErrorKind {
   return failureKind(toolName, command, text);
-}
-
-function emptyScan(): TranscriptScan {
-  return { titles: new Map(), effortTimeline: [], roleMap: new Map(), helperEntries: new Map(), toolErrors: new Map() };
-}
-
-/** 스캔 캐시 상한. 오래된 것부터 버린다. */
-const TRANSCRIPT_CACHE_MAX = 128;
-const transcriptCache = new Map<string, TranscriptScan>();
-
-async function scanTranscriptFile(file: string): Promise<TranscriptScan> {
-  let stamp = "";
-  try {
-    const info = await stat(file);
-    stamp = `${file}:${info.mtimeMs}:${info.size}`;
-  } catch {
-    // 기록에 없는 transcript는 비워두고 "미측정"으로 표시한다.
-    return emptyScan();
-  }
-  const hit = transcriptCache.get(stamp);
-  if (hit) {
-    transcriptCache.delete(stamp);
-    transcriptCache.set(stamp, hit);
-    return hit;
-  }
-  const scan = await readTranscriptFile(file);
-  transcriptCache.set(stamp, scan);
-  while (transcriptCache.size > TRANSCRIPT_CACHE_MAX) {
-    const oldest = transcriptCache.keys().next();
-    if (oldest.done) break;
-    transcriptCache.delete(oldest.value);
-  }
-  return scan;
-}
-
-/** assistant 줄의 `bash` toolCall 블록에서 toolCallId → command를 모은다. */
-function collectBashCommands(line: string, out: Map<string, string>): void {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(line);
-  } catch {
-    return;
-  }
-  const record = parsed as { message?: { content?: unknown } };
-  const content = record.message?.content;
-  if (!Array.isArray(content)) return;
-  for (const block of content) {
-    if (!block || typeof block !== "object") continue;
-    const call = block as { type?: unknown; id?: unknown; name?: unknown; arguments?: { command?: unknown } };
-    if (call.type === "toolCall" && call.name === "bash" && typeof call.id === "string" && typeof call.arguments?.command === "string") {
-      out.set(call.id, call.arguments.command);
-    }
-  }
-}
-
-function classifyToolErrors(errorLines: string[], bashCommands: Map<string, string>): Map<string, ToolErrorKind | ToolNonSuccess> {
-  const result = new Map<string, ToolErrorKind | ToolNonSuccess>();
-  for (const line of errorLines) {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const record = parsed as { type?: unknown; message?: { role?: unknown; toolCallId?: unknown; toolName?: unknown; isError?: unknown; details?: unknown; content?: unknown } } | null;
-    const message = record?.message;
-    if (record?.type !== "message" || message?.role !== "toolResult" || typeof message.toolCallId !== "string") continue;
-    const outcome = toolNonSuccess(message);
-    if (!outcome) continue;
-    if (outcome !== "failed") {
-      result.set(message.toolCallId, outcome);
-      continue;
-    }
-    const texts: string[] = [];
-    if (Array.isArray(message.content)) {
-      for (const block of message.content) {
-        if (!block || typeof block !== "object") continue;
-        const textBlock = block as { type?: unknown; text?: unknown };
-        if (textBlock.type === "text" && typeof textBlock.text === "string") texts.push(textBlock.text);
-      }
-    }
-    const text = texts.join("\n");
-    const toolName = typeof message.toolName === "string" ? message.toolName : "";
-    result.set(message.toolCallId, classifyToolError(toolName, bashCommands.get(message.toolCallId) ?? null, text));
-  }
-  return result;
-}
-
-async function readTranscriptFile(file: string): Promise<TranscriptScan> {
-  const scan = emptyScan();
-  let raw: string;
-  try {
-    raw = await readFile(file, "utf8");
-  } catch {
-    return scan;
-  }
-  const taskLines: string[] = [];
-  const errorLines: string[] = [];
-  const bashCommands = new Map<string, string>();
-  const bashLines: string[] = [];
-  // Decode only records with a potential metadata field. Keep the lookahead
-  // inside one JSONL row; an unterminated last record is still a candidate.
-  const candidate = /"(?:user|refused|scriptError|thinking_level_change|model_usage)"|"name"[^\S\n]*:[^\S\n]*"(?:bash|task)"|"isError"[^\S\n]*:[^\S\n]*true/g;
-  while (candidate.test(raw)) {
-    const start = raw.lastIndexOf("\n", candidate.lastIndex - 1) + 1;
-    const end = raw.indexOf("\n", candidate.lastIndex);
-    const line = raw.slice(start, end < 0 ? raw.length : end);
-    candidate.lastIndex = end < 0 ? raw.length : end + 1;
-    if (line.startsWith('{"type":"thinking_level_change"')) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const record = parsed as { thinkingLevel?: unknown; timestamp?: unknown };
-      const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
-      if (typeof record.thinkingLevel === "string" && record.thinkingLevel && Number.isFinite(at)) {
-        scan.effortTimeline.push({ at, level: record.thinkingLevel });
-      }
-    } else if (line.startsWith('{"type":"model_usage"')) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const record = parsed as { id?: unknown; purpose?: unknown; role?: unknown };
-      if (typeof record.id !== "string" || !record.id) continue;
-      scan.helperEntries.set(record.id, {
-        purpose: typeof record.purpose === "string" && record.purpose ? record.purpose : "?",
-        role: typeof record.role === "string" && record.role ? record.role : null,
-      });
-    } else if (line.startsWith('{"type":"model_change"') || line.startsWith('{"type":"session"')) {
-      continue;
-    } else if (!/"type"\s*:\s*"message"/.test(line)) {
-      continue;
-    } else if (/"role"\s*:\s*"toolResult"/.test(line) && (/"isError"\s*:\s*true/.test(line) || line.includes('"refused"') || line.includes('"scriptError"'))) {
-      errorLines.push(line);
-    } else if (/"role"\s*:\s*"user"/.test(line)) {
-      let record: { type?: unknown; id?: unknown; message?: { role?: unknown; content?: unknown } } | null;
-      try {
-        record = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (record?.type !== "message" || record.message?.role !== "user" || typeof record.id !== "string") continue;
-      const content = record.message.content;
-      const text = typeof content === "string" ? content
-        : Array.isArray(content) ? content.find(block => block?.type === "text" && typeof block.text === "string")?.text : undefined;
-      if (typeof text === "string") {
-        // Restore the request before cutting, or a shared preamble fills every title.
-        scan.titles.set(record.id, requestPreview(text).replace(/\s+/g, " ").trim().slice(0, 120).replace(/[\uD800-\uDBFF]$/, ""));
-      }
-    } else {
-      if (TASK_CALL_NAME.test(line)) taskLines.push(line);
-      if (/"type"\s*:\s*"toolCall"/.test(line) && /"name"\s*:\s*"bash"/.test(line)) bashLines.push(line);
-    }
-  }
-  if (errorLines.length) for (const line of bashLines) collectBashCommands(line, bashCommands);
-  scan.toolErrors = classifyToolErrors(errorLines, bashCommands);
-  scan.roleMap = parseTaskRoleMap(taskLines);
-  return scan;
 }
 
 // ---------------------------------------------------------------------------
@@ -691,7 +443,7 @@ function buildSessionRuns(data: SessionData, harness: readonly HarnessSegment[])
   // Detailed calls were selected with the same window predicate in SQLite.
   for (const row of data.toolCalls) {
     const scan = row.session_file === data.parentFile ? data.parentScan : data.childScans.get(row.session_file);
-    batch.tool(windows[0], row.session_file, row.timestamp, row.tool_name, row.is_error, scan?.toolErrors.get(row.tool_call_id));
+    batch.tool(windows[0], row.session_file, row.timestamp, row.tool_name, row.is_error, scan?.toolError(row.tool_call_id));
   }
   batch.closeWindows(windows, end < users.length);
   const { roleMap, effortTimeline } = data.parentScan;

@@ -30,6 +30,7 @@ import type {
   MemoryTraceStep,
 } from "./memory-trace-types";
 import { docNodeId, fileNodeId, memoryNodeId, requestNodeId, savedNodeId } from "./memory-trace-types";
+import { requestPreview } from "./request-preview";
 
 const MEMORY_PREVIEW_CHARS = 200;
 const REQUEST_PREVIEW_CHARS = 160;
@@ -422,7 +423,8 @@ export class MemoryTraceBuilder {
     const entryId = typeof record.id === "string" ? record.id : "";
     const at = time(record.timestamp);
     if (role === "user" && message.synthetic !== true && message.attribution !== "agent") {
-      const request: MemoryTraceRequest = { entryId, at, preview: clip(contentText(message.content), REQUEST_PREVIEW_CHARS), steps: [] };
+      // 자동 안내문·첨부·스킬 본문을 벗긴 뒤 가리고 자른다. 그러지 않으면 요청 제목이 서로 같아진다.
+      const request: MemoryTraceRequest = { entryId, at, preview: clip(requestPreview(contentText(message.content)), REQUEST_PREVIEW_CHARS), steps: [] };
       this.requests.push(request);
       this.current = request;
       this.candidatePaths.clear();

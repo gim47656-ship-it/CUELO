@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
@@ -235,6 +235,36 @@ test("the cached parent window shrinks when a run boundary appears later for the
     expect(before.built.turns.map((turn) => turn.entryId)).toEqual(["a1", "a2"]);
     const after = await loadRunWindow(file, { kind: "entries", startEntryId: "u1", boundaryIds: new Set(["u1", "u2"]) });
     expect(after.built.turns.map((turn) => turn.entryId)).toEqual(["a1"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("loading from the file in chunks matches reading the whole text, including split characters and a same-size replacement", async () => {
+  // 조각(512 KiB)보다 긴 줄, 조각 경계에 걸치는 한글, 키 순서가 다른 경계, 잘린 마지막 줄.
+  const big = "가".repeat(400_000);
+  const reordered = { id: "u3", timestamp: iso(T0 + 3000), type: "message", message: { role: "user", content: "다음 run" } };
+  const raw = `${lines([
+    { type: "custom", customType: "system-prompt-digest", id: "d0", timestamp: iso(T0), data: "digest-0" },
+    user("u1", T0 + 100, big),
+    user("u2", T0 + 2000, `둘째 ${big}`),
+    injection("i1", T0 + 2100, "advisor", "조언"),
+    reordered,
+  ])}\n{"type":"message","id":"cut","message":{"content":"잘`;
+  const dir = mkdtempSync(join(tmpdir(), "run-xray-turns-"));
+  try {
+    const file = join(dir, "s.jsonl");
+    writeFileSync(file, raw);
+    const windows = [
+      { kind: "entries" as const, startEntryId: "u2", boundaryIds: new Set(["u3"]) },
+      { kind: "entries" as const, startEntryId: "u3", boundaryIds: new Set<string>() },
+      { kind: "time" as const, start: T0 + 2000, end: T0 + 3000 },
+      { kind: "time" as const, start: T0, end: null },
+    ];
+    for (const window of windows) expect(await loadRunWindow(file, window)).toEqual(readRunWindow(raw, window));
+    writeFileSync(`${file}.next`, raw.replace("조언", "교체"));
+    renameSync(`${file}.next`, file);
+    expect(runEntryText(await loadRunWindow(file, windows[0]), "i1", null)?.text).toBe("교체");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
