@@ -114,25 +114,36 @@ test("app gates block tests on failure and the candidate runs every file once ac
   await assert.rejects(run(11, "lint", "3/3"), /lint: exit 22/);
   assert.deepEqual(steps(), ["lint"]);
 
-  // Exercise Bun's real directory discovery, including a nested file and a similarly named sibling.
-  const files = ["session-index/nested/a", "security-audit/b", "session-index-other/c", "d"];
+  // Only the two known Git files move. New siblings and nested names stay with the SDK.
+  const waits = ["session-index/nested/a", "security-audit/b", "session-worktree/index", "session-worktree/maintenance"];
+  const serial = ["session-index-other/c", "d", "session-worktree/runtime", "session-worktree/new",
+    "session-worktree/nested/index", "session-worktree-other/maintenance"];
+  const files = [...waits, ...serial];
   writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { ...scripts, test: "bun test ./lib" } }));
   for (const file of files) {
     const path = join(dir, "lib", `${file}.test.ts`);
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `import { test } from "bun:test";
-      test("${file}", () => require("node:fs").appendFileSync("calls", "${file} " + process.pid + "\\n"));`);
+      test("${file}", () => {
+        require("node:fs").appendFileSync("calls", "${file} " + process.pid + "\\n");
+        if (process.env.FAIL_CHECKS.split(",").includes("${file}")) throw new Error("fixture failure");
+      });`);
   }
+  const candidate = (failures) => runApp({ ...process.env, GITHUB_ACTIONS: "true", FAIL_CHECKS: failures },
+    new AbortController().signal, { cwd: dir, cores: 2, gib: 7 });
   writeFileSync(calls, "");
-  await runApp({ ...process.env, GITHUB_ACTIONS: "true", FAIL_CHECKS: "" }, new AbortController().signal,
-    { cwd: dir, cores: 2, gib: 7 });
+  await candidate("");
   const [typecheck, lint, ...records] = steps();
   assert.deepEqual([typecheck, lint], ["typecheck", "lint"]);
   assert.deepEqual(records.map(line => line.split(" ")[0]).sort(), files.sort());
   const workers = Object.fromEntries(records.map(line => line.split(" ")));
-  assert.equal(workers["session-index/nested/a"], workers["security-audit/b"]);
-  assert.equal(workers["session-index-other/c"], workers.d);
+  for (const file of waits) assert.equal(workers[file], workers["security-audit/b"], file);
+  for (const file of serial) assert.equal(workers[file], workers.d, file);
   assert.notEqual(workers.d, workers["security-audit/b"]);
+  await assert.rejects(candidate("session-worktree/index"), /^Error: bun test --isolate .*: exit 1$/);
+  await assert.rejects(candidate("session-worktree/runtime"), /^Error: bun run test .*: exit 1$/);
+  await assert.rejects(candidate("session-worktree/runtime,session-worktree/maintenance"),
+    /bun run test .*: exit 1; bun test --isolate .*: exit 1/);
 });
 
 test("only a gate that rejects the files counts as a finding; crashes, kills and failed tests keep their rerun", { skip: process.platform === "win32" }, async (t) => {

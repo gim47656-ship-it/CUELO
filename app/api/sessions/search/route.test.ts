@@ -42,6 +42,24 @@ test("search and upkeep reports are gzipped only for clients that accept it", as
   expect((await found.json()).hits).toMatchObject([{ sessionId: "s1", entryId: "u1" }]);
 });
 
+test("cancellation is request-local, including while the session list is shared", async () => {
+  const path = "/api/sessions/search?q=needle";
+  const controller = new AbortController();
+  const cancelled = search(new Request(request(path), { signal: controller.signal }));
+  const active = search(request(path));
+  controller.abort();
+  const stopped = await cancelled;
+  expect([stopped.status, stopped.body, stopped.headers.get("cache-control")]).toEqual([499, null, "no-store"]);
+  const result = await active;
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ failedSessions: 0, hits: [{ sessionId: "s1", entryId: "u1" }] });
+
+  const signal = controller.signal;
+  expect((await search(new Request(request(path), { signal }))).status).toBe(499);
+  const outside = request(path, { origin: "https://example.com" });
+  expect((await search(new Request(outside, { signal }))).status).toBe(403);
+});
+
 test("refused requests stay plain", async () => {
   const outside = { origin: "https://example.com", "accept-encoding": "gzip" };
   const refused = await search(request("/api/sessions/search?q=needle", outside));

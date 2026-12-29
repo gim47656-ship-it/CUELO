@@ -16,14 +16,21 @@ export interface SplitDiffFile {
   rows: SplitDiffRow[];
 }
 
-interface PendingChangeLine {
-  lineNo: number;
-  text: string;
+type InlineDiffRow =
+  | { type: "hunk"; text: string }
+  | { type: "context"; text: string; oldLineNo: number; lineNo: number }
+  | { type: "removed" | "added"; text: string; lineNo: number };
+
+interface InlineDiffFile {
+  oldPath?: string;
+  newPath?: string;
+  rows: InlineDiffRow[];
 }
 
-export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
-  const files: SplitDiffFile[] = [];
-  let current: SplitDiffFile | null = null;
+/** Keep patch order until a side-by-side viewer explicitly pairs changes. */
+export function parseInlinePatch(text: string): InlineDiffFile[] {
+  const files: InlineDiffFile[] = [];
+  let current: InlineDiffFile | null = null;
   let pendingOldPath: string | undefined;
   let oldLineNo = 0;
   let newLineNo = 0;
@@ -33,29 +40,6 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
   // file header — checking for headers there splits one file into bogus extras.
   let hunkOldRemaining = 0;
   let hunkNewRemaining = 0;
-  let removed: PendingChangeLine[] = [];
-  let added: PendingChangeLine[] = [];
-
-  const emptyCell = (): SplitDiffCell => ({ lineNo: null, text: "", type: "empty" });
-  const flushChanges = () => {
-    if (!current) {
-      removed = [];
-      added = [];
-      return;
-    }
-    const count = Math.max(removed.length, added.length);
-    for (let i = 0; i < count; i++) {
-      const left = removed[i]
-        ? { lineNo: removed[i].lineNo, text: removed[i].text, type: "removed" as const }
-        : emptyCell();
-      const right = added[i]
-        ? { lineNo: added[i].lineNo, text: added[i].text, type: "added" as const }
-        : emptyCell();
-      current.rows.push({ type: "line", left, right });
-    }
-    removed = [];
-    added = [];
-  };
 
   for (const line of text.split(/\r?\n/)) {
     const insideHunk = hunkOldRemaining > 0 || hunkNewRemaining > 0;
@@ -63,13 +47,11 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
     // File headers only appear between hunks, never inside a hunk body.
     if (!insideHunk) {
       if (line.startsWith("--- ")) {
-        flushChanges();
         pendingOldPath = cleanPatchPath(line.slice(4));
         continue;
       }
 
       if (line.startsWith("+++ ")) {
-        flushChanges();
         current = { oldPath: pendingOldPath, newPath: cleanPatchPath(line.slice(4)), rows: [] };
         files.push(current);
         continue;
@@ -82,7 +64,6 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
         current = { rows: [] };
         files.push(current);
       }
-      flushChanges();
       oldLineNo = Number(hunk[1]);
       newLineNo = Number(hunk[3]);
       hunkOldRemaining = hunk[2] === undefined ? 1 : Number(hunk[2]);
@@ -93,39 +74,64 @@ export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
 
     if (!current) continue;
 
-    if (line.startsWith("\\ ")) {
-      flushChanges();
-      current.rows.push({ type: "hunk", text: line });
-      continue;
-    }
-
     const prefix = line[0];
     const content = line.slice(1);
 
     if (prefix === " ") {
-      flushChanges();
-      current.rows.push({
-        type: "line",
-        left: { lineNo: oldLineNo++, text: content, type: "context" },
-        right: { lineNo: newLineNo++, text: content, type: "context" },
-      });
+      current.rows.push({ type: "context", oldLineNo: oldLineNo++, lineNo: newLineNo++, text: content });
       if (hunkOldRemaining > 0) hunkOldRemaining--;
       if (hunkNewRemaining > 0) hunkNewRemaining--;
     } else if (prefix === "-") {
-      removed.push({ lineNo: oldLineNo++, text: content });
+      current.rows.push({ type: "removed", lineNo: oldLineNo++, text: content });
       if (hunkOldRemaining > 0) hunkOldRemaining--;
     } else if (prefix === "+") {
-      added.push({ lineNo: newLineNo++, text: content });
+      current.rows.push({ type: "added", lineNo: newLineNo++, text: content });
       if (hunkNewRemaining > 0) hunkNewRemaining--;
     } else if (line !== "") {
-      flushChanges();
+      // Includes Git's no-newline marker, which consumes neither line number.
       current.rows.push({ type: "hunk", text: line });
     }
   }
 
-  flushChanges();
+  return files.filter((file) => file.rows.some((row) => row.type !== "hunk"));
+}
 
-  const parsed = files.filter((file) => file.rows.some((row) => row.type === "line"));
+function splitRows(lines: InlineDiffRow[]): SplitDiffRow[] {
+  const rows: SplitDiffRow[] = [];
+  const removed: SplitDiffCell[] = [];
+  const added: SplitDiffCell[] = [];
+  const emptyCell = (): SplitDiffCell => ({ lineNo: null, text: "", type: "empty" });
+  const flushChanges = () => {
+    const count = Math.max(removed.length, added.length);
+    for (let i = 0; i < count; i++) {
+      rows.push({ type: "line", left: removed[i] ?? emptyCell(), right: added[i] ?? emptyCell() });
+    }
+    removed.length = added.length = 0;
+  };
+
+  for (const line of lines) {
+    if (line.type === "hunk") {
+      flushChanges();
+      rows.push(line);
+    } else if (line.type === "context") {
+      flushChanges();
+      rows.push({
+        type: "line",
+        left: { lineNo: line.oldLineNo, text: line.text, type: "context" },
+        right: { lineNo: line.lineNo, text: line.text, type: "context" },
+      });
+    } else if (line.type === "removed") {
+      removed.push(line);
+    } else {
+      added.push(line);
+    }
+  }
+  flushChanges();
+  return rows;
+}
+
+export function parseUnifiedPatch(text: string): SplitDiffFile[] | null {
+  const parsed = parseInlinePatch(text).map((file) => ({ ...file, rows: splitRows(file.rows) }));
   return parsed.length > 0 ? parsed : null;
 }
 

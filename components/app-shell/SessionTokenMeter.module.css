@@ -1,0 +1,66 @@
+.meter {
+  margin-block-start: var(--seed-dimension-x3);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--seed-dimension-x2);
+}
+
+.actions strong {
+  color: var(--text);
+}
+
+.actions button {
+  padding-inline: var(--seed-dimension-x2);
+  min-height: 32px;
+  border: 0;
+  border-radius: var(--radius-control);
+  font: inherit;
+  background: var(--bg-subtle);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.actions button:hover {
+  background: var(--bg-hover);
+}
+
+.actions button[aria-disabled="true"] {
+  color: var(--text-dim);
+  cursor: progress;
+}
+
+.counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--seed-dimension-x2) var(--seed-dimension-x5);
+  margin-block: var(--seed-dimension-x2);
+}
+
+.counts dd {
+  margin: 0;
+  font-size: 14px;
+  color: var(--text);
+}
+
+.counts div:last-child dd {
+  font-weight: 600;
+}
+
+.notice {
+  color: var(--warning);
+}
+
+@media (pointer: coarse) {
+  .actions button {
+    min-height: 44px;
+  }
+}

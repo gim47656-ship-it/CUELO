@@ -197,10 +197,10 @@ async function scanFile(
   folded: string,
   filter: ReturnType<typeof literalFilter>,
   limits: TranscriptSearchLimits,
-  deadline: number,
+  expired: () => boolean,
   result: TranscriptSearchResult,
   admission: Admission,
-  now: () => number,
+  signal?: AbortSignal,
 ): Promise<FileScan> {
   const unchecked: FileScan = { hits: [], stoppedBy: "time", compactedHits: 0 };
   type Match = { scope: Scope; row: SearchLine; span?: Excerpt | ReturnType<typeof excerptText> };
@@ -235,8 +235,8 @@ async function scanFile(
   }
   let stoppedBy: FileScan["stoppedBy"] = null;
   const finish = (): FileScan => {
-    if (now() >= deadline) return unchecked;
-    const plan = selectHits(matches, limits.maxHitsPerSession, DEADLINE_CHECK_RECORDS, () => now() >= deadline);
+    if (expired()) return unchecked;
+    const plan = selectHits(matches, limits.maxHitsPerSession, DEADLINE_CHECK_RECORDS, expired);
     if (!plan) return unchecked;
     const { selected, compactedHits } = plan;
     const pending = selected.filter(hit => !hit.span);
@@ -255,7 +255,9 @@ async function scanFile(
   };
   const handle = await open(session.path, "r");
   try {
+    signal?.throwIfAborted();
     const before = await handle.stat();
+    signal?.throwIfAborted();
     const version = fileVersion(before);
     const cached = projections.get(session.path);
     if (cached && cached.version !== version) forget(session.path);
@@ -266,7 +268,7 @@ async function scanFile(
       remember(session.path, cached, admission);
       let firstWindow = limits.maxHitsPerSession;
       for (let i = 0; i < cached.rows.length; i++) {
-        if (i % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline) return unchecked;
+        if (i % DEADLINE_CHECK_RECORDS === 0 && expired()) return unchecked;
         const row = cached.rows[i];
         if (visible >= limits.maxHitsPerSession && row.scope !== "hidden") continue;
         consider(row);
@@ -291,13 +293,13 @@ async function scanFile(
     const records = new SearchRecords();
     let lines = 0;
     let position = 0;
-    const expired = () => lines++ % DEADLINE_CHECK_RECORDS === 0 && now() >= deadline;
+    const stopReading = () => lines++ % DEADLINE_CHECK_RECORDS === 0 && expired();
     const visit = (entry: unknown) => {
       const link = linkOf(entry, links.length, capture);
       if (link) links.push(link);
     };
     for (;;) {
-      if (now() >= deadline) {
+      if (expired()) {
         stoppedBy = "time";
         break;
       }
@@ -310,15 +312,16 @@ async function scanFile(
       const { bytesRead } = length > 0
         ? await handle.read(buffer, 0, length, position)
         : { bytesRead: 0 };
+      signal?.throwIfAborted();
       if (!bytesRead) {
         visit(records.finish());
         break;
       }
       result.scannedBytes += bytesRead;
-      if (!records.consume(buffer.subarray(0, bytesRead), visit, expired)) return unchecked;
+      if (!records.consume(buffer.subarray(0, bytesRead), visit, stopReading)) return unchecked;
       position += bytesRead;
     }
-    if (stoppedBy === "time" || now() >= deadline) return unchecked;
+    if (stoppedBy === "time" || expired()) return unchecked;
     batch.flush();
     const cacheable = !stoppedBy && size <= capacity && position === before.size;
     if (matches.length || (cacheable && rows.length)) {
@@ -326,8 +329,9 @@ async function scanFile(
       for (const hit of matches) hit.scope = scopes.get(hit.row.entryId)?.scope ?? "other";
       for (const row of rows) row.scope = scopes.get(row.entryId)?.scope ?? "other";
     }
-    if (now() >= deadline) return unchecked;
+    if (expired()) return unchecked;
     if (cacheable && fileVersion(await handle.stat()) === version) {
+      signal?.throwIfAborted();
       remember(session.path, { version, size, rows }, admission);
     }
     return finish();
@@ -341,7 +345,9 @@ export async function searchTranscripts(
   query: string,
   limits: TranscriptSearchLimits = DEFAULT_TRANSCRIPT_SEARCH_LIMITS,
   now: () => number = Date.now,
+  signal?: AbortSignal,
 ): Promise<TranscriptSearchResult> {
+  signal?.throwIfAborted();
   const needle = query.trim();
   const result: TranscriptSearchResult = {
     hits: [],
@@ -356,18 +362,24 @@ export async function searchTranscripts(
   const folded = needle.toLowerCase();
   const deadline = now() + limits.maxMs;
   if (!sessions.length) return result;
+  const expired = () => {
+    const late = now() >= deadline;
+    signal?.throwIfAborted();
+    return late;
+  };
   const filter = literalFilter(folded);
   const admission = { files: CACHE_FILES, chars: CACHE_CHARS };
   const ordered = newestFirst(sessions, false);
   for (const session of ordered) {
     const room = limits.maxHits - result.hits.length;
-    result.truncated = beginFile(room, () => now() >= deadline, limits.maxBytes - result.scannedBytes);
+    result.truncated = beginFile(room, expired, limits.maxBytes - result.scannedBytes);
     if (result.truncated) break;
     result.scannedSessions += 1;
     let scan: FileScan;
     try {
-      scan = await scanFile(session, needle, folded, filter, limits, deadline, result, admission, now);
+      scan = await scanFile(session, needle, folded, filter, limits, expired, result, admission, signal);
     } catch {
+      signal?.throwIfAborted();
       result.failedSessions += 1;
       continue;
     }
@@ -377,5 +389,6 @@ export async function searchTranscripts(
     result.truncated = page.stop;
     if (page.stop) break;
   }
+  signal?.throwIfAborted();
   return result;
 }

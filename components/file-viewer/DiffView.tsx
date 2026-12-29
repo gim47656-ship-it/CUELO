@@ -2,77 +2,13 @@
 
 import { useMemo } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { parseUnifiedPatch } from "@/lib/patch";
+import { parseInlinePatch } from "@/lib/patch";
 import { FILE_CODE_STYLE, FILE_LINE_NUMBER_STYLE } from "./SourceView";
-
-type DiffLine = {
-  type: "unchanged" | "removed" | "added";
-  text: string;
-  oldLineNo: number | null;
-  newLineNo: number | null;
-};
-
-
-function diffLines(patch: string): DiffLine[] {
-  const files = parseUnifiedPatch(patch);
-  if (!files) return [];
-
-  return files.flatMap((file) => file.rows.flatMap((row): DiffLine[] => {
-    if (row.type === "hunk") return [];
-    if (row.left.type === "context" && row.right.type === "context") {
-      return [{
-        type: "unchanged",
-        text: row.right.text,
-        oldLineNo: row.left.lineNo,
-        newLineNo: row.right.lineNo,
-      }];
-    }
-
-    const lines: DiffLine[] = [];
-    if (row.left.type === "removed") {
-      lines.push({
-        type: "removed",
-        text: row.left.text,
-        oldLineNo: row.left.lineNo,
-        newLineNo: null,
-      });
-    }
-    if (row.right.type === "added") {
-      lines.push({
-        type: "added",
-        text: row.right.text,
-        oldLineNo: null,
-        newLineNo: row.right.lineNo,
-      });
-    }
-    return lines;
-  }));
-}
-
-/** Merge the three-line context windows without materializing an index for every visible line. */
-function diffSegments(patch: string) {
-  const diff = diffLines(patch);
-  const segments: Array<{ hidden: true; count: number } | { hidden: false; lines: DiffLine[] }> = [];
-  let start = 0, end = 0;
-  for (let i = 0; i < diff.length; i++) {
-    if (diff[i].type === "unchanged") continue;
-    const from = Math.max(0, i - 3);
-    if (from > end) {
-      if (end > start) segments.push({ hidden: false, lines: diff.slice(start, end) });
-      segments.push({ hidden: true, count: from - end });
-      start = from;
-    }
-    end = Math.min(diff.length, i + 4);
-  }
-  if (end > start) segments.push({ hidden: false, lines: diff.slice(start, end) });
-  if (end && end < diff.length) segments.push({ hidden: true, count: diff.length - end });
-  return segments;
-}
 
 export function DiffView({ patch }: { patch: string }) {
   const { t } = useI18n();
-  const segments = useMemo(() => diffSegments(patch), [patch]);
-  if (!segments.length) {
+  const files = useMemo(() => parseInlinePatch(patch), [patch]);
+  if (!files.some((file) => file.rows.some((row) => row.type === "added" || row.type === "removed"))) {
     return (
       <div style={{ padding: "12px 16px", fontSize: 12, color: "var(--text-dim)", fontFamily: "var(--font-mono)" }}>
         {t("i18n.noChanges")}
@@ -83,84 +19,36 @@ export function DiffView({ patch }: { patch: string }) {
   return (
     <div
       className="file-diff-view"
-      style={{
-        width: "max-content",
-        minWidth: "100%",
-        ...FILE_CODE_STYLE,
-      }}
+      style={{ width: "max-content", minWidth: "100%", whiteSpace: "pre", ...FILE_CODE_STYLE }}
     >
-      {segments.map((seg, si) => {
-        if (seg.hidden) {
-          const result = (
-            <div
-              key={si}
-              style={{
-                padding: "2px 16px",
-                color: "var(--text-dim)",
-                background: "var(--bg-panel)",
-                fontSize: 11,
-              }}
-            >
-              ... {seg.count} unchanged lines ...
-            </div>
-          );
-          return result;
-        }
-        const lines = seg.lines.map((line, li) => {
-          const bg =
-            line.type === "added"
-              ? "color-mix(in srgb, var(--success) 16%, var(--bg))"
-              : line.type === "removed"
-              ? "color-mix(in srgb, var(--danger) 16%, var(--bg))"
-              : "transparent";
-          const prefix =
-            line.type === "added" ? "+" : line.type === "removed" ? "-" : " ";
-          const prefixColor =
-            line.type === "added" ? "var(--success)" : line.type === "removed" ? "var(--danger)" : "var(--text-dim)";
-
+      {files.map((file) => file.rows.map((line, index) => {
+        if (line.type === "hunk") {
           return (
             <div
-              key={li}
-              className="file-diff-line"
-              style={{
-                display: "flex",
-                minWidth: "100%",
-                background: bg,
-              }}
+              key={index}
+              style={{ padding: "2px 16px", color: "var(--text-muted)", background: "var(--bg-panel)", fontSize: 12 }}
             >
-              <span
-                style={FILE_LINE_NUMBER_STYLE}
-              >
-                {line.type === "removed" ? line.oldLineNo : line.newLineNo}
-              </span>
-              <span
-                style={{
-                  minWidth: 16,
-                  padding: "0 6px",
-                  color: prefixColor,
-                  userSelect: "none",
-                  flexShrink: 0,
-                  fontWeight: 600,
-                }}
-              >
-                {prefix}
-              </span>
-              <span
-                className="file-diff-line-content"
-                style={{
-                  flexShrink: 0,
-                  padding: "0 8px 0 0",
-                  whiteSpace: "pre",
-                  color: "var(--text)",
-                }}
-              >
-                {line.text || "\u00a0"}
-              </span>
+              {line.text}
             </div>
           );
-        });
-        return <div key={si}>{lines}</div>;
-      })}
+        }
+
+        const added = line.type === "added";
+        const removed = line.type === "removed";
+        const color = added ? "var(--success)" : removed ? "var(--danger)" : "var(--text-dim)";
+        const background = line.type === "context" ? "transparent" : `color-mix(in srgb, ${color} 16%, var(--bg))`;
+        return (
+          <div key={index} className="file-diff-line" style={{ display: "flex", background }}>
+            <span style={FILE_LINE_NUMBER_STYLE}>{line.lineNo}</span>
+            <span style={{ padding: "0 6px", color, userSelect: "none", flexShrink: 0, fontWeight: 600 }}>
+              {added ? "+" : removed ? "-" : " "}
+            </span>
+            <span className="file-diff-line-content" style={{ flexShrink: 0, paddingRight: 8, color: "var(--text)" }}>
+              {line.text}
+            </span>
+          </div>
+        );
+      }))}
     </div>
   );
 }

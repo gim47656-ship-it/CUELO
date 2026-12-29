@@ -1,3 +1,16 @@
+/** Recorded assistant replies in one session after a fixed log entry. */
+export interface SessionTokenReading {
+  after: string;
+  at: number;
+  counted: number;
+  missing: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  total: number;
+}
+
 /** A discovery complaint surfaced next to the resources it affected. */
 export interface ResourceDiagnostic {
   type: "error" | "warning" | "info";

@@ -12,6 +12,7 @@ import type { SessionStatsInfo } from "@/lib/omp-types";
 import type { SessionInfo } from "@/lib/types";
 import type { BranchState } from "./session-navigation";
 import type { Translate } from "./types";
+import { SessionTokenMeter } from "./SessionTokenMeter";
 
 type SessionCopyField = "file" | "id";
 
@@ -273,6 +274,9 @@ export function TopPanelLayer({
                 <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
                    {translate("session.load")}
                 </div>
+              )}
+              {selectedSession && selectedSession.id === sessionStats?.sessionId && (
+                <SessionTokenMeter key={selectedSession.id} sessionId={selectedSession.id} replies={sessionStats.assistantMessages} />
               )}
             </div>
           )}

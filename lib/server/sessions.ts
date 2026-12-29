@@ -25,6 +25,7 @@ import { computeSessionTotalActiveMs } from "../session-timing";
 import { skillExpansionToCommand } from "../slash-display";
 import { getDocumentPromptUserMessage } from "../document-attachments";
 import type { SessionEntry, SessionInfo } from "../types";
+import type { SessionTokenReading } from "../api-types";
 
 // Rust owns the transaction. Keep the live SDK handles and potentially very
 // large transcript strings in this request's JS heap, never in global slots.
@@ -90,6 +91,41 @@ export class HistoryIO {
     if (!sm) throw new Error("No open session");
     return sm;
   }
+
+  // Use the append order of this session, not the visible branch or the client's clock.
+  // A compaction can hide old answers, and switching branches can expose them again.
+  tokenReading(after: string | null): SessionTokenReading | null {
+    const entries = this.manager().getEntriesView();
+    const reading = {
+      after: after ?? "", at: Date.now(), counted: 0, missing: 0,
+      input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0,
+    };
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+      if (after === null || entry.id === after) {
+        reading.after = entry.id;
+        return reading;
+      }
+      const usage = entry.message.usage;
+      // The SDK normalizes absent legacy usage to an all-zero record.
+      if (!usage || usage.tokensMissing
+        || ![usage.input, usage.output, usage.cacheRead, usage.cacheWrite].every(n => Number.isSafeInteger(n) && n >= 0)
+        || !(usage.input || usage.output || usage.cacheRead || usage.cacheWrite)) {
+        reading.missing++;
+        continue;
+      }
+      reading.counted++;
+      reading.input += usage.input;
+      reading.output += usage.output;
+      reading.cacheRead += usage.cacheRead;
+      reading.cacheWrite += usage.cacheWrite;
+      reading.total += usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+    }
+    // A rewritten log without the marker cannot be treated as a fresh session.
+    return after ? null : reading;
+  }
+
   async version(path: string) {
     const stats = await stat(path).catch(() => null);
     return stats && stats.size >= LARGE_SESSION_FILE_BYTES ? fileVersion(stats) : null;

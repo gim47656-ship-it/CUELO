@@ -541,14 +541,19 @@ export async function runApp(env, signal, host = localHost(), shard = undefined)
     if (!githubActions || shard || cores < 2 || flags.length || gib < 4) {
       return run(command, cwd, env, signal);
     }
-    // The small candidate runner times out starting two SDKs at once. Overlap only
-    // SQLite lock waits and rate-limited loopback requests with the serial suite.
-    const waits = ["lib/session-index", "lib/security-audit"];
+    // Starting two SDKs at once times out on small runners. Only these Git fixtures
+    // join the SQLite and loopback waits; session-worktree/runtime.test.ts loads the SDK.
+    const waitDirs = ["lib/session-index", "lib/security-audit"];
+    const gitTests = ["lib/session-worktree/index.test.ts", "lib/session-worktree/maintenance.test.ts"];
+    const ignored = [...waitDirs.map(dir => `${dir}/**`), ...gitTests];
     const results = await Promise.allSettled([
-      run([...command, ...waits.map(dir => `--path-ignore-patterns=${dir}/**`)], cwd, env, signal),
-      run(["bun", "test", "--isolate", ...waits.map(dir => `./${dir}`)], cwd, env, signal),
+      run([...command, ...ignored.map(pattern => `--path-ignore-patterns=${pattern}`)], cwd, env, signal),
+      run(["bun", "test", "--isolate", ...[...waitDirs, ...gitTests].map(path => `./${path}`)], cwd, env, signal),
     ]);
-    for (const result of results) if (result.status === "rejected") throw result.reason;
+    signal.throwIfAborted();
+    const errors = results.filter(result => result.status === "rejected").map(result => result.reason);
+    if (errors.length === 1) throw errors[0];
+    if (errors.length) throw new AggregateError(errors, errors.map(error => error.message).join("; "));
   });
 }
 
