@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, mock, test } from "bun:test";
 import { existsSync, watch } from "node:fs";
 import { access, chmod, mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -543,6 +543,10 @@ describe("command guard runtime gates", () => {
   });
 
   describe("session_switch는 다른 session의 계약 상태를 잇지 않는다", () => {
+    // Maker admission snapshots the working tree. Keep it independent of the caller's checkout.
+    const repo = join(OUTSIDE_LOG_DIR, "session-switch");
+    beforeAll(() => runFixtureGit(OUTSIDE_LOG_DIR, ["init", "--quiet", repo]));
+
     const makerCall = (callId: string, deliverable: string) => ({
       type: "tool_call",
       toolName: "task",
@@ -557,7 +561,7 @@ describe("command guard runtime gates", () => {
     const blocked = (result: unknown) => (result as { block?: boolean } | undefined)?.block === true;
 
     test("새 session id로 전환하면 이전 요청의 deliverable lock이 사라진다", async () => {
-      const harness = createGuardHarness({ sessionId: "session-a" });
+      const harness = createGuardHarness({ sessionId: "session-a", cwd: repo });
       await harness.emit("session_start", { type: "session_start" });
       await harness.emit("input", { type: "input", text: "작업해줘", source: "rpc" });
       expect(blocked(await harness.emit("tool_call", makerCall("first", "완료물 A")))).toBe(false);
@@ -569,7 +573,7 @@ describe("command guard runtime gates", () => {
     });
 
     test("같은 session id의 reload는 lock과 budget을 지우지 않는다", async () => {
-      const harness = createGuardHarness({ sessionId: "session-a" });
+      const harness = createGuardHarness({ sessionId: "session-a", cwd: repo });
       await harness.emit("session_start", { type: "session_start" });
       await harness.emit("input", { type: "input", text: "작업해줘", source: "rpc" });
       expect(blocked(await harness.emit("tool_call", makerCall("first", "완료물 A")))).toBe(false);

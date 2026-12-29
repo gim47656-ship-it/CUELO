@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { coreCacheKey, coreInstallManifest, extensionTestCommand, harnessCorePin, linkHarness, makeCoreRunDir, obsoleteCorePins, parseShard, parseSuites, reusableCore,
@@ -72,7 +72,7 @@ test("app tests keep the low-memory and small-host serial paths", () => {
   assert.deepEqual(appTestFlags(12, 20), ["--parallel"]);
 });
 
-test("app waits for both independent checks and blocks tests on either failure", async (t) => {
+test("app gates block tests on failure and the candidate runs every file once across both processes", async (t) => {
   const dir = fixture(t);
   const calls = join(dir, "calls");
   const scripts = Object.fromEntries(["typecheck", "lint", "test"].map(name => [name, `bun check.js ${name}`]));
@@ -106,6 +106,26 @@ test("app waits for both independent checks and blocks tests on either failure",
     assert.deepEqual(steps(), expected);
     assert.match(readFileSync(join(dir, "args"), "utf8"), new RegExp(`--isolate --shard=${shard}`));
   }
+
+  // Exercise Bun's real directory discovery, including a nested file and a similarly named sibling.
+  const files = ["session-index/nested/a", "security-audit/b", "session-index-other/c", "d"];
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { ...scripts, test: "bun test ./lib" } }));
+  for (const file of files) {
+    const path = join(dir, "lib", `${file}.test.ts`);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `import { test } from "bun:test";
+      test("${file}", () => require("node:fs").appendFileSync("calls", "${file} " + process.pid + "\\n"));`);
+  }
+  writeFileSync(calls, "");
+  await runApp({ ...process.env, GITHUB_ACTIONS: "true", FAIL_CHECKS: "" }, new AbortController().signal,
+    { cwd: dir, cores: 2, gib: 7 });
+  const [typecheck, lint, ...records] = steps();
+  assert.deepEqual([typecheck, lint], ["typecheck", "lint"]);
+  assert.deepEqual(records.map(line => line.split(" ")[0]).sort(), files.sort());
+  const workers = Object.fromEntries(records.map(line => line.split(" ")));
+  assert.equal(workers["session-index/nested/a"], workers["security-audit/b"]);
+  assert.equal(workers["session-index-other/c"], workers.d);
+  assert.notEqual(workers.d, workers["security-audit/b"]);
 });
 
 test("only a gate that rejects the files counts as a finding; crashes, kills and failed tests keep their rerun", { skip: process.platform === "win32" }, async (t) => {

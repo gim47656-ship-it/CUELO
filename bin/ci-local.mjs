@@ -526,10 +526,24 @@ export async function runApp(env, signal, host = localHost(), shard = undefined)
   const { cwd, cores, gib } = host;
   // Next typegen writes .next/types and next-env.d.ts, both ignored by ESLint.
   if (runsFixedSteps(shard)) await runGates(["typecheck", "lint"], env, signal, host);
-  const localTimeout = env.GITHUB_ACTIONS === "true" ? [] : ["--timeout=60000"];
-  const flags = appTestFlags(cores, env.GITHUB_ACTIONS === "true" ? Infinity
+  const githubActions = env.GITHUB_ACTIONS === "true";
+  const localTimeout = githubActions ? [] : ["--timeout=60000"];
+  const flags = appTestFlags(cores, githubActions ? Infinity
     : Math.min(gib, sharedGiB, process.availableMemory() / 1024 ** 3));
-  await phase("test", "app tests", () => run(["bun", "run", "test", ...flags, ...bunShardFlags(shard), ...localTimeout], cwd, env, signal));
+  await phase("test", "app tests", async () => {
+    const command = ["bun", "run", "test", ...flags, ...bunShardFlags(shard), ...localTimeout];
+    if (!githubActions || shard || cores < 2 || flags.length || gib < 4) {
+      return run(command, cwd, env, signal);
+    }
+    // The small candidate runner times out starting two SDKs at once. Overlap only
+    // SQLite lock waits and rate-limited loopback requests with the serial suite.
+    const waits = ["lib/session-index", "lib/security-audit"];
+    const results = await Promise.allSettled([
+      run([...command, ...waits.map(dir => `--path-ignore-patterns=${dir}/**`)], cwd, env, signal),
+      run(["bun", "test", "--isolate", ...waits.map(dir => `./${dir}`)], cwd, env, signal),
+    ]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+  });
 }
 
 // Copying keeps later writes to node_modules out of the Bun cache, so this install may use the
