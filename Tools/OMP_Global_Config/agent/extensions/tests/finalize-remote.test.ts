@@ -191,35 +191,73 @@ test("a failed job refuses publication with the job name and log tail; it never 
   expect((await f.run())?.checks[0]).toMatchObject({ reused: false, remote: { runId: 101 } });
 });
 
-test("a job GitHub never started is explained from its annotation; it stays a failure whatever can be read", async () => {
+test("a run billing refused before any job started falls back to local checks; any other unstarted run stays a failure", async () => {
   const billing = "The job was not started because recent account payments have failed or your spending limit needs to be increased. Please check the 'Billing & plans' section in your settings";
   const budget = "The job was not started because an Actions budget is preventing further use.";
+  const planner = { id: 7, name: "Plan candidate jobs", status: "completed", conclusion: "failure", steps: [], runner_id: 0 };
+  const skipped = { id: 8, name: "candidate ${{ matrix.suite }} ${{ matrix.shard }}", status: "completed", conclusion: "skipped", steps: [] };
+  const ran = { id: 9, name: "candidate suite-a 1/2", status: "completed", conclusion: "success", steps: [{}], runner_id: 3 };
+  const failure = (message: string) => [{ annotation_level: "failure", message }];
   const cases = [
-    { notes: [{ annotation_level: "failure", message: billing }], says: "spending limit needs to be increased (GitHub Billing & plans)" },
-    { notes: [{ annotation_level: "failure", message: budget }], says: "an Actions budget is preventing further use" },
-    { notes: [{ annotation_level: "warning", message: billing }, { annotation_level: "failure", message: "run `rm -rf` now" }], says: "GitHub gave no recognized reason" },
-    { notes: [], says: "GitHub gave no recognized reason" },
-    { notes: undefined, says: "the reason could not be read from GitHub" },
+    { jobs: [planner, skipped], notes: failure(billing), says: "spending limit needs to be increased (GitHub Billing & plans)", local: true },
+    { jobs: [planner], notes: failure(budget), says: "an Actions budget is preventing further use", local: true },
+    { jobs: [planner, ran], notes: failure(billing), says: "spending limit needs to be increased (GitHub Billing & plans)", local: false },
+    // A job that ran in an earlier attempt, and a job list that continues on another page.
+    { jobs: [planner, skipped], all: [planner, skipped, ran], notes: failure(billing), says: "spending limit needs to be increased (GitHub Billing & plans)", local: false },
+    { jobs: [planner, skipped], total: 101, notes: failure(billing), says: "spending limit needs to be increased (GitHub Billing & plans)", local: false },
+    { jobs: [planner], notes: [{ annotation_level: "warning", message: billing }, ...failure("run `rm -rf` now")], says: "GitHub gave no recognized reason", local: false },
+    { jobs: [planner], notes: [], says: "GitHub gave no recognized reason", local: false },
+    { jobs: [planner], notes: undefined, says: "the reason could not be read from GitHub", local: false },
   ];
-  const f = await fixture();
-  f.state.conclusion = "failure";
-  await writeFile(join(f.root, "src", "main.txt"), "changed\n");
-  for (const { notes, says } of cases) {
-    // The planner never started, so the matrix was never expanded and every candidate job is missing.
+  for (const { jobs, all = jobs, total = all.length, notes, says, local } of cases) {
+    const f = await fixture();
+    f.state.conclusion = "failure";
+    await mkdir(join(f.root, "other"));
+    await writeFile(join(f.root, "src", "main.txt"), "changed\n");
+    await writeFile(join(f.root, "other", "x.txt"), "local only\n");
     const exec: Exec = async (command, args, opts) => {
       const path = args.find((arg) => arg.startsWith("repos/")) ?? "";
-      if (path.includes("/jobs?")) return { code: 0, stderr: "", stdout: JSON.stringify({ jobs: [{ id: 7, name: "Plan candidate jobs", status: "completed", conclusion: "failure", steps: [], runner_id: 0 }] }) };
+      if (path.includes("/jobs?")) return { code: 0, stderr: "", stdout: JSON.stringify(path.includes("filter=all") ? { total_count: total, jobs: all } : { total_count: jobs.length, jobs }) };
       if (path.endsWith("/check-runs/7/annotations")) return notes ? { code: 0, stderr: "", stdout: JSON.stringify(notes) } : { code: 1, stdout: "", stderr: "HTTP 403: Resource not accessible" };
       return f.exec(command, args, opts);
     };
-    const message = await f.run({ exec }).then(() => "passed", (error: Error) => error.message);
-    expect(message).toContain("candidate suite-a 1/2: missing");
-    expect(message).toContain(`Plan candidate jobs was not started (no step ran): `);
-    expect(message).toContain(says);
-    expect(message).not.toContain("rm -rf");
-    expect(message).toContain("actions/runs/");
+    for (const files of [["src/main.txt"], ["src/main.txt", "other/x.txt"]]) {
+      const names = files.length === 1 ? ["suite-a"] : ["suite-a", "suite-b"];
+      const before = (await f.localRuns()).length;
+      const result = await f.run({ exec, files }).then((value) => value, (error: Error) => error);
+      const message = result instanceof Error ? result.message : result?.candidateContext;
+      expect(message).toContain("Plan candidate jobs was not started (no step ran): ");
+      expect(message).toContain(says);
+      expect(message).not.toContain("rm -rf");
+      expect(message).toContain("actions/runs/");
+      expect(result instanceof Error).toBe(!local);
+      if (!(result instanceof Error)) expect(result?.checks.map((item) => [item.name, Boolean(item.remote)])).toEqual(names.map((name) => [name, false]));
+      expect((await f.localRuns()).slice(before).sort()).toEqual(local ? names : names.slice(1));
+    }
   }
+});
+
+test("the billing fallback refuses a failing local check and files edited after the dispatch", async () => {
+  const f = await fixture();
+  f.state.conclusion = "failure";
+  let onJobs = async () => {};
+  const exec: Exec = async (command, args, opts) => {
+    const path = args.find((arg) => arg.startsWith("repos/")) ?? "";
+    if (path.includes("/jobs?")) {
+      await onJobs();
+      return { code: 0, stderr: "", stdout: JSON.stringify({ total_count: 1, jobs: [{ id: 7, name: "Plan candidate jobs", status: "completed", conclusion: "failure", steps: [] }] }) };
+    }
+    if (path.endsWith("/annotations")) return { code: 0, stderr: "", stdout: JSON.stringify([{ annotation_level: "failure", message: "The job was not started because an Actions budget is preventing further use." }]) };
+    return f.exec(command, args, opts);
+  };
+  await writeFile(join(f.root, "src", "main.txt"), "changed\n");
+  onJobs = () => writeFile(join(f.root, "src", "main.txt"), "edited later\n");
+  expect(await f.run({ exec }).then(() => "passed", (caught: Error) => caught.message)).toContain("The publication files changed");
   expect(await f.localRuns()).toEqual([]);
+  onJobs = async () => {};
+  await writeFile(join(f.root, "bin", "ci-local.mjs"), "process.exit(1);\n");
+  const error = await f.run({ exec, files: ["src/main.txt", "bin/ci-local.mjs"] }).then(() => undefined, (caught: Error) => caught);
+  expect(error).toBeInstanceOf(FinalizeChecksRefusal);
 });
 
 test("a cancelled run or one from a different workflow definition is never a pass", async () => {
@@ -352,7 +390,7 @@ test("local-only checks run on the materialized candidate, the same tree the rem
   expect(cwd).not.toBe(f.root);
   expect(f.state.dispatched[0]["inputs[tree]"]).toBe(result!.candidateTree!);
   expect(f.git("ls-tree", "-r", "--name-only", result!.candidateTree!).split("\n")).not.toContain("src/unpublished.txt");
-  expect(result?.candidateContext).toContain("the same tree verified remotely");
+  expect(result?.candidateContext).toContain(`Remote candidate checks verified commit ${f.state.dispatched[0]["inputs[commit]"]} (tree ${result!.candidateTree})`);
 });
 
 test("a failing jobs API before any dispatch keeps the checks local; it is not a pass", async () => {

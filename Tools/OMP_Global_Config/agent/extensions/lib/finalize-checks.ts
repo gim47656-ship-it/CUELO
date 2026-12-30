@@ -718,11 +718,11 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     }
   };
   /** Runs the local-only checks (on the same tree) while the remote run proceeds; a local failure cancels the remote run. */
-  const finish = async (delegation: Delegation, runLocal?: (checks: readonly Check[]) => Promise<FinalizeChecksResult>): Promise<FinalizeChecksResult> => {
+  const finish = async (delegation: Delegation, runLocal: (checks: readonly Check[]) => Promise<FinalizeChecksResult>): Promise<FinalizeChecksResult> => {
     const local = delegation.checks.filter((check) => !isDelegated(check));
     let localResult: FinalizeChecksResult | undefined;
     try {
-      if (local.length) localResult = await runLocal!(local);
+      if (local.length) localResult = await runLocal(local);
     } catch (error) {
       await delegation.handle.cancel();
       throw error;
@@ -731,6 +731,12 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     try {
       run = await delegation.handle.wait();
     } catch (error) {
+      if (error instanceof RemoteUnavailable && !options.signal?.aborted) {
+        notes.push(`Remote candidate checks were unavailable (${error.message}); the checks ran locally.`);
+        const fallback = await runLocal(delegation.checks.filter(isDelegated));
+        const [own, delegated] = [[...localResult?.checks ?? []], [...fallback.checks]];
+        return withNotes({ ...fallback, checks: delegation.checks.map((check) => (isDelegated(check) ? delegated : own).shift()!) });
+      }
       if (error instanceof RemoteChecksFailed && !options.signal?.aborted) {
         throw new FinalizeChecksRefusal(`${error.message}\nNothing was published. Fix the failing check, then call the publication tool again.`);
       }
@@ -755,7 +761,12 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     // The same private-index staging the finalizer repeats under its lock; the finalizer refuses a commit whose tree differs.
     const tree = await withCandidate(options, root, publicationHead, paths, git, async (_cwd, _git, candidateTree) => candidateTree, false);
     const delegation = await start(tree, selected);
-    return delegation ? finish(delegation) : withNotes(await localOnly());
+    if (!delegation) return withNotes(await localOnly());
+    // A fallback after the dispatch checks the tree that was sent, not files edited since.
+    return finish(delegation, (checks) => inCandidate(options, root, git, paths, source, configPath, publicationHead, async (run, current) => {
+      if (current !== tree) throw new Error("The publication files changed while the remote checks were pending; call the publication tool again.");
+      return run(checks, `The checks ran on the materialized candidate tree ${tree}.`);
+    }));
   }
   // Local-only checks run on the materialized candidate, never on working bytes that could differ from the tree sent remotely.
   return inCandidate(options, root, git, paths, source, configPath, publicationHead, async (run, tree) => {
@@ -764,7 +775,7 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     if (!delegation) {
       return withNotes(await run(checks, checks === scoped ? "Isolated candidate: version-only package.json; other inputs selected suites." : "Checks ran on the isolated candidate."));
     }
-    return finish(delegation, (local) => run(local, `The local checks ran on the materialized candidate tree ${tree}, the same tree verified remotely.`));
+    return finish(delegation, (local) => run(local, `The local checks ran on the materialized candidate tree ${tree}.`));
   });
 }
 

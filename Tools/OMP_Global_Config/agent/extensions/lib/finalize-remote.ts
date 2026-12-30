@@ -9,8 +9,8 @@
  * definition runs the candidate's own checks. Evidence is a completed run of that workflow whose blob at the
  * run's head_sha equals the trusted blob, whose title names the candidate tree and job set, and whose every
  * requested job succeeded. Nothing here turns an unreachable service, a refused push or a missing permission
- * into a pass: before anything is dispatched the caller falls back to running the checks locally; after a
- * dispatch, only a verified successful run passes.
+ * into a pass: before anything is dispatched, or when GitHub's billing refused the run before any job started,
+ * the caller falls back to running the checks locally; otherwise only a verified successful run passes.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { availableParallelism } from "node:os";
@@ -43,7 +43,7 @@ export type RemotePlan = {
 export type RemoteRun = { runId: number; url: string; reused: boolean; seconds: number; jobs: string[] };
 export type RemoteHandle = { reused: boolean; runId?: number; wait: () => Promise<RemoteRun>; cancel: () => Promise<void> };
 
-/** Nothing was dispatched; the caller may run the delegated checks locally. */
+/** No delegated check ran remotely; the caller may run them locally. */
 export class RemoteUnavailable extends Error {}
 /** A verified run of the trusted workflow failed a required job of this candidate. */
 export class RemoteChecksFailed extends Error {}
@@ -210,7 +210,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 /**
  * Finds a reusable or running verification of this exact tree and job set, or pushes the candidate and dispatches one.
- * Throws RemoteUnavailable only while nothing has been dispatched; every later failure is an error, never a pass.
+ * Throws RemoteUnavailable only while nothing has been dispatched. The handle's wait throws it only when a trusted run was
+ * refused for billing before any job started; every other later failure is an error, never a pass.
  */
 export async function startRemoteVerification(plan: RemotePlan, candidate: { commit: string; tree: string }, options: RemoteOptions): Promise<RemoteHandle> {
   const { exec, root, signal } = options;
@@ -269,17 +270,25 @@ export async function startRemoteVerification(plan: RemotePlan, candidate: { com
     if (run.status === "completed" && run.conclusion === "success" && !failed.length) return { ok: true };
     return { ok: false, failed, reason: `run ${run.id} concluded ${run.conclusion ?? run.status}`, unstarted: listed.filter(neverStarted) };
   };
+  /** No job of any attempt ran. A job list that does not fit one page proves nothing. */
+  const noneRan = async (run: Run) => {
+    const all = (await gh([`repos/${plan.slug}/actions/runs/${run.id}/jobs?filter=all&per_page=100`])) as { total_count?: number; jobs?: Job[] } | undefined;
+    const jobs = all?.jobs ?? [];
+    return run.conclusion === "failure" && all?.total_count === jobs.length && jobs.every((job) => neverStarted(job) || job.conclusion === "skipped");
+  };
   /** Why a never-started job of a trusted run was refused. An unreadable or unknown reason is said so; the run stays failed. */
   const startupBlock = async (job: Job) => {
     let why: string;
+    let known: string | undefined;
     try {
       const notes = (await gh([`repos/${plan.slug}/check-runs/${job.id}/annotations`])) as { annotation_level?: unknown; message?: unknown }[];
       const messages = notes.filter((note) => note.annotation_level === "failure").map((note) => String(note.message));
-      why = STARTUP_BLOCKS.find(([pattern]) => messages.some((message) => pattern.test(message)))?.[1] ?? "GitHub gave no recognized reason";
+      known = STARTUP_BLOCKS.find(([pattern]) => messages.some((message) => pattern.test(message)))?.[1];
+      why = known ?? "GitHub gave no recognized reason";
     } catch {
       why = "the reason could not be read from GitHub";
     }
-    return `${job.name} was not started (no step ran): ${why}.`;
+    return { known: known !== undefined, text: `${job.name} was not started (no step ran): ${why}.` };
   };
   const seconds = (run: Run) => Math.max(0, Math.round((Date.parse(run.updated_at) - Date.parse(run.run_started_at ?? run.created_at)) / 1000));
   const unavailable = (error: unknown, what: string) => {
@@ -403,12 +412,16 @@ export async function startRemoteVerification(plan: RemotePlan, candidate: { com
           if (verdict.ok) return { runId: id, url: run.html_url, reused: !ours, seconds: seconds(run), jobs: names };
           const failures = verdict.failed.filter((job) => job.conclusion === "failure");
           const trusted = shapeOk(run) && await trustedDefinition(run.head_sha);
+          if (trusted && verdict.unstarted?.length && await noneRan(run)) {
+            const blocks = await Promise.all(verdict.unstarted.map(startupBlock));
+            if (blocks.every((block) => block.known)) throw new RemoteUnavailable(`${blocks[0].text} ${run.html_url}`);
+          }
           if (!failures.length || !trusted) {
             const blocked = trusted ? await Promise.all((verdict.unstarted ?? []).slice(0, 3).map(startupBlock)) : [];
-            throw new Error(`Remote candidate checks did not pass: ${verdict.reason}${verdict.failed.length ? ` (${verdict.failed.map((job) => `${job.name}: ${job.conclusion ?? job.status}`).join(", ")})` : ""}. ${blocked.map((line) => `${line} `).join("")}${run.html_url}`);
+            throw new Error(`Remote candidate checks did not pass: ${verdict.reason}${verdict.failed.length ? ` (${verdict.failed.map((job) => `${job.name}: ${job.conclusion ?? job.status}`).join(", ")})` : ""}. ${blocked.map((block) => `${block.text} `).join("")}${run.html_url}`);
           }
           const tails = await Promise.all(failures.slice(0, 3).map(async (job) => {
-            if (neverStarted(job)) return `--- ${job.name} ---\n${await startupBlock(job)}`;
+            if (neverStarted(job)) return `--- ${job.name} ---\n${(await startupBlock(job)).text}`;
             const log = await exec("gh", ["api", `repos/${plan.slug}/actions/jobs/${job.id}/logs`], { cwd: root });
             const lines = log.code === 0 ? log.stdout.split(/\r?\n/).map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "")).filter((line) => line.trim() && !line.startsWith("##[")) : [];
             return `--- ${job.name} ---\n${lines.slice(-LOG_TAIL_LINES).join("\n").slice(-6_000) || "(log unavailable)"}`;

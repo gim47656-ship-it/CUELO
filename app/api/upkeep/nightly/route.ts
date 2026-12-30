@@ -8,7 +8,7 @@ import { readLastAssistant } from "@/lib/upkeep/nightly-result";
 import { getUpdateMutationBlock } from "@/lib/update-maintenance";
 import { collectUpkeep } from "@/lib/upkeep/collect";
 import { NIGHTLY_PREAMBLE, NIGHTLY_PROBLEM_SECTION, type NightlyJobs, type NightlySourcePlan, nightlyBranch, nightlyStateBranch, nightlyStateAfterRun, planNightlyRun, readNightlyState, REGRESSION_RUNNER, rewindFailedRun, skillScanSince, writeNightlyState } from "@/lib/upkeep/nightly";
-import { createNightlyBranch, planInboxRun, pruneMergedNightlyBranches, pruneNightlyWorktrees, readCloudHandoffs, readNightlyInbox, writeNightlyEvidence } from "@/lib/upkeep/nightly-inbox";
+import { createNightlyBranch, planInboxRun, pruneMergedNightlyBranches, pruneNightlyWorktrees, readCloudHandoffs, readNightlyInbox, type UnpublishedNightly, unpublishedNightlyWork, writeNightlyEvidence } from "@/lib/upkeep/nightly-inbox";
 import { collectNightlyCoreUpdate, type CoreUpdateLookup } from "@/lib/upkeep/nightly-core";
 import { collectOpenIssues } from "@/lib/upkeep/nightly-issues";
 import { collectSkillCandidates } from "@/lib/upkeep/skill-candidates";
@@ -140,11 +140,20 @@ async function planAndRun(dryRun: boolean, recovery: string | null) {
         for (const warning of cleaned.warnings) log(`worktree prune: ${warning}`);
         if (cleaned.removed.length) log(`removed worktrees ${cleaned.removed.join(", ")}`);
       }
+      let unpublished: UnpublishedNightly[] = [];
+      if (!recovery && repoOverride && handoffs?.base?.ref === "origin/main") {
+        try {
+          unpublished = await unpublishedNightlyWork(repoOverride, handoffs.base.sha, now);
+        } catch (error) {
+          log(`unpublished nightly work could not be read: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (unpublished.length) log(`unpublished nightly work: ${unpublished.map(({ branch, commits }) => `${branch} (${commits.length})`).join(", ")}`);
+      }
       // 공개 저장소 열린 이슈(읽기 전용, 인증 없음). 읽지 못하면 unavailable로 프롬프트에 그대로 싣는다.
       const issues = await collectOpenIssues();
       log(`issues: ${issues.status === "ok" ? `${issues.issues.length} open${issues.partial ? " (partial)" : ""}` : `unavailable (${issues.reason})`}`);
       coreUpdate = await collectNightlyCoreUpdate(repoOverride, handoffs?.base ? [handoffs.base.sha] : [`refs/heads/${nightlyBranch(kstDate(now.toISOString()))}`, "HEAD"]);
-      plan = planInboxRun(inbox.bundles, state, now, getRunningRpcSessionIds(), repoOverride, process.env.CUELO_NIGHTLY_OUTBOX_DIR || null, issues, handoffs, coreUpdate, recovery, regressionAvailable);
+      plan = planInboxRun(inbox.bundles, state, now, getRunningRpcSessionIds(), repoOverride, process.env.CUELO_NIGHTLY_OUTBOX_DIR || null, issues, handoffs, coreUpdate, recovery, regressionAvailable, unpublished);
     } else {
       const candidates = await collectSkillCandidates(getSessionsDir(agentDir), skillScanSince(state, now), now.getTime());
       const report = await collectUpkeep(true);
