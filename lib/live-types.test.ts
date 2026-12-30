@@ -225,3 +225,22 @@ test("negation, quotation, conditions and unrelated commands are not a hangup", 
     assert.equal(isLiveHangupRequest(text), false, text);
   }
 });
+
+// Recorded 2026-12-30: 8 of 18 finals of what was said had a space inside a word, none of the deltas did.
+test("a final with spaces inside its words keeps the spacing of its deltas", () => {
+  for (const id of ["turn_1", undefined]) {
+    const settle = (deltas: string[], final: string) => {
+      const open = deltas.reduce<ReturnType<typeof updateLiveTranscript>>((turn, delta, at) => updateLiveTranscript(turn, delta, false, `item_${at}`), undefined);
+      const settled = updateLiveTranscript(open, final, true, id);
+      assert.equal(updateLiveTranscript(settled, final, true, id), undefined, "the same final again adds nothing");
+      return settled?.text;
+    };
+    assert.equal(settle([" 기다", "렸", "어요", "? kh", "át", " quá"], " 기다렸어요? kh át quá"), "기다렸어요? khát quá");
+    assert.equal(settle([" kêu thêm", " 계", "란", " nha"], " kêu thêm 계 란 nha"), "kêu thêm 계란 nha");
+    // Other words in the final are a correction and win.
+    assert.equal(settle([" bảy", " giờ"], " tám giờ"), "tám giờ");
+  }
+  // Without an id only the very same final is a resend; other word boundaries are another sentence.
+  const nowhere = updateLiveTranscript(undefined, "We're nowhere.", true, undefined);
+  assert.equal(updateLiveTranscript(nowhere, "We're now here.", true, undefined)?.text, "We're now here.");
+});

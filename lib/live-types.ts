@@ -83,7 +83,11 @@ export interface LiveTranscriptTurn {
    * delta that ends with a space ("감사합니다. ") keeps it before "체크인은".
    */
   raw?: string;
+  /** The final as it was sent; `text` may keep the deltas' spacing instead. */
+  sentFinal?: string;
 }
+
+const letters = (text: string) => text.replace(/\s/g, "");
 
 /**
  * Merge one transcript frame into the per-role state, mirroring the SDK live
@@ -106,7 +110,7 @@ export function updateLiveTranscript(
   } else if (previous.final) {
     if (final) {
       if (wireId !== undefined && previous.finalizedTurnIds?.has(wireId)) return undefined;
-      if (wireId === undefined && text === previous.text) return undefined;
+      if (wireId === undefined && (text === previous.text || text === previous.sentFinal)) return undefined;
       next = text;
     } else {
       if (wireId !== undefined && previous.itemId !== undefined && wireId === previous.itemId) return undefined;
@@ -115,7 +119,9 @@ export function updateLiveTranscript(
     }
   } else if (final) {
     if (wireId !== undefined && previous.finalizedTurnIds?.has(wireId)) return undefined;
-    next = previous.text.startsWith(text) && previous.text.length > text.length ? previous.text : text;
+    // A final can carry spaces inside words that its deltas did not have ("Kh át quá" after
+    // "Kh" + "át"), so the deltas' spacing is kept whenever the letters agree.
+    next = letters(previous.text).startsWith(letters(text)) ? previous.text : text;
   } else {
     // Compare without surrounding spaces, but append the frame as sent so its separator
     // survives; a frame that adds nothing keeps the stored trailing space.
@@ -138,6 +144,7 @@ export function updateLiveTranscript(
   return {
     text: shown,
     raw: final ? undefined : next.trimStart(),
+    sentFinal: final ? text : undefined,
     final,
     itemId: final ? previous?.itemId : (wireId ?? previous?.itemId),
     // One set per role, created lazily and shared by every state of that
