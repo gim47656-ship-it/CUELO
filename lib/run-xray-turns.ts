@@ -13,7 +13,7 @@
 
 import { open, stat } from "node:fs/promises";
 import { readTranscriptLines } from "./transcript-scan/lines";
-import { fileVersion } from "./session-response-cache";
+import { fileVersion } from "./file-version";
 import type { Model } from "@oh-my-pi/pi-ai";
 import { isRecord } from "@oh-my-pi/pi-utils";
 import {

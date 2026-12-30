@@ -105,6 +105,35 @@ test("a stopped large session's detail is rebuilt only when its file or flags ch
   }
 });
 
+test("a stopped session's brief view prepares the full output for the same version and flags", async () => {
+  const { id, filePath, lastId } = await writeLargeSession("cuelo-brief-");
+  const query = "?deferThinking=1&deferMedia=1&omitBashTrace=1";
+  const output = "whole result ".repeat(500);
+  const tool = { type: "message", id: "tool", parentId: lastId, timestamp: "2026-09-12T00:00:02.000Z",
+    message: { role: "toolResult", toolCallId: "b", toolName: "bash", content: [{ type: "text", text: output }], details: { trace: "trace", exitCode: 0 } } };
+  const tail = Array.from({ length: 40 }, (_, i) => userLine(`tail${i}`, i ? `tail${i - 1}` : "tool", `${i}`));
+  await fs.promises.appendFile(filePath, [JSON.stringify(tool), ...tail, ""].join("\n"));
+  const open = spyOn(SessionManager, "open");
+  try {
+    const brief = await get(id, `${query}&brief=1`);
+    const data = await brief.json() as { context: { brief?: boolean; messages: unknown[] } };
+    expect(data.context.brief).toBe(true);
+    expect(JSON.stringify(data)).not.toContain(output);
+    const full = await get(id, query, { "if-none-match": brief.headers.get("etag")! });
+    expect(full.status).toBe(200);
+    const restored = await full.json() as typeof data;
+    expect(restored.context.brief).toBeUndefined();
+    expect(restored.context.messages.at(-41)).toEqual({ ...tool.message, details: { exitCode: 0 } });
+    expect(open).toHaveBeenCalledTimes(1);
+    expect((await get(id, query, { "if-none-match": full.headers.get("etag")! })).status).toBe(304);
+    await fs.promises.appendFile(filePath, `${userLine("last", "tail39", "newer")}\n`);
+    const changed = await get(id, query);
+    expect((await changed.json() as { leafId: string }).leafId).toBe("last");
+  } finally {
+    open.mockRestore();
+  }
+});
+
 test("an unchanged stopped session is confirmed without a body, and any real difference is sent in full", async () => {
   const query = "?deferThinking=1&deferMedia=1&omitBashTrace=1";
   const thinking = (parentId: string, text: string) => `${JSON.stringify({

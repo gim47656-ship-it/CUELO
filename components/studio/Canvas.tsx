@@ -5,6 +5,7 @@ import { mountStudio, warmStudio, type StudioAction, type StudioFrame, type Stud
 import type { Receipt } from "./composer";
 import { workspaceViews } from "@/lib/startup-reads";
 import { getClipboardFiles } from "@/lib/document-attachments";
+import { useManualCopy } from "./CopySelection";
 import { isAnswer } from "./questions";
 
 export function isStudioEntry(view: string | null): boolean {
@@ -28,6 +29,7 @@ export function isStudioAction(action: unknown): action is StudioAction {
       && "query" in action && typeof action.query === "string" && "quoted" in action && typeof action.quoted === "boolean"
       && "start" in action && typeof action.start === "number" && Number.isSafeInteger(action.start) && action.start >= 0
       && "end" in action && typeof action.end === "number" && Number.isSafeInteger(action.end) && action.end >= action.start;
+    case "dismissFiles": return ticket;
     case "pick": return ticket && "command" in action && (action.command === "save" || action.command === "manage");
     case "send": return "text" in action && typeof action.text === "string" && "queue" in action && typeof action.queue === "boolean"
       && (!("steer" in action) || (typeof action.steer === "boolean" && (!action.steer || action.queue)))
@@ -52,14 +54,16 @@ interface Props {
  * committed snapshot; editor changes go straight to draft storage instead. */
 export function StudioCanvas({ frame, onAction, openWorkspace, reconnect, onFiles, revealInspector }: Props) {
   const container = useRef<HTMLDivElement>(null);
-  const latest = useRef({ frame, onAction, revealInspector });
+  const ko = frame.locale === "ko";
+  const { offer, selection } = useManualCopy(frame.active, ko);
+  const latest = useRef({ frame, onAction, revealInspector, offer });
   const refresh = useRef<(() => void) | null>(null);
   const [attempt, retry] = useState(0);
   const [status, setStatus] = useState<"starting" | "ready" | "failed">("starting");
   useLayoutEffect(() => {
-    latest.current = { frame, onAction, revealInspector };
+    latest.current = { frame, onAction, revealInspector, offer };
     refresh.current?.();
-  }, [frame, onAction, revealInspector]);
+  }, [frame, onAction, revealInspector, offer]);
 
   useEffect(() => {
     const parent = container.current;
@@ -172,7 +176,9 @@ export function StudioCanvas({ frame, onAction, openWorkspace, reconnect, onFile
     }).catch(fail);
     async function attach() {
       last = latest.current.frame;
-      const handle = await mountStudio(host, outgoing(last), receive);
+      const handle = await mountStudio(host, outgoing(last), receive, text => {
+        return active && last.active === latest.current.frame.active && host.isConnected && latest.current.offer(text);
+      });
       if (!active) { handle.unmount(); return; }
       island = handle;
       setStatus("ready");
@@ -181,7 +187,6 @@ export function StudioCanvas({ frame, onAction, openWorkspace, reconnect, onFile
     return stop;
   }, [attempt]);
 
-  const ko = frame.locale === "ko";
   return (
     <div className="studio-stage" aria-label="CUELO">
       <div className="studio-island" ref={container}
@@ -199,6 +204,7 @@ export function StudioCanvas({ frame, onAction, openWorkspace, reconnect, onFile
           if (!frame.running) onFiles?.(Array.from(event.dataTransfer.files));
         }}
       />
+      {status === "ready" && selection}
       {status !== "ready" && <div className="studio-start" role={status === "failed" ? "alert" : "status"}>
         <strong>CUELO</strong>
         <p>{status === "failed"

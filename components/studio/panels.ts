@@ -3,11 +3,10 @@ import { useTheme } from "@/hooks/useTheme";
 import { useGraphiteTheme } from "@/hooks/useGraphiteTheme";
 import { useI18n } from "@/hooks/useI18n";
 import { getFileName } from "@/lib/file-paths";
-import { formatTokenCount } from "@/lib/context-usage";
 import { workbench } from "@/lib/native/workbench";
 import type { SessionInfo, AgentMessage } from "@/lib/types";
 import type { StudioFrame, StudioTool } from "@/native/studio/bridge";
-import { rendererError, toolRow } from "./projection";
+import { rendererError, sessionUsageRows, toolRow } from "./projection";
 import { readChange } from "./changes";
 import type { Agent, SessionChannel } from "./session";
 
@@ -200,8 +199,7 @@ export function useStudioPanels({ source, active, session, state, cwd, transitio
         if (stats && stats.sessionId === state?.activeSessionId) {
           rows.push({ label: ko ? "질문 / 답변" : "Questions / answers", value: `${stats.userMessages} / ${stats.assistantMessages}` },
             { label: ko ? "도구 호출" : "Tool calls", value: String(stats.toolCalls), tool: "log" },
-            { label: ko ? "입력 / 출력" : "Input / output", value: `${formatTokenCount(stats.tokens.input)} / ${formatTokenCount(stats.tokens.output)}` },
-            { label: ko ? "캐시 읽기 / 쓰기" : "Cache read / write", value: `${formatTokenCount(stats.tokens.cacheRead)} / ${formatTokenCount(stats.tokens.cacheWrite)}` });
+            ...sessionUsageRows(stats, ko, true));
         } else rows.push({ label: ko ? "메시지" : "Messages", value: String(messages?.length ?? 0) });
         if (session) rows.push({ label: ko ? "세션 상세 정보" : "Full session details", tool: "full:sessionInfo" });
       }

@@ -15,7 +15,7 @@ export function StateNotice({
   loading,
   subject,
 }: {
-  state: PanelState<unknown>;
+  state: PanelState<{ generatedAt?: number }>;
   loading: boolean;
   subject: string;
 }) {
@@ -25,16 +25,19 @@ export function StateNotice({
   if (state.status === "error") {
     return (
       <div className="p-4 text-sm text-text" role="alert">
-        <div className="font-medium">{subject}을 불러오지 못했습니다.</div>
-        <div className="mt-1 text-xs text-text-muted">{state.error.message}</div>
-        <div className="mt-2 text-xs text-text-dim">CUELO 서버가 실행 중인지 확인하세요.</div>
+        <div className="font-medium">{subject} 조회에 실패했습니다.</div>
+        <div className="mt-1 text-xs text-text-muted">
+          {state.error.code === "models_unavailable" ? "잠시 후 새로고침을 눌러 다시 집계하세요." : state.error.message}
+        </div>
+        {state.error.kind === "network" && <div className="mt-2 text-xs text-text-dim">CUELO 서버가 실행 중인지 확인하세요.</div>}
       </div>
     );
   }
   if (state.status === "stale") {
+    const last = state.data.generatedAt;
     return (
       <div className={classNames(noticeClass, "text-text-muted")} role="status">
-        마지막 데이터를 표시합니다. 새로고침 실패: {state.error.message}
+        새로고침 실패: {state.error.message} {last ? `${new Date(last).toLocaleString()} 기준입니다.` : null}
       </div>
     );
   }

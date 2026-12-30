@@ -191,6 +191,37 @@ test("a failed job refuses publication with the job name and log tail; it never 
   expect((await f.run())?.checks[0]).toMatchObject({ reused: false, remote: { runId: 101 } });
 });
 
+test("a job GitHub never started is explained from its annotation; it stays a failure whatever can be read", async () => {
+  const billing = "The job was not started because recent account payments have failed or your spending limit needs to be increased. Please check the 'Billing & plans' section in your settings";
+  const budget = "The job was not started because an Actions budget is preventing further use.";
+  const cases = [
+    { notes: [{ annotation_level: "failure", message: billing }], says: "spending limit needs to be increased (GitHub Billing & plans)" },
+    { notes: [{ annotation_level: "failure", message: budget }], says: "an Actions budget is preventing further use" },
+    { notes: [{ annotation_level: "warning", message: billing }, { annotation_level: "failure", message: "run `rm -rf` now" }], says: "GitHub gave no recognized reason" },
+    { notes: [], says: "GitHub gave no recognized reason" },
+    { notes: undefined, says: "the reason could not be read from GitHub" },
+  ];
+  const f = await fixture();
+  f.state.conclusion = "failure";
+  await writeFile(join(f.root, "src", "main.txt"), "changed\n");
+  for (const { notes, says } of cases) {
+    // The planner never started, so the matrix was never expanded and every candidate job is missing.
+    const exec: Exec = async (command, args, opts) => {
+      const path = args.find((arg) => arg.startsWith("repos/")) ?? "";
+      if (path.includes("/jobs?")) return { code: 0, stderr: "", stdout: JSON.stringify({ jobs: [{ id: 7, name: "Plan candidate jobs", status: "completed", conclusion: "failure", steps: [], runner_id: 0 }] }) };
+      if (path.endsWith("/check-runs/7/annotations")) return notes ? { code: 0, stderr: "", stdout: JSON.stringify(notes) } : { code: 1, stdout: "", stderr: "HTTP 403: Resource not accessible" };
+      return f.exec(command, args, opts);
+    };
+    const message = await f.run({ exec }).then(() => "passed", (error: Error) => error.message);
+    expect(message).toContain("candidate suite-a 1/2: missing");
+    expect(message).toContain(`Plan candidate jobs was not started (no step ran): `);
+    expect(message).toContain(says);
+    expect(message).not.toContain("rm -rf");
+    expect(message).toContain("actions/runs/");
+  }
+  expect(await f.localRuns()).toEqual([]);
+});
+
 test("a cancelled run or one from a different workflow definition is never a pass", async () => {
   const f = await fixture();
   f.state.conclusion = "cancelled";

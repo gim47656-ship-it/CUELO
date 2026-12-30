@@ -2,8 +2,7 @@
 import { Surface, dom, widget } from "@/components/workbench";
 
 import { useCallback, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from "react";
-import type { ChatJumpRequest } from "../ChatWindow";
-import { PaletteTranscriptSearch } from "../PaletteTranscriptSearch";
+import { PaletteTranscriptSearch, type OpenTranscriptHit } from "../PaletteTranscriptSearch";
 import type { SessionActivity } from "../SessionSidebar";
 import type { ResourceTab } from "../workspace/ResourcePanel";
 import { WorkbenchIcon, type WorkbenchIconName } from "../workspace/WorkbenchIcon";
@@ -40,8 +39,7 @@ export function CommandPalette({
   locale,
   translate,
   selectWorkspaceView,
-  chatJumpIdRef,
-  setChatJump,
+  openTranscriptHit,
   handleSelectSession,
   sessionActivity,
   workspaceLayout,
@@ -62,8 +60,7 @@ export function CommandPalette({
   locale: Locale;
   translate: Translate;
   selectWorkspaceView: (view: WorkspaceViewId, restoreFocus?: boolean) => void;
-  chatJumpIdRef: RefObject<number>;
-  setChatJump: SetState<ChatJumpRequest | null>;
+  openTranscriptHit: OpenTranscriptHit;
   handleSelectSession: (session: SessionInfo, isRestore?: boolean) => void;
   sessionActivity: SessionActivity;
   workspaceLayout: WorkspaceLayoutState;
@@ -130,13 +127,7 @@ export function CommandPalette({
       }),
       paletteTranscriptSearch: () => widget(PaletteTranscriptSearch, {
         t: translate,
-        onPick: (session, hit) => {
-          dispatchWorkspaceLayout({ type: "close-layer" });
-          selectWorkspaceView("chat", false);
-          chatJumpIdRef.current += 1;
-          setChatJump({ id: chatJumpIdRef.current, sessionId: session.id, entryId: hit.entryId });
-          handleSelectSession(session);
-        },
+        onPick: openTranscriptHit,
       }),
       workspaceCommandGroup: () => dom<"div">({ "aria-label": translate("workbench.needsInput") }),
       sessionActivityRows: () => sessionActivity.waiting.map((session) => (

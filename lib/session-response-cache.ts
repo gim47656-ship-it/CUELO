@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { Stats } from "node:fs";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { promisify } from "node:util";
 import { gunzip, gzip } from "node:zlib";
 import { Snapshots } from "../native/server/engine";
@@ -13,14 +13,6 @@ const gunzipAsync = promisify(gunzip);
 export const LARGE_SESSION_FILE_BYTES = 256 * 1024;
 
 /**
- * Identity of a file's current bytes. Appends change size, in-place rewrites
- * change mtime/ctime, and rename-publishes change the inode.
- */
-export function fileVersion(stats: Stats): string {
-  return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
-}
-
-/**
  * Bounded LRU of gzip-compressed `GET /api/sessions/[id]` bodies for stopped
  * sessions. A hit must match the session file's current `fileVersion`, so any
  * write to the file retires the entry; routes that change a session also
@@ -29,6 +21,7 @@ export function fileVersion(stats: Stats): string {
  */
 export class SessionResponseCache {
   private readonly snapshots: Snapshots;
+  private readonly preparing = new Map<string, { version: string; ready: Promise<void> }>();
 
   constructor(maxEntries = 24, maxBytes = 64 * 1024 * 1024) {
     this.snapshots = new Snapshots(maxEntries, maxBytes);
@@ -47,6 +40,12 @@ export class SessionResponseCache {
     return this.snapshots.bytes;
   }
 
+  /** Only a reader of this exact projection and file version waits for its compression. */
+  preparation(key: string, version: string): Promise<void> | undefined {
+    const work = this.preparing.get(key);
+    return work?.version === version ? work.ready : undefined;
+  }
+
   /** The cached response for this file version, or null. A stale entry is dropped. */
   lookup(req: Request, key: string, version: string): Promise<Response> | null {
     const body = this.snapshots.lookup(key, version);
@@ -59,13 +58,34 @@ export class SessionResponseCache {
     key: string,
     target: { sessionId: string; filePath: string; version: string },
     json: string,
+    followUp?: { key: string; serialize: () => string },
   ): Promise<Response> {
     const generation = this.snapshots.generation;
-    const etag = bodyTag(json);
-    // Copy the exact byte range, not the zlib slab or a JS iterator of bytes.
-    const compressed = new Uint8Array(await gzipAsync(json));
-    this.snapshots.publish(generation, key, target.sessionId, sessionPathKey(target.filePath), target.version, { etag, gzip: compressed });
-    return respond(req, etag, compressed, json);
+    const path = sessionPathKey(target.filePath);
+    const publish = async (cacheKey: string, text: string) => {
+      const etag = bodyTag(text);
+      // Copy the exact byte range, not the zlib slab or a JS iterator of bytes.
+      const gzip = new Uint8Array(await gzipAsync(text));
+      this.snapshots.publish(generation, cacheKey, target.sessionId, path, target.version, { etag, gzip });
+      return { etag, gzip };
+    };
+    const { etag, gzip } = await publish(key, json);
+    if (followUp && !req.signal.aborted && !this.preparation(followUp.key, target.version)) {
+      // Send the first view before encoding the large one. Retain only
+      // in-flight work here; the bounded snapshot store owns both bodies.
+      const ready = nextTurn().then(async () => {
+        if (generation !== this.snapshots.generation || req.signal.aborted) return;
+        await publish(followUp.key, followUp.serialize());
+      }).catch((error) => {
+        // The full view may exceed the string limit even when the brief fits.
+        // Its request still goes through the normal reader on a miss.
+        console.warn("Could not prepare the full session response:", error);
+      }).finally(() => {
+        if (this.preparing.get(followUp.key)?.ready === ready) this.preparing.delete(followUp.key);
+      });
+      this.preparing.set(followUp.key, { version: target.version, ready });
+    }
+    return respond(req, etag, gzip, json);
   }
 
   /** Drop every body cached for this session id or file. */

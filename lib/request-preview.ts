@@ -1,6 +1,22 @@
 import { getDocumentPromptDisplayText, getDocumentPromptUserMessage } from "./document-attachments";
-import { stripSuperModeHeader, superModeTask } from "./harness-contracts/super-mode";
+import { OPENAI_PERSISTENT_HEADER, stripSuperModeHeader, SUPER_MODE_MARKER, superModeTask } from "./harness-contracts/super-mode";
 import { skillExpansionToCommand } from "./slash-display";
+
+// The canonical view drops the autonomy preamble whole; keep its mode label.
+function autonomyRequest(text: string): string {
+  if (text.startsWith(SUPER_MODE_MARKER)) return text;
+  const task = superModeTask(text);
+  return task === text ? text : `${text.slice(0, text.indexOf("]") + 1)}\n${task}`;
+}
+
+/** For search and input history labels. Restore the original text when a history item is picked. */
+export function requestWithModeLabels(text: string): string {
+  if (!text.startsWith(SUPER_MODE_MARKER)) return autonomyRequest(text);
+  const body = stripSuperModeHeader(text);
+  if (!body.superMode) return text;
+  const selection = text.startsWith(OPENAI_PERSISTENT_HEADER) ? "\n+persistent openai" : "";
+  return `${SUPER_MODE_MARKER}${selection}${body.text ? `\n${autonomyRequest(body.text)}` : ""}`;
+}
 
 /** Peels exact generated preambles, even stacked ones; one with nothing after it stays. */
 function withoutPreamble(text: string): string {

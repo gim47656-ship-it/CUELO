@@ -6,18 +6,27 @@ import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
 
 // Bun caches os.homedir() at startup; stand in a temp home so ~/.agents/skills is controlled by the test.
 const root = realpathSync(mkdtempSync(join(realOs.tmpdir(), "cuelo-skills-")));
-const home = join(root, "home");
+const realHome = realOs.homedir();
+let home = join(root, "home");
 const agentDir = join(root, "agent");
 mock.module("os", () => ({ ...realOs, default: { ...realOs, homedir: () => home }, homedir: () => home }));
-const { PATCH } = await import("./route");
+const { GET, PATCH } = await import("./route");
 const { loadSkillsWithInstallInfo } = await import("@/lib/skills-service");
+const { invalidateSessionListCache } = await import("@/lib/session-reader");
+const previousRoots = globalThis.__ompAllowedRootsCache;
 const previousAgentDir = getAgentDir();
 beforeAll(() => {
   mkdirSync(home, { recursive: true });
   setAgentDir(agentDir);
+  globalThis.__ompAllowedRootsCache = undefined;
+  invalidateSessionListCache();
 });
 afterAll(() => {
+  // Bun keeps the os module mock in subsequent files in this test process.
+  home = realHome;
   setAgentDir(previousAgentDir);
+  globalThis.__ompAllowedRootsCache = previousRoots;
+  invalidateSessionListCache();
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -93,6 +102,30 @@ test("the skill list reports a skill the model may not invoke as disabled", asyn
   const { skills } = await loadSkillsWithInstallInfo(root);
   const flags = Object.fromEntries(skills.map((entry) => [entry.name, entry.disableModelInvocation]));
   expect([flags.hidden, flags.open]).toEqual([true, false]);
+});
+
+test("the palette reads only disabled skill names and reflects toggles without bypassing the directory check", async () => {
+  const cwd = join(home, "omp-cwd-20261230");
+  mkdirSync(cwd);
+  const dir = join(agentDir, "skills", "palette");
+  const file = skill(dir, "---\nname: palette\ndescription: fixture\nhide: true\n---\nbody\n");
+  globalThis.__ompAllowedRootsCache = undefined;
+  const request = (folder: string) => GET(new Request(`http://127.0.0.1:30141/api/skills?cwd=${encodeURIComponent(folder)}&view=dormant`, {
+    headers: { host: "127.0.0.1:30141" },
+  }));
+  expect((await request(root)).status).toBe(403);
+  const read = async () => {
+    const response = await request(cwd);
+    expect(response.status).toBe(200);
+    const names = (await loadSkillsWithInstallInfo(cwd)).skills.filter(entry => entry.disableModelInvocation).map(entry => entry.name);
+    expect(await response.json()).toEqual({ dormant: names });
+    return names;
+  };
+  expect(await read()).not.toContain("palette");
+  expect((await patch({ filePath: file, disableModelInvocation: true })).status).toBe(200);
+  expect(await read()).toContain("palette");
+  expect((await patch({ filePath: file, disableModelInvocation: false })).status).toBe(200);
+  expect(await read()).not.toContain("palette");
 });
 
 test("a file without frontmatter gets one created", async () => {

@@ -1,11 +1,11 @@
-import type { SkillsResponse } from "@/lib/api-types";
 import type { AgentMessage } from "@/lib/types";
-import { buildEntriesFromFiles, type FileIndexEntry } from "@/lib/file-fuzzy";
-import { fillPromptTemplate, type SavedPrompt } from "@/lib/saved-prompts";
+import { isHarnessResumeNotice } from "@/lib/harness-notices";
+import { fillPromptTemplate, isSavedPromptList, type SavedPrompt } from "@/lib/saved-prompts";
 import { getUserMessageText } from "./attachments";
 
 export function getUserInputText(message: AgentMessage) {
-  return message.role === "user" ? getUserMessageText(message).trim() || null : null;
+  if (message.role !== "user" || isHarnessResumeNotice(message.content)) return null;
+  return getUserMessageText(message).trim() || null;
 }
 
 export function recentUserInputs(messages: readonly AgentMessage[]) {
@@ -17,27 +17,14 @@ export function recentUserInputs(messages: readonly AgentMessage[]) {
   return [...seen].reverse();
 }
 
-export async function loadFileIndex(cwd: string) {
-  const res = await fetch(`/api/file-index?cwd=${encodeURIComponent(cwd)}`);
-  if (!res.ok) throw new Error(`file index failed: ${res.status}`);
-  const data: { files?: string[]; truncated?: boolean } = await res.json();
-  return { cwd, entries: buildEntriesFromFiles(data.files ?? []), truncated: !!data.truncated };
-}
-
-export async function searchFileIndex(cwd: string, query: string, signal?: AbortSignal) {
-  const res = await fetch(`/api/file-index?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(query)}`, { signal });
-  if (!res.ok) throw new Error(`file search failed: ${res.status}`);
-  const data: { matches?: FileIndexEntry[] } = await res.json();
-  return data.matches ?? [];
-}
-
-export async function loadSkillDormancy(cwd: string) {
-  const res = await fetch(`/api/skills?cwd=${encodeURIComponent(cwd)}`);
+export async function loadSkillDormancy(cwd: string, signal?: AbortSignal): Promise<Record<string, boolean>> {
+  const res = await fetch(`/api/skills?cwd=${encodeURIComponent(cwd)}&view=dormant`, { signal });
   if (!res.ok) throw new Error(`skills fetch failed: ${res.status}`);
-  const data: Partial<SkillsResponse> = await res.json();
-  const dormancy: Record<string, boolean> = {};
-  for (const skill of data.skills ?? []) dormancy[skill.name] = skill.disableModelInvocation;
-  return dormancy;
+  const { dormant } = await res.json();
+  if (!Array.isArray(dormant) || !dormant.every(name => typeof name === "string")) {
+    throw new Error("Invalid dormant skill list");
+  }
+  return Object.fromEntries(dormant.map(name => [name, true]));
 }
 
 async function promptRequest(url: string, options?: RequestInit) {
@@ -47,8 +34,10 @@ async function promptRequest(url: string, options?: RequestInit) {
   return data;
 }
 
-export async function loadPrompts(): Promise<SavedPrompt[]> {
-  return (await promptRequest("/api/saved-prompts")).prompts;
+export async function loadPrompts(signal?: AbortSignal): Promise<SavedPrompt[]> {
+  const data = await promptRequest("/api/saved-prompts", { signal });
+  if (!isSavedPromptList(data?.prompts)) throw new Error("Invalid saved prompts");
+  return data.prompts;
 }
 
 export function savePrompt(body: string) {

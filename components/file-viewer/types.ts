@@ -3,6 +3,8 @@ import type { FileLineRange, OpenFileHandler } from "@/lib/file-links";
 export interface FileViewerProps {
   filePath: string;
   cwd?: string;
+  /** Git reports the file as deleted: only its diff is read, never the file itself. */
+  deleted?: boolean;
   sourceSessionId?: string | null;
   onOpenFile?: OpenFileHandler;
   onMentionLines?: (relativePath: string, startLine: number, endLine: number) => void;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { getInitialNavigation } from "@/lib/initial-navigation";
+import { DEFAULT_WORKSPACE_LAYOUT_STATE } from "@/lib/workspace-layout";
 import { installDom, settle } from "@/lib/test-dom";
 
 const dom = installDom();
@@ -9,6 +10,7 @@ const { useEffect, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { I18nProvider } = await import("@/hooks/useI18n");
 const { useSessionNavigation } = await import("../app-shell/session-navigation");
+const { useFileTabs } = await import("../app-shell/file-tabs");
 const { SessionSidebar } = await import("../SessionSidebar");
 
 const REPO = "/repo";
@@ -37,13 +39,18 @@ after(() => { globalThis.fetch = realFetch; });
 const start = getInitialNavigation(new URLSearchParams());
 const ignore = () => {};
 let shell: ReturnType<typeof useSessionNavigation>;
+let files: ReturnType<typeof useFileTabs>;
 function Shell() {
   const [refreshKey, setRefreshKey] = useState(0);
+  const tabs = useFileTabs({
+    dispatchWorkspaceLayout: ignore, setActiveTopPanel: ignore, isCompactWorkspace: false,
+    setCompactDrawerOpen: ignore, selectWorkspaceView: ignore, workspaceLayout: DEFAULT_WORKSPACE_LAYOUT_STATE,
+  });
   const nav = useSessionNavigation({
     initialNavigation: start, refreshKey, setRefreshKey, isCompactWorkspace: false, setCompactDrawerOpen: ignore, requestComposerFocus: ignore,
-    setActiveTopPanel: ignore, dispatchWorkspaceLayout: ignore, setFileTabs: ignore, setActiveFileTabId: ignore,
+    setActiveTopPanel: ignore, dispatchWorkspaceLayout: ignore, selectFileProject: tabs.selectFileProject,
   });
-  useEffect(() => { shell = nav; });
+  useEffect(() => { shell = nav; files = tabs; });
   return (
     <I18nProvider>
       <output>{nav.selectedSession?.id ?? "none"}</output>
@@ -74,7 +81,11 @@ test("a priority row opens its session while a session in a subdirectory of the 
   await settle(() => root.render(<Shell />));
   await turns();
   assert.equal(await open("part"), "part");
+  await settle(() => files.handleOpenFile(`${PART}/component.ts`, "component.ts"));
+  assert.equal(files.activeFileTab?.filePath, `${PART}/component.ts`);
   assert.equal(await open("root"), "root");
+  assert.equal(files.activeFileTab, null);
+  assert.deepEqual(files.fileTabs, []);
   assert.equal(await open("part"), "part");
   await settle(() => root.unmount());
 });
@@ -128,4 +139,41 @@ test("deleting a session that is still opening leaves its project choosable", as
   gate.resolve();
   await turns();
   await settle(() => root.unmount());
+});
+
+test("only a committed move to a different project retires open files", async () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const gate = Promise.withResolvers<void>();
+  const current = row("active", REPO);
+  const other = row("other", PART);
+  const path = `${REPO}/active.ts`;
+  try {
+    await settle(() => root.render(<Shell />));
+    await settle(() => shell.handleSelectSession(current));
+    await settle(() => files.handleOpenFile(path, "active.ts"));
+    transcriptGate = gate.promise;
+    await settle(() => shell.handleSelectSession(other));
+    assert.equal(shell.pendingSession?.id, "other");
+    assert.equal(files.activeFileTab?.filePath, path);
+    await settle(() => shell.handleSelectSession(current));
+    transcriptGate = null;
+    gate.resolve();
+    await settle(() => gate.promise);
+    assert.equal(shell.pendingSession, null);
+    assert.equal(files.activeFileTab?.filePath, path);
+
+    await settle(() => shell.openBeside({ ...row("tree", "/repo-wt"), projectRoot: REPO }));
+    await settle(() => shell.promoteBesidePane());
+    assert.equal(shell.selectedSession?.id, "tree");
+    assert.equal(files.activeFileTab?.filePath, path);
+    await settle(() => shell.openBeside(other));
+    await settle(() => shell.promoteBesidePane());
+    assert.equal(shell.selectedSession?.id, "other");
+    assert.equal(files.activeFileTab, null);
+    assert.deepEqual(files.fileTabs, []);
+  } finally {
+    transcriptGate = null;
+    gate.resolve();
+    await settle(() => root.unmount());
+  }
 });

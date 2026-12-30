@@ -1,7 +1,7 @@
 "use client";
 import { surface, dom, widget } from "@/components/workbench";
 
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { ActionButton, Badge, Icon, Menu, Tabs } from "@seed-design/react";
 import type { OpenFileHandler } from "@/lib/file-links";
 import type { SubagentSnapshot } from "@/lib/types";
@@ -9,6 +9,7 @@ import type { HanseSubagentClient } from "@/lib/hanse-subagent-client";
 import type { WorkspacePanelViewId } from "@/lib/workspace-layout";
 import type { MakerSelection } from "@/components/answer-status/AnswerStatusContext";
 import { useI18n } from "@/hooks/useI18n";
+import { useTabListReveal } from "@/hooks/useTabListReveal";
 import { SubagentArchivePanel } from "./SubagentArchivePanel";
 import { PanelExpandContext, PanelExpandToggle, type PanelExpandState } from "./PanelHeader";
 
@@ -25,27 +26,6 @@ const OVERFLOW_VIEWS: ReadonlyArray<AuxiliaryDeckView> = ["sidechat", "resource"
 
 /** 자기 머리줄(PanelHeader)이 없는 보기. 이 보기에서만 넓게 보기 토글을 탭 줄에 둔다. */
 const HEADERLESS_VIEWS: ReadonlySet<AuxiliaryDeckView> = new Set<AuxiliaryDeckView>(["efficiency", "sidechat", "resource"]);
-
-/**
- * 좁은 화면에서 가로로 스크롤되는 탭 줄 안에서 선택한 탭이 가려졌으면 그 줄만 움직인다.
- * scrollIntoView는 상위 스크롤까지 옮길 수 있어 쓰지 않는다.
- */
-function revealSelectedTab(list: HTMLElement) {
-  const tabs = [...list.querySelectorAll<HTMLElement>('[role="tab"]')];
-  const selected = tabs.find((tab) => tab.getAttribute("aria-selected") === "true");
-  if (!selected) return;
-  const frame = list.getBoundingClientRect();
-  const rect = selected.getBoundingClientRect();
-  const offsetOf = (tab: HTMLElement) => tab.getBoundingClientRect().left - frame.left + list.scrollLeft;
-  if (rect.left < frame.left - 1) {
-    list.scrollLeft = offsetOf(selected);
-  } else if (rect.right > frame.right + 1) {
-    const needed = list.scrollLeft + rect.right - frame.right;
-    // scroll-snap이 되돌리지 않도록 필요한 거리를 넘는 첫 탭 시작점에 맞춘다.
-    const snap = tabs.map(offsetOf).find((offset) => offset >= needed) ?? needed;
-    list.scrollLeft = Math.min(snap, offsetOf(selected));
-  }
-}
 
 export interface AuxiliaryDeckProps {
   activeView: AuxiliaryDeckView;
@@ -120,19 +100,7 @@ export function AuxiliaryDeck({
   widthReadout = null,
 }: AuxiliaryDeckProps) {
   const { t } = useI18n();
-  const [list, setList] = useState<HTMLDivElement | null>(null);
-  // Seed Tabs는 선택이 바뀔 때만 탭 줄을 넘긴다. 폭이 줄 때는 여기서 맞추고, 그 밖에는 손으로 넘긴 위치를 둔다.
-  useEffect(() => {
-    if (!list) return;
-    let width: number | undefined;
-    const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.width === width) return;
-      width = entry.contentRect.width;
-      revealSelectedTab(list);
-    });
-    observer.observe(list);
-    return () => observer.disconnect();
-  }, [list]);
+  const setList = useTabListReveal();
   const closeDeck = () => {
     onClose?.();
     onReturnFocus?.();

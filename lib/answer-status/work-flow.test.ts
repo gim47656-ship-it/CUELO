@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { deriveWorkFlow, readCheckRun, readCiSuccessHeads, type CommandStep, type CommitStep, type ReviewStep, type WorkFlow, type WorkStage, type WorkStep } from "./work-flow";
+import { deriveWorkFlow, readCheckRun, readCiSuccessHeads, type CommandStep, type CommitStep, type JobNotice, type ReviewStep, type WorkFlow, type WorkStage, type WorkStep } from "./work-flow";
 import type { ToolCallContent, ToolResultMessage } from "../types";
 
 const must = <T,>(value: T | null | undefined, what = "value"): T => {
@@ -19,10 +19,10 @@ const DEPLOY = "systemd-run --user --unit=cuelo-update-$(date +%s) --collect bas
 
 /** 블록과 결과 목록으로 흐름을 만든다. 결과 자리의 null은 결과가 아직 없다는 뜻이다. */
 type FlowEntry = [ToolCallContent, ToolResultMessage | null | undefined];
-function flowOf(entries: FlowEntry[], live = false) {
+function flowOf(entries: FlowEntry[], live = false, notices: JobNotice[] = []) {
   const blocks = entries.map(([block]) => block);
   const results = new Map(entries.flatMap(([block, value]): [string, ToolResultMessage][] => (value ? [[block.toolCallId, value]] : [])));
-  return deriveWorkFlow(blocks, results, live);
+  return deriveWorkFlow(blocks, results, live, [], undefined, notices);
 }
 
 /** The one view of `stage`; the throw keeps a missing stage a test failure rather than a type hole. */
@@ -1461,6 +1461,36 @@ test("watch-ci needs its own exit, full pushed SHA and job identity, not the par
   const link = "+12|- 12-29 [배포](history/2026/12/29-test/main.md)";
   assert.equal(ci([launch, index(link), finish()]).status, "passed");
   assert.equal(ci([launch, index(`${link}\n+13|changed`), finish()]).status, "stale");
+});
+
+test("watch-ci receives automatic completion by job and full command, including after a newer edit", () => {
+  const label = `bun Tools/CUELO_Setup/watch-ci.mjs ${SHA_C}`;
+  const job = { jobId: "bun-watch-2", type: "bash", status: "completed", label, holdsRun: false };
+  const launch = (id: string): FlowEntry => [bash(id, `${label} &`), result(id, "bash", {
+    exitCode: 0, backgroundJobs: [{ id: job.jobId, label, observeOnly: true }],
+  })];
+  const note = (receipt: string, overrides = {}, after = "start"): JobNotice => ({
+    after, jobs: [{ ...job, ...overrides }],
+    text: `<system-notice>\nBackground job ${job.jobId} (${label}) has completed.\nResume your work using the result below.\n${receipt}\nOutput: local://12.log\n</system-notice>`,
+  });
+  const run = (notice: JobNotice, before: FlowEntry[] = []) =>
+    viewOf(flowOf([commitC, ...before, launch("start")], false, [notice]), "ci");
+  const success = note("exit 0\nPASS");
+  assert.equal(run(success).status, "passed");
+  assert.equal(run(success, [edited("next")]).status, "stale");
+  assert.equal(run(note("exit 1", { status: "failed" })).status, "unverified");
+  for (const bad of [
+    note("one line of output\nexit 0"), { ...success, jobs: undefined },
+    note("exit 0", { status: "failed" }), note("exit 0", { holdsRun: true }), note("exit 0", { type: "task" }),
+    note("exit 0", { label: label.replace(SHA_C, SHA_PUBLIC) }), note("exit 0", { jobId: "other" }),
+    note("exit 0", {}, "g"),
+  ]) assert.notEqual(run(bad).status, "passed");
+  const mixed = {
+    after: "again", jobs: [{ jobId: "first", status: "failed", type: "bash" }, job],
+    text: `2 background jobs have completed.\n\n── Job first (other) ──\nexit 1\n\n── Job ${job.jobId} (${label}) ──\nexit 0\nPASS`,
+  };
+  const reused = flowOf([commitC, launch("start"), launch("again")], false, [note("exit 1", { status: "failed" }), mixed]);
+  assert.deepEqual(viewOf(reused, "ci").steps.map(s => s.outcome), ["unverified", "passed"]);
 });
 
 test("a cloud handoff needs a fresh matching cutover and the live server's version, not just READY", () => {

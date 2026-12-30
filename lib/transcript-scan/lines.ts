@@ -30,3 +30,26 @@ export async function readTranscriptLines(
   }
   if (carry.length) visit(Buffer.concat(carry), false);
 }
+
+/** Newest block first, with complete JSONL records in their original order within each block.
+ * Keep a split line as bytes: neither a UTF-8 character nor a long tool result is a boundary. */
+export async function* readTranscriptTail(handle: FileHandle, size: number, signal?: AbortSignal) {
+  let carry = Buffer.alloc(0);
+  while (size > 0) {
+    signal?.throwIfAborted();
+    const length = Math.min(size, Math.max(64 * 1024, carry.length));
+    const block = Buffer.allocUnsafe(length + carry.length);
+    size -= length;
+    const { bytesRead } = await handle.read(block, 0, length, size);
+    signal?.throwIfAborted();
+    if (bytesRead !== length) throw new Error("Incomplete session read");
+    carry.copy(block, length);
+    const cut = size ? block.indexOf(10) : -1;
+    if (cut < 0 && size) {
+      carry = block;
+      continue;
+    }
+    if (cut + 1 < block.length) yield block.subarray(cut + 1);
+    carry = block.subarray(0, Math.max(cut, 0));
+  }
+}

@@ -5,12 +5,16 @@ import type { useI18n } from "@/hooks/useI18n";
 import { attachReplyTranslations } from "@/lib/reply-translation";
 import { getDocumentPromptDisplayText, parseDocumentPrompt } from "@/lib/document-attachments";
 import { getFileName } from "@/lib/file-paths";
+import { formatTokenCount } from "@/lib/context-usage";
+import type { SessionStatsInfo } from "@/lib/omp-types";
+import { sessionTokenCounts } from "@/lib/session-statistics";
 import { normalizeProjectKey } from "@/lib/project-ordering";
 import type { ProjectRegistryEntry } from "@/lib/project-registry";
 import { getAssistantErrorMessage } from "@/lib/message-display";
 import { conversationItemText } from "@/lib/chat-search";
 import { redactSecrets } from "@/lib/redact-secrets.mjs";
 import { stripSuperModeHeader } from "@/lib/harness-contracts/super-mode";
+import { ABRUPT_RESUME_MESSAGE, INTERRUPT_RESUME_MESSAGE, isHarnessResumeNotice } from "@/lib/harness-notices";
 import { requestPreview } from "@/lib/request-preview";
 import { renderTranscript } from "@/lib/transcript-plan";
 import { getViewLabels } from "../app-shell/view-labels";
@@ -34,6 +38,18 @@ export function toolRow(message: ToolResultMessage, ko: boolean) {
   const value = toolNonSuccess(message) ? (ko ? "실패" : "Failed")
     : pending ? (ko ? "백그라운드로 전환" : "Backgrounded") : (ko ? "완료" : "Completed");
   return { label: toolLabel(toolName, ko), value };
+}
+
+export function sessionUsageRows(stats: SessionStatsInfo, ko: boolean, detail: boolean) {
+  const rows: NonNullable<StudioFrame["inspector"]>[number]["rows"] = [];
+  const tokens = sessionTokenCounts(stats);
+  const tool = detail ? undefined : "sessionInfo";
+  if (tokens) {
+    rows.push({ label: ko ? "입력 / 출력" : "Input / output", value: `${formatTokenCount(tokens.input)} / ${formatTokenCount(tokens.output)}`, tool });
+    if (detail) rows.push({ label: ko ? "캐시 읽기 / 쓰기" : "Cache read / write", value: `${formatTokenCount(tokens.cacheRead)} / ${formatTokenCount(tokens.cacheWrite)}` });
+  }
+  if (stats.tokensMissingCalls) rows.push({ label: ko ? "토큰 수 미기록" : "Token counts not recorded", value: String(stats.tokensMissingCalls), tool });
+  return rows;
 }
 
 export function queuedLabel(text: string) {
@@ -77,8 +93,16 @@ export function conversation(raw: AgentMessage[], entryIds: string[], busy: bool
     if (!msg || (msg.role === "custom" && msg.display === false) || msg.role === "toolResult") continue;
     const entry = entryIds[item.idx];
     const id = `${entry || `pending:${item.idx}`}:${item.kind === "answer" ? item.runIndex : 0}`;
+    if (entry) details.set(id, entry);
     const role = msg.role === "user" || msg.role === "assistant" ? msg.role : "system";
     let text = conversationItemText(item, messages);
+    if (msg.role === "user" && isHarnessResumeNotice(msg.content)) {
+      // Only fold the stock restart instructions. Keep failures and deployment receipts visible.
+      const restart = text === INTERRUPT_RESUME_MESSAGE || text === ABRUPT_RESUME_MESSAGE;
+      const foldPreview = restart ? (ko ? "서버 재시작 후 작업 자동 재개" : "Automatic resume after server restart") : undefined;
+      rows.push({ id, role: "system", text, foldPreview });
+      continue;
+    }
     let questionPreview: string | undefined;
     if (msg.role === "user") {
       const request = requestPreview(text).trim();
@@ -94,7 +118,6 @@ export function conversation(raw: AgentMessage[], entryIds: string[], busy: bool
     const images = Array.isArray(blocks) ? blocks.filter(block => block.type === "image").length : 0;
     if (images) text += `${text ? "\n" : ""}${ko ? `이미지 ${images}개` : `Images: ${images}`}`;
     const error = msg.role === "assistant" ? getAssistantErrorMessage(msg, { hideThinking }) : null;
-    if (entry) details.set(id, entry);
     if (text) rows.push({ id, role, text, ...(questionPreview ? { questionPreview } : {}),
       ...(entry && (images || translated.has(item.idx)) ? { detail: id } : {}) });
     if (error) rows.push({ id: `${id}:error`, role: "error", text: rendererError(error), ...(entry ? { detail: id } : {}) });
@@ -205,6 +228,7 @@ export function tools(locale: string, active: boolean, hasQueue: boolean, hasPro
     { id: "workspace", label: ko ? "작업 도구" : "Workspace", place: "toolbar" },
     { id: "settings", label: ko ? "설정" : "Settings", place: "toolbar" },
     { id: "projects", label: ko ? "프로젝트" : "Projects", place: "sidebar" },
+    { id: "transcriptSearch", label: ko ? "대화 내용 검색" : "Search conversations", shortcut: "Ctrl+Shift+F" },
     { id: "models", label: ko ? "모델과 로그인" : "Models and sign-in", place: canPick ? "menu" : "composer" },
     ...(canPick ? [{ id: "pickModel", label: ko ? "모델 상세 목록" : "Full model picker", disabled: blocked }] : []),
     ...(active ? [{ id: "attach", label: ko ? "첨부" : "Attach", place: "composer" as const, disabled: blocked }] : []),

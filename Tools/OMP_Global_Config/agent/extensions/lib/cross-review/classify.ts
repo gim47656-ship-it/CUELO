@@ -158,15 +158,18 @@ export function commentOnlyEdit(path: string, before: string, after: string, lin
       return [...found.entries()].sort(([a], [b]) => a - b).map(([, comment]) => comment)
         .filter((comment) => DIRECTIVE_COMMENT.test(comment) || (javascript && JSDOC_TYPE.test(comment))).join("\0");
     };
-    const read = (text: string): { printed: string; guarded: string } | undefined => {
+    const parse = (text: string) => {
       const file = parser.createSourceFile(`x.${extension}`, text, parser.ScriptTarget.Latest, true, parser.ScriptKind[kind]) as { parseDiagnostics?: unknown[] };
       // 구문 진단을 확인할 수 없거나 하나라도 있으면 증명하지 않는다(오류 복구로 만든 트리는 원문과 다를 수 있다).
       if (!Array.isArray(file.parseDiagnostics) || file.parseDiagnostics.length > 0) return undefined;
-      return { printed: printer.printFile(file), guarded: guardedComments(file, text) };
+      return file;
     };
-    const old = read(before);
-    const now = old && read(after);
-    return old !== undefined && now !== undefined && old.printed === now.printed && old.guarded === now.guarded;
+    const old = parse(before);
+    if (!old) return false;
+    const now = parse(after);
+    // 코드가 다르면 주석을 비교해도 주석 전용 변경이 될 수 없다.
+    return !!now && printer.printFile(old) === printer.printFile(now)
+      && guardedComments(old, before) === guardedComments(now, after);
   } catch {
     return false;
   }

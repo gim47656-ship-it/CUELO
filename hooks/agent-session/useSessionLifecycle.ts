@@ -18,7 +18,7 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
     setAgentRunning, setBashRunning, setThinkingLevel, setEffectiveThinkingLevel, setThinkingCeiling,
     setContextUsage, systemPrompt, setSystemPrompt, setIsCompacting, setCompaction, setRunStateKnown,
     setAgentPhase, setInboxQuestions, extensionDialogIdRef, deferredExtensionDialogRef,
-    setExtensionWidgets, setQueuedMessages, setSubagents, ensuringNewSessionRef, setLoading, setSlashCommandsLoading, openAbortRef, transcriptMissedRef, sessionIdRef, sessionGenRef, setCreatedSessionId, localCommandOutputsRef,
+    setExtensionWidgets, setQueuedMessages, setSubagents, ensuringNewSessionRef, setLoading, setSlashCommands, openAbortRef, transcriptMissedRef, sessionIdRef, sessionGenRef, setCreatedSessionId, localCommandOutputsRef,
     run, liveToolKeysRef, bashRunningRef,
     bashRecoveryIdRef, setGoalStatus, liveThinkingSessionRef, loadSession, loadTools, clearExtensionDialog,
     cancelEventStreamGrace, closeEvents, closeSessionSnapshots, connectSessionSnapshots, connectEvents,
@@ -33,9 +33,9 @@ export function useSessionLifecycle(ctx: SessionStateApi & SessionLoadingApi & S
     openAbortRef.current = opened;
     transcriptMissedRef.current = false;
     setCreatedSessionId(null);
-    // 이전 세션의 대기 요청은 완료 때 플래그를 내리지 못하므로 전환 때 내린다.
     setLoading(false);
-    setSlashCommandsLoading(false);
+    // A new session must not offer the previous project's commands.
+    setSlashCommands(previous => previous.length ? [] : previous);
     // 이전 세션의 새 세션 초기화 약속을 다음 세션이 물려받지 않게 한다.
     ensuringNewSessionRef.current = null;
     if (localCommandOutputsRef.current.sessionId !== sessionIdRef.current) {

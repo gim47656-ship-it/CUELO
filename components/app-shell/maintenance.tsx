@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
 import { persistDraftsOnPageHide } from "@/lib/draft-store";
 import {
   describeUpdateCleanup,
@@ -53,9 +53,8 @@ export function useShellMaintenance({
   // 아래 heartbeat가 같은 주기로 실제 receipt 값을 받아 온다.
   const [updateReturn, setUpdateReturn] = useState<UpdateReturnRecord | null>(null);
   const [updateStatus, setUpdateStatus] = useState<UpdateReturnStatus | null>(null);
-  const updateReturnRef = useRef<UpdateReturnRecord | null>(null);
   const updateSettledRef = useRef(false);
-  updateReturnRef.current = updateReturn;
+  const followedUpdate = useEffectEvent(() => updateSettledRef.current ? null : updateReturn);
   useEffect(() => {
     setUpdateReturn(readUpdateReturn());
   }, []);
@@ -67,6 +66,7 @@ export function useShellMaintenance({
   }, []);
   useEffect(() => {
     let disposed = false;
+    let pending: AbortController | undefined;
     let preservationError: string | null = null;
     const attemptEnter = (state: {
       phase?: string;
@@ -93,16 +93,22 @@ export function useShellMaintenance({
       }
       preservationError = entered.error;
     };
-    const heartbeat = async () => {
-      if (disposed || maintenanceEnteredRef.current) return;
+    const heartbeat = async (reportError = false) => {
+      if (disposed || maintenanceEnteredRef.current || (pending && !reportError)) return;
+      // A draft preservation failure must reach the server before cutover.
+      // Otherwise the next timer tick can wait for this request to settle.
+      pending?.abort();
+      const current = new AbortController();
+      pending = current;
       try {
-        const followed = updateSettledRef.current ? null : updateReturnRef.current;
+        const followed = followedUpdate();
         const state = await heartbeatUpdateClient({
           sessionId: selectedSession?.id ?? null,
           resumeUrl: `${window.location.pathname}${window.location.search}${window.location.hash}`,
           preservationError,
           update: followed ? { requestId: followed.requestId, stageHash: followed.stageHash } : null,
-        });
+        }, current.signal);
+        if (current.signal.aborted || maintenanceEnteredRef.current) return;
         heartbeatFailuresRef.current = 0;
         const recovery = heartbeatRecovery(serverRestartingRef.current, serverBootIdRef.current, state.serverBootId);
         if (recovery === "reload") {
@@ -119,19 +125,22 @@ export function useShellMaintenance({
         }
         if (state.serverBootId) serverBootIdRef.current = state.serverBootId;
         heartbeatOkRef.current = true;
-        if (!disposed && state.update) {
+        if (state.update) {
           setUpdateStatus(state.update);
           // 정리가 끝났으면 같은 값을 계속 읽지 않는다. 표시는 이 상태로 유지된다.
           if (state.update.cleanup && state.update.cleanup.status !== "running") updateSettledRef.current = true;
         }
         attemptEnter(state);
       } catch {
+        if (current.signal.aborted || maintenanceEnteredRef.current) return;
         // 일시적인 heartbeat 실패는 다음 주기에 다시 읽는다. 사용자 action은 재전송하지 않는다.
         heartbeatFailuresRef.current += 1;
-        if (!disposed && heartbeatOkRef.current && heartbeatFailuresRef.current >= 2) {
+        if (heartbeatOkRef.current && heartbeatFailuresRef.current >= 2) {
           serverRestartingRef.current = true;
           setServerRestarting(true);
         }
+      } finally {
+        if (pending === current) pending = undefined;
       }
     };
     const onMaintenance = (event: Event) => {
@@ -140,13 +149,14 @@ export function useShellMaintenance({
         requestId?: string;
         stageHash?: string;
       }>).detail ?? {});
-      if (preservationError) void heartbeat();
+      if (preservationError) void heartbeat(true);
     };
     window.addEventListener("ompweb:update-maintenance", onMaintenance);
     void heartbeat();
     const timer = window.setInterval(() => void heartbeat(), 2_000);
     return () => {
       disposed = true;
+      pending?.abort();
       window.clearInterval(timer);
       window.removeEventListener("ompweb:update-maintenance", onMaintenance);
     };
@@ -254,25 +264,40 @@ export function ServerRestartOverlay({
 /** Mounted only while the server is away, so the elapsed time starts at zero on each restart. */
 function ServerRestartScreen({ body, translate }: { body: string; translate: Translate }) {
   const [seconds, setSeconds] = useState(0);
+  const panel = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  const description = useId();
+  useLayoutEffect(() => {
+    const dialog = panel.current!;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
   useEffect(() => {
     const startedAt = performance.now();
     const timer = window.setInterval(() => setSeconds(Math.floor((performance.now() - startedAt) / 1000)), 1000);
     return () => window.clearInterval(timer);
   }, []);
   return (
-    <div className="server-restart-overlay">
+    <dialog
+      ref={panel}
+      className="server-restart-overlay"
+      data-capture-keys=""
+      aria-labelledby={title}
+      aria-describedby={description}
+      onCancel={event => event.preventDefault()}
+    >
       <div className="server-restart-card">
         <OmpWordmark markSize={32} gap={11} labelStyle={{ fontSize: 20 }} />
         <div role="status" aria-live="polite">
-          <strong>{translate("restart.title")}</strong>
-          <p>{body}</p>
+          <strong id={title}>{translate("restart.title")}</strong>
+          <p id={description}>{body}</p>
         </div>
         <div className="server-restart-progress" aria-hidden="true" />
         <span className="server-restart-elapsed">
           {translate("restart.elapsed", { time: `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` })}
         </span>
       </div>
-    </div>
+    </dialog>
   );
 }
 

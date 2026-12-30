@@ -53,10 +53,14 @@ async function child(): Promise<void> {
   });
   const count = (kind: string) => requests.filter((k) => k === kind).length;
   const counts = (): Counts => ({ hint: count("hint"), conversation: count("conversation"), total: requests.length });
-  const waitUntil = async (f: () => boolean, timeout = 8000) => {
+  const waitUntil = async (f: () => boolean, condition: string, timeout = 8000) => {
     const until = performance.now() + timeout;
-    while (!f() && performance.now() < until) await Bun.sleep(20);
-    return f();
+    for (;;) {
+      const ready = f();
+      if (performance.now() >= until) assert.fail(`Timed out waiting for ${condition}`);
+      if (ready) return;
+      await Bun.sleep(20);
+    }
   };
   try {
     const base = `http://127.0.0.1:${server.port}`;
@@ -123,11 +127,11 @@ async function child(): Promise<void> {
       const passive = counts();
 
       await session.send({ type: "prompt", message: "fixture new request" });
-      await waitUntil(() => count("conversation") >= 1 && (!legacySkillCompression || count("hint") >= 1));
-      await waitUntil(() => !session.isRunning());
+      await waitUntil(() => count("conversation") >= 1 && (!legacySkillCompression || count("hint") >= 1), "first turn requests");
+      await waitUntil(() => !session.isRunning(), "first turn to become idle");
       await session.inner.sessionManager.flush();
       const hasLedger = () => readFileSync(file, "utf8").split("\n").some((l) => l.includes('"purpose":"skill-description"'));
-      if (legacySkillCompression) await waitUntil(hasLedger, 4000);
+      if (legacySkillCompression) await waitUntil(hasLedger, "skill description ledger", 4000);
       await Bun.sleep(1000);
       const firstTurn = { ...counts(), ledger: hasLedger(), fullDescription };
 
@@ -138,8 +142,8 @@ async function child(): Promise<void> {
       const reconnect = { ...counts(), sameSession };
 
       await session.send({ type: "prompt", message: "fixture second request" });
-      await waitUntil(() => count("conversation") >= 2);
-      await waitUntil(() => !session.isRunning());
+      await waitUntil(() => count("conversation") >= 2, "second turn request");
+      await waitUntil(() => !session.isRunning(), "second turn to become idle");
       await Bun.sleep(1500);
       const secondTurn = counts();
       const result: Result = { passive, firstTurn, reconnect, secondTurn };
@@ -191,8 +195,10 @@ describe("cold open of a finished session", () => {
       const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
       const code = await proc.exited;
       const line = out.split("\n").find((l) => l.startsWith("RESULT "));
-      expect(line, `child exit ${code}\n${out}\n${err.slice(-2000)}`).toBeDefined();
-      const r = JSON.parse((line as string).slice(7)) as Result;
+      const details = `child exit ${code}\n${out}\n${err.slice(-2000)}`;
+      assert.equal(code, 0, details);
+      assert.ok(line, details);
+      const r = JSON.parse(line.slice(7)) as Result;
       // Passive open: no hint call, no conversation turn.
       expect(r.passive).toEqual({ hint: 0, conversation: 0, total: 0 });
       const hint = legacySkillCompression ? 1 : 0;

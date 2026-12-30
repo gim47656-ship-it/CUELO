@@ -60,9 +60,9 @@ function declaresOnlyOAuth(id: string, group: OAuthLoginGroup | undefined): bool
  * `pi-ai` OAuth registry, and credentials live in `AuthStorage` (SQLite). This
  * folds those three back into the flat shape the listing helpers expect.
  */
-export async function collectProviderListingInputs(): Promise<ProviderListingInput[]> {
+export async function collectProviderListingInputs(only?: ReadonlySet<string>): Promise<ProviderListingInput[]> {
   const { modelRegistry, authStorage } = await getOmpRuntime();
-  return buildProviderListingInputs(modelRegistry.getAll(), authStorage);
+  return buildProviderListingInputs(modelRegistry.getAll(), authStorage, only);
 }
 
 /** The credential-store reads the listing needs. */
@@ -79,6 +79,7 @@ interface ListingAuthStorage {
 export function buildProviderListingInputs(
   models: readonly { provider: string }[],
   authStorage: ListingAuthStorage,
+  only?: ReadonlySet<string>,
 ): ProviderListingInput[] {
   const modelCounts = new Map<string, number>();
   for (const model of models) {
@@ -97,7 +98,9 @@ export function buildProviderListingInputs(
     ...descriptorsById.keys(),
   ]);
   // 접은 공급자는 이름만 남은 모델·로그인·설명자가 있어도 목록에 올리지 않는다(저장된 자격 증명은 그대로다).
-  for (const id of ids) if (isRetiredProvider(id)) ids.delete(id);
+  for (const id of ids) {
+    if ((only && !only.has(id)) || isRetiredProvider(id)) ids.delete(id);
+  }
 
   const credentialTypes = new Map<string, ProviderCredentialType>();
   for (const id of ids) {

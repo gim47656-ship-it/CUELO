@@ -2,7 +2,7 @@ import { required, surface, dom, widget } from "@/components/workbench";
 import { useState, useMemo } from "react";
 import { MarkdownBody } from "../MarkdownBody";
 import type { OpenFileHandler } from "@/lib/file-links";
-import { copyText } from "@/lib/clipboard";
+import { useTextCopy } from "../useTextCopy";
 import { useI18n } from "@/hooks/useI18n";
 import { parseCompactionSummary } from "@/lib/compaction-summary";
 import { formatTokenCount } from "@/lib/format-tokens";
@@ -93,7 +93,6 @@ export function CustomMessageView({ message, cwd, onOpenFile }: { message: Custo
   const isHiddenDisplay = message.display === false;
   const [contentExpanded, setContentExpanded] = useState(!isHiddenDisplay);
   const [detailsExpanded, setDetailsExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
   const text = getMessageText(message.content);
   const images = getMessageImages(message.content);
   const hasDetails = message.details !== undefined;
@@ -101,15 +100,10 @@ export function CustomMessageView({ message, cwd, onOpenFile }: { message: Custo
   const title = formatCustomType(message.customType);
   const time = formatTime(message.timestamp);
 
-  const copyContent = () => {
-    copyText(text || detailsText).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
+  const { copy, copied, selection } = useTextCopy(text || detailsText);
 
   return (
-    surface("custom_message", [
+    <>{surface("custom_message", [
         isHiddenDisplay,
         time,
         contentExpanded,
@@ -191,7 +185,7 @@ export function CustomMessageView({ message, cwd, onOpenFile }: { message: Custo
         },
       }),
       messageMetaAction: () => dom<"button">({
-        onClick: copyContent,
+        onClick: () => copy(text || detailsText),
         style: {
           padding: "3px 7px",
           border: "none",
@@ -232,7 +226,7 @@ export function CustomMessageView({ message, cwd, onOpenFile }: { message: Custo
         },
       }),
       detailsText: () => detailsText,
-    }, t)
+    }, t)}{selection}</>
   );
 }
 

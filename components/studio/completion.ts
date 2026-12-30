@@ -2,9 +2,11 @@ import { useLayoutEffect, useMemo } from "react";
 import type { StudioAction, StudioCompletion } from "@/native/studio/bridge";
 import type { useI18n } from "@/hooks/useI18n";
 import { getDraft } from "@/lib/draft-store";
-import { buildAtInsertText, filterFileEntries, type FileIndexEntry } from "@/lib/file-fuzzy";
+import { buildAtInsertText, type FileIndexEntry } from "@/lib/file-fuzzy";
+import { requestWithModeLabels } from "@/lib/request-preview";
 import { findSavedPromptToken, type SavedPromptToken } from "@/lib/saved-prompts";
-import { loadFileIndex, loadPrompts, loadSkillDormancy, matchingPrompts, promptBody, promptVariables, recentUserInputs, savePrompt, searchFileIndex } from "../chat-input/completion-data";
+import { loadPrompts, loadSkillDormancy, matchingPrompts, promptBody, promptVariables, recentUserInputs, savePrompt } from "../chat-input/completion-data";
+import { FileLookup } from "../chat-input/file-suggestions";
 import { buildSlashCommandLayout, filterSlashCommands, getSlashDescription, isDormantSkillCommand, SLASH_SOURCE_GROUP_LABEL_KEYS } from "../chat-input/slash-commands";
 import { editDraft, type StudioComposer } from "./composer";
 import type { Agent } from "./session";
@@ -32,10 +34,8 @@ class Providers {
   private slash?: ReturnType<Agent["loadSlashCommands"]>;
   private skills?: ReturnType<typeof loadSkillDormancy>;
   private prompts?: ReturnType<typeof loadPrompts>;
-  private index?: ReturnType<typeof loadFileIndex>;
-  private expires = 0;
-  private timer?: ReturnType<typeof setTimeout>;
-  private search?: AbortController;
+  private files?: FileLookup;
+  private fileQuery?: { ticket: string; cancel: () => void };
   reply?: StudioCompletion;
   menu?: Prompt;
   notice?: string;
@@ -55,9 +55,17 @@ class Providers {
     this.saving = undefined;
     this.menu = undefined;
     this.notice = undefined;
-    clearTimeout(this.timer);
-    this.search?.abort();
-    this.search = undefined;
+    this.fileQuery?.cancel();
+    this.fileQuery = undefined;
+  }
+
+  dispose() {
+    this.invalidate();
+    this.files?.cancelLoading();
+  }
+
+  dismissFiles(ticket: string) {
+    if (this.fileQuery?.ticket === ticket) this.dispose();
   }
 
   edited(text: string) {
@@ -75,76 +83,67 @@ class Providers {
     const generation = this.generation;
     const { kind, query, quoted, ticket, start, end } = action;
     const current = () => this.generation === generation && this.value() === value;
-    const publish = (items: Items, notice?: string) => {
+    const publish = (items: Items, notice?: string, retry?: boolean) => {
       if (!current()) return;
-      this.reply = { ticket, items, notice };
+      this.reply = { ticket, items, notice, retry };
       this.refresh();
     };
     const t = this.t;
     switch (kind) {
       case "history": {
         if (value.trim()) return;
-        publish(recentUserInputs(state.messages).map(insert => ({ label: insert.replace(/\s+/g, " ").slice(0, 140), insert })));
+        publish(recentUserInputs(state.messages).map(insert => ({
+          label: requestWithModeLabels(insert).replace(/\s+/g, " ").slice(0, 140).replace(/[\uD800-\uDBFF]$/, ""),
+          insert,
+        })));
         return;
       }
       case "slash": {
         if (value.trimStart() !== `/${query}`) return;
         const busy = state.agentRunning || state.bashRunning;
-        const display = (commands: Agent["slashCommands"], skills: Record<string, boolean>, loading: boolean) => {
-          if (!current()) return;
-          const matches = filterSlashCommands(query.toLowerCase(), busy, commands, t);
+        const match = (commands: Agent["slashCommands"]) => filterSlashCommands(query.toLowerCase(), busy, commands, t);
+        const display = (matches: ReturnType<typeof match>, skills: Record<string, boolean>, status: "loading" | "ready" | "failed") => {
+          if (!current() || (status === "loading" && !matches.length)) return;
           const layout = buildSlashCommandLayout(matches, skills);
           publish(layout.commands.map(item => ({ label: `/${item.name}`, insert: `/${item.name} `,
             hint: [t(SLASH_SOURCE_GROUP_LABEL_KEYS[item.source]), isDormantSkillCommand(item, skills) && t("chat.dormant"),
               getSlashDescription(item, t)].filter(Boolean).join(" · ") })),
-          loading ? t("chat.loadingCommands") : matches.length ? undefined : t("chat.noCommands"));
+          status === "failed" ? t("chat.commandsFailed") : status === "loading" ? t("chat.loadingCommands")
+            : matches.length ? undefined : t("chat.noCommands"), status === "failed");
         };
-        // A slow skill scan should only delay its annotations, not the SDK commands.
-        display(state.slashCommands, {}, true);
+        display(match(state.slashCommands), {}, "loading");
         this.slash ??= state.loadSlashCommands();
-        this.skills ??= this.cwd ? loadSkillDormancy(this.cwd).catch(() => ({})) : Promise.resolve({});
-        let dormancy: Record<string, boolean> = {};
-        let loaded: Agent["slashCommands"] | undefined;
-        void this.skills.then(skills => {
-          dormancy = skills;
-          if (loaded && Object.keys(skills).length) display(loaded, skills, false);
-        });
+        // A slow skill scan should only delay its annotations, not the SDK commands.
         void this.slash.then(commands => {
-          loaded = commands;
-          display(commands, dormancy, false);
+          if (!current()) return;
+          const matches = match(commands);
+          display(matches, {}, "ready");
+          if (!this.cwd || !matches.some(item => item.source === "skill")) return;
+          this.skills ??= loadSkillDormancy(this.cwd).catch(() => ({}));
+          void this.skills.then(skills => {
+            if (Object.keys(skills).length) display(matches, skills, "ready");
+          });
         }, () => {
           if (!current()) return;
           this.slash = undefined;
-          display(state.slashCommands, dormancy, false);
+          display(match([]), {}, "failed");
         });
         return;
       }
       case "file": {
         const cwd = this.cwd;
         if (!cwd) { publish([], t("chat.noMatchingFiles")); return; }
-        if (!this.index || Date.now() >= this.expires) {
-          this.expires = Date.now() + 10_000;
-          this.index = loadFileIndex(cwd);
-        }
-        const index = this.index;
-        void index.then(data => {
-          if (!current()) return;
-          const local = fileItems(filterFileEntries(data.entries, query), quoted);
-          const ranked = data.truncated && !!query;
-          const fallback = data.truncated ? t("chat.indexTruncated").trim() : local.length ? undefined : t("chat.noMatchingFiles");
-          publish(local, ranked ? t("chat.searching") : fallback);
-          if (!ranked) return;
-          this.timer = setTimeout(() => {
-            if (!current()) return;
-            this.search = new AbortController();
-            void searchFileIndex(cwd, query, this.search.signal).then(rows => {
-              if (current()) publish(fileItems(rows, quoted), rows.length ? undefined : t("chat.noMatchingFiles"));
-            }, () => publish(local, fallback));
-          }, 150);
-        }, () => {
-          if (this.index === index) this.index = undefined;
-          publish([], t("palette.searchFailed"));
+        this.files ??= new FileLookup(cwd);
+        const cancel = this.files.query(query, ({ matches, hint, error }) => {
+          // With no local hits keep the picker pending. A completed empty
+          // list would let Enter submit the draft before ranking finishes.
+          if (!matches.length && hint === "searching") return;
+          if (error) return publish(fileItems(matches, quoted), t(error), true);
+          const notice = hint === "searching" ? t("chat.searching") : hint === "truncated"
+            ? t("chat.indexTruncated").trim() : !matches.length ? t("chat.noMatchingFiles") : undefined;
+          publish(fileItems(matches, quoted), notice);
         });
+        this.fileQuery = { ticket, cancel };
         return;
       }
       case "prompt": {
@@ -160,10 +159,10 @@ class Providers {
           if ((value.slice(0, start) + value.slice(end)).trim()) items.push({ label: t("savedPrompts.save"), insert: "", command: "save" });
           if (rows.length) items.push({ label: t("savedPrompts.title"), hint: t("savedPrompts.delete"), insert: "", command: "manage" });
           this.prompt = { ticket, value, token };
-          publish(items, t(empty ? "savedPrompts.empty" : "savedPrompts.hint"));
+          publish(items, t(!empty ? "savedPrompts.hint" : rows.length ? "chat.searchNoResults" : "savedPrompts.empty"));
         }, () => {
           if (this.prompts === prompts) this.prompts = undefined;
-          publish([], t("savedPrompts.error", { error: t("palette.searchFailed") }));
+          publish([], t("savedPrompts.loadFailed"), true);
         });
       }
     }
@@ -205,6 +204,6 @@ class Providers {
 
 export function useStudioCompletion(input: StudioComposer, key: string | null, cwd: string | null, refresh: () => void, t: Translate) {
   const session = useMemo(() => new Providers(input, key, cwd, refresh, t), [input, key, cwd, refresh, t]);
-  useLayoutEffect(() => () => session.invalidate(), [session]);
+  useLayoutEffect(() => () => session.dispose(), [session]);
   return session;
 }

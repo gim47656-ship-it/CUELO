@@ -1,33 +1,33 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { useWorkspaceRead } from "@/hooks/useWorkspaceRead";
 import { encodeFilePathForApi, getFileName, normalizeFilePathSlashes } from "@/lib/file-paths";
 import type { GitSummaryResponse } from "@/lib/git-summary";
 import type { GitFileStatus, GitStatusResponse } from "@/lib/git-types";
 import { formatRelativeTime } from "@/lib/i18n/format";
+import { ProjectReadError } from "./ProjectReadError";
+import { ProjectRows } from "./ProjectRows";
 import styles from "./ProjectOverview.module.css";
+
+/** Only the last folder's reading position, never the file list or Git snapshot. */
+export type OverviewPositions = Map<string, { files: boolean; changes: boolean; filter: string; scrollTop: number }>;
 
 export interface ProjectOverviewProps {
   cwd: string;
+  viewport: RefObject<HTMLDivElement | null>;
+  positions: OverviewPositions;
   visible: boolean;
   gitRefreshKey: number;
   onOpenFile: (absolutePath: string) => void;
-  onOpenChange: (absolutePath: string) => void;
+  onOpenChange: (file: GitFileStatus) => void;
 }
 
 interface FileListEntry {
   name: string;
   isDir: boolean;
 }
-
-interface GitSnapshot {
-  summary: GitSummaryResponse;
-  status: GitStatusResponse;
-}
-
-/** 결과는 그것을 읽은 cwd와 함께 둔다. cwd가 바뀌면 이전 결과는 곧바로 '읽는 중'으로 보인다. */
-type Loaded<T> = { cwd: string; value: T | "failed" };
 
 /** 긴 목록이 아래 묶음을 밀어내지 않게 처음에는 앞부분만 보이고, +N을 누르면 나머지를 편다. */
 const CHANGES_VISIBLE = 30;
@@ -42,20 +42,28 @@ const STATUS_TONE: Record<GitFileStatus["status"], string> = {
   renamed: styles.toneRenamed,
 };
 
-async function fetchJson(url: string, signal: AbortSignal): Promise<unknown> {
-  const response = await fetch(url, { signal, cache: "no-store" });
-  if (!response.ok) throw new Error(`${url} ${response.status}`);
-  return await response.json();
+function useProjectRead<T>(url: string, parse: (value: unknown) => T | null, visible: boolean, refresh: string) {
+  const read = useCallback(async (signal: AbortSignal) => {
+    const response = await fetch(url, { signal, cache: "no-store" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const value = parse(await response.json());
+    if (value === null) throw new Error("Invalid project response");
+    return value;
+  }, [url, parse]);
+  const { data, error, loading, retry } = useWorkspaceRead(read, visible, refresh);
+  return { data: error ? null : data, error, loading: loading && !data, retry };
 }
 
-/** 응답 모양이 다르면 그리다 깨지지 않고 '읽지 못함'으로 보이게 null을 돌려준다. */
-function readGitSnapshot(summary: unknown, status: unknown): GitSnapshot | null {
-  if (typeof summary !== "object" || summary === null) return null;
-  if (!("isGitRepository" in summary) || typeof summary.isGitRepository !== "boolean") return null;
-  if (!("commits" in summary) || !Array.isArray(summary.commits)) return null;
-  if (typeof status !== "object" || status === null || !("files" in status) || !Array.isArray(status.files)) return null;
-  // 위에서 이 화면이 읽는 필드의 모양을 확인했다. 나머지 필드는 같은 서버 경로의 계약을 믿는다.
-  return { summary: summary as unknown as GitSummaryResponse, status: status as unknown as GitStatusResponse };
+function hasRepositoryFlag(value: unknown): value is { isGitRepository: boolean } {
+  return !!value && typeof value === "object" && "isGitRepository" in value && typeof value.isGitRepository === "boolean";
+}
+
+function readSummary(value: unknown): GitSummaryResponse | null {
+  return hasRepositoryFlag(value) && "commits" in value && Array.isArray(value.commits) ? value as GitSummaryResponse : null;
+}
+
+function readStatus(value: unknown): GitStatusResponse | null {
+  return hasRepositoryFlag(value) && "files" in value && Array.isArray(value.files) ? value as GitStatusResponse : null;
 }
 
 function readFileEntries(result: unknown): FileListEntry[] | null {
@@ -86,17 +94,6 @@ function PathText({ value, className }: { value: string; className?: string }) {
   );
 }
 
-function MoreCount({ hidden, onShowAll }: { hidden: number; onShowAll: () => void }) {
-  if (hidden <= 0) return null;
-  return (
-    <li>
-      <button type="button" className={`${styles.row} ${styles.rowButton} ${styles.more}`} aria-expanded={false} onClick={onShowAll}>
-        +{hidden}
-      </button>
-    </li>
-  );
-}
-
 function SkeletonRows({ count }: { count: number }) {
   return (
     <ul className={styles.list} aria-hidden="true">
@@ -111,108 +108,127 @@ function SkeletonRows({ count }: { count: number }) {
  * 새 세션 인스펙터의 프로젝트 개요: 이름과 경로, 브랜치와 원격 대비 앞섬·뒤처짐, 변경 파일, 최근 커밋, 맨 위 파일.
  * 스스로 읽어 오며 cwd가 바뀌거나 창이 다시 초점을 받으면 새로 읽는다. 지난 요청은 취소한다.
  */
-export function ProjectOverview({ cwd, visible, gitRefreshKey, onOpenFile, onOpenChange }: ProjectOverviewProps) {
+export function ProjectOverview({ cwd, viewport, positions, visible, gitRefreshKey, onOpenFile, onOpenChange }: ProjectOverviewProps) {
   const { t, locale } = useI18n();
-  const [git, setGit] = useState<Loaded<GitSnapshot> | null>(null);
-  const [files, setFiles] = useState<Loaded<FileListEntry[]> | null>(null);
-  // 펼침은 그 프로젝트에만 적용한다. 다른 cwd로 바뀌면 다시 앞부분만 보인다.
-  const [showAllFilesFor, setShowAllFilesFor] = useState<string | null>(null);
-  const showAllFiles = showAllFilesFor === cwd;
+  const projectHeading = useRef<HTMLHeadingElement>(null);
+  const filesHeading = useRef<HTMLHeadingElement>(null);
+  const [focusKey, setFocusKey] = useState(0);
+  const [showAllFiles, setShowAllFiles] = useState(() => positions.get(cwd)?.files ?? false);
+  const [showAllChanges, setShowAllChanges] = useState(() => positions.get(cwd)?.changes ?? false);
+  const [filter, setFilter] = useState(() => positions.get(cwd)?.filter ?? "");
 
   useEffect(() => {
     if (!visible) return;
-    let controller: AbortController | null = null;
-    const encodedCwd = encodeURIComponent(cwd);
-    const load = () => {
-      controller?.abort();
-      const current = new AbortController();
-      controller = current;
-      const { signal } = current;
-      void Promise.all([
-        fetchJson(`/api/git/summary?cwd=${encodedCwd}`, signal),
-        fetchJson(`/api/git/status?cwd=${encodedCwd}`, signal),
-      ]).then(
-        ([summary, status]) => { if (!signal.aborted) setGit({ cwd, value: readGitSnapshot(summary, status) ?? "failed" }); },
-        () => { if (!signal.aborted) setGit({ cwd, value: "failed" }); },
-      );
-      void fetchJson(`/api/files/${encodeFilePathForApi(cwd)}?type=list`, signal).then(
-        (result) => { if (!signal.aborted) setFiles({ cwd, value: readFileEntries(result) ?? "failed" }); },
-        () => { if (!signal.aborted) setFiles({ cwd, value: "failed" }); },
-      );
-    };
-    load();
-    window.addEventListener("focus", load);
-    return () => {
-      window.removeEventListener("focus", load);
-      controller?.abort();
-    };
-  }, [cwd, visible, gitRefreshKey]);
+    const refresh = () => setFocusKey(key => key + 1);
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [visible]);
 
-  const gitValue = git?.cwd === cwd ? git.value : null;
-  const filesValue = files?.cwd === cwd ? files.value : null;
-  const loading = gitValue === null || filesValue === null;
+  const refresh = `${gitRefreshKey}:${focusKey}`;
+  const encodedCwd = encodeURIComponent(cwd);
+  const summary = useProjectRead(`/api/git/summary?cwd=${encodedCwd}`, readSummary, visible, refresh);
+  const status = useProjectRead(`/api/git/status?cwd=${encodedCwd}`, readStatus, visible, refresh);
+  const files = useProjectRead(`/api/files/${encodeFilePathForApi(cwd)}?type=list`, readFileEntries, visible, refresh);
+  const loading = summary.loading || status.loading || files.loading;
+  const repository = summary.data?.isGitRepository ?? status.data?.isGitRepository;
+  const fileList = files.data ?? [];
+  const changes = status.data?.files ?? [];
+  const searchable = filter !== "" || fileList.length > FILES_VISIBLE || changes.length > CHANGES_VISIBLE;
+  const query = filter.trim().toLowerCase();
+  const matching = query ? fileList.filter(entry => entry.name.toLowerCase().includes(query)) : fileList;
+
+  useLayoutEffect(() => {
+    const pane = viewport.current;
+    if (!pane || !visible || loading) return;
+    // Both lists contribute to the height. Restoring before they load clamps the position to the skeleton.
+    const previous = positions.get(cwd);
+    if (previous) pane.scrollTo({ top: previous.scrollTop });
+    positions.clear();
+    const save = () => positions.set(cwd, { files: showAllFiles, changes: showAllChanges, filter, scrollTop: pane.scrollTop });
+    save();
+    pane.addEventListener("scroll", save);
+    return () => pane.removeEventListener("scroll", save);
+  }, [cwd, viewport, positions, visible, loading, showAllFiles, showAllChanges, filter]);
 
   return (
     <section className={styles.root} aria-label={t("projectOverview.title")} aria-busy={loading || undefined}>
       <header className={styles.identity}>
-        <h2 className={styles.name}>{getFileName(cwd) || cwd}</h2>
+        <h2 className={styles.name} ref={projectHeading} tabIndex={-1}>{getFileName(cwd) || cwd}</h2>
         <PathText value={cwd} className={styles.cwd} />
       </header>
+      {searchable && (
+        <input type="search" className={styles.filter} value={filter} spellCheck={false} autoComplete="off"
+          placeholder={t("projectOverview.filter")} aria-label={t("projectOverview.filter")}
+          data-dismissible-layer={filter ? "" : undefined}
+          onChange={event => setFilter(event.currentTarget.value)}
+          onKeyDown={event => {
+            if (event.key !== "Escape" || !filter || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            setFilter("");
+          }}
+        />
+      )}
 
-      {gitValue === null ? (
-        <div className={styles.group}>
-          <SkeletonRows count={3} />
-        </div>
-      ) : gitValue === "failed" ? (
-        <p className={styles.note} role="status">{t("projectOverview.loadFailed")}</p>
-      ) : !gitValue.summary.isGitRepository ? (
+      {summary.error ? (
+        <ProjectReadError message={t("projectOverview.branchFailed")} retry={summary.retry} heading={projectHeading} />
+      ) : !summary.data ? (
+        <SkeletonRows count={2} />
+      ) : summary.data.isGitRepository && <BranchGroup summary={summary.data} />}
+
+      {repository === false && !status.data?.isGitRepository && (
         <p className={styles.note}>{t("projectOverview.notGit")}</p>
-      ) : (
-        <>
-          <BranchGroup summary={gitValue.summary} />
-          <ChangesGroup key={cwd} cwd={cwd} files={gitValue.status.files} onOpenFile={onOpenChange} />
-          {gitValue.summary.commits.length > 0 && (
-            <div className={styles.group}>
-              <h3 className={styles.heading}>{t("projectOverview.recentCommits")}</h3>
-              <ul className={`${styles.list} ${styles.commitList}`}>
-                {gitValue.summary.commits.map((commit) => (
-                  <li key={commit.hash} className={styles.commitRow}>
-                    <span className={styles.hash}>{commit.shortHash}</span>
-                    <time className={styles.when} dateTime={commit.committedAt} title={new Date(commit.committedAt).toLocaleString(locale)}>
-                      {formatRelativeTime(commit.committedAt, locale)}
-                    </time>
-                    <span className={styles.subject} title={commit.subject}>{commit.subject}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-        </>
+      )}
+      {status.error ? (
+        <ProjectReadError message={t("files.diffLoadFailed")} retry={status.retry} heading={projectHeading} />
+      ) : !status.data ? (
+        <SkeletonRows count={3} />
+      ) : status.data.isGitRepository && (
+        <ChangesGroup cwd={cwd} status={status.data} onOpenChange={onOpenChange} viewport={viewport} query={query}
+          showAll={showAllChanges} onShowAll={() => setShowAllChanges(true)} />
+      )}
+
+      {summary.data && summary.data.commits.length > 0 && (
+        <div className={styles.group}>
+          <h3 className={styles.heading}>{t("projectOverview.recentCommits")}</h3>
+          <ul className={`${styles.list} ${styles.commitList}`}>
+            {summary.data.commits.map((commit) => (
+              <li key={commit.hash} className={styles.commitRow}>
+                <span className={styles.hash}>{commit.shortHash}</span>
+                <time className={styles.when} dateTime={commit.committedAt} title={new Date(commit.committedAt).toLocaleString(locale)}>
+                  {formatRelativeTime(commit.committedAt, locale)}
+                </time>
+                <span className={styles.subject} title={commit.subject}>{commit.subject}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
 
       <div className={styles.group}>
-        <h3 className={styles.heading}>{t("projectOverview.files")}</h3>
-        {filesValue === null ? (
+        <h3 className={styles.heading} ref={filesHeading} tabIndex={-1}>
+          {t("projectOverview.files")}
+          {query && files.data && <span className={styles.count}>{matching.length}/{fileList.length}</span>}
+        </h3>
+        {files.error ? (
+          <ProjectReadError message={t("projectOverview.filesFailed")} retry={files.retry} heading={filesHeading} />
+        ) : !files.data ? (
           <SkeletonRows count={4} />
-        ) : filesValue === "failed" ? (
-          <p className={styles.note} role="status">{t("projectOverview.loadFailed")}</p>
+        ) : query && !matching.length ? (
+          <p className={styles.note} role="status">{t("chat.noMatchingFiles")}</p>
         ) : (
-          <ul className={styles.list}>
-            {(showAllFiles ? filesValue : filesValue.slice(0, FILES_VISIBLE)).map((entry) => (
-              <li key={entry.name}>
-                {entry.isDir ? (
-                  <span className={`${styles.row} ${styles.dirRow}`}>
-                    <span className={styles.entryName}>{entry.name}/</span>
-                  </span>
-                ) : (
-                  <button type="button" className={`${styles.row} ${styles.rowButton}`} onClick={() => onOpenFile(childPath(cwd, entry.name))}>
-                    <span className={styles.entryName}>{entry.name}</span>
-                  </button>
-                )}
-              </li>
-            ))}
-            {!showAllFiles && <MoreCount hidden={filesValue.length - FILES_VISIBLE} onShowAll={() => setShowAllFilesFor(cwd)} />}
-          </ul>
+          <ProjectRows viewport={viewport} items={matching} itemKey={entry => entry.name}
+            firstButton={matching.findIndex(entry => !entry.isDir)}
+            expanded={showAllFiles || !!query} limit={FILES_VISIBLE} onExpand={() => setShowAllFiles(true)}>
+            {entry => entry.isDir ? (
+              <span className={`${styles.row} ${styles.dirRow}`}>
+                <span className={styles.entryName}>{entry.name}/</span>
+              </span>
+            ) : (
+              <button type="button" className={`${styles.row} ${styles.rowButton}`} onClick={() => onOpenFile(childPath(cwd, entry.name))}>
+                <span className={styles.entryName}>{entry.name}</span>
+              </button>
+            )}
+          </ProjectRows>
         )}
       </div>
     </section>
@@ -250,41 +266,53 @@ function BranchGroup({ summary }: { summary: GitSummaryResponse }) {
   );
 }
 
-function ChangesGroup({ cwd, files, onOpenFile }: { cwd: string; files: GitFileStatus[]; onOpenFile: (absolutePath: string) => void }) {
+function ChangesGroup({ cwd, status, onOpenChange, showAll, onShowAll, viewport, query }: Pick<ProjectOverviewProps, "cwd" | "onOpenChange" | "viewport"> & {
+  query: string;
+  status: GitStatusResponse;
+  showAll: boolean;
+  onShowAll: () => void;
+}) {
   const { t } = useI18n();
-  const [showAll, setShowAll] = useState(false);
+  const { files, additions, deletions, lineStatsIncomplete } = status;
+  const matches = (filePath: string) => relativeToCwd(cwd, filePath).toLowerCase().includes(query);
+  const matching = query ? files.filter(file => matches(file.filePath) || (file.originalFilePath && matches(file.originalFilePath))) : files;
+  const hasCounts = Number.isSafeInteger(additions) && additions >= 0 && Number.isSafeInteger(deletions) && deletions >= 0;
   return (
     <div className={styles.group}>
       <h3 className={styles.heading}>
         {t("projectOverview.changes")}
-        {files.length > 0 && <span className={styles.count}>{files.length}</span>}
+        {files.length > 0 && <span className={styles.count}>{query ? `${matching.length}/${files.length}` : files.length}</span>}
+        {files.length > 0 && hasCounts && !query && (
+          <span className={styles.lineStats}>
+            <span className="sr-only">{t("projectOverview.lineCounts", { additions, deletions })}</span>
+            <span aria-hidden="true" className={styles.toneAdded}>+{additions}</span>
+            <span aria-hidden="true" className={styles.toneDeleted}>−{deletions}</span>
+            {lineStatsIncomplete && <span>{t("projectOverview.partialCount")}</span>}
+          </span>
+        )}
       </h3>
       {files.length === 0 ? (
         <p className={styles.note}>{t("projectOverview.noChanges")}</p>
+      ) : !matching.length ? (
+        <p className={styles.note} role="status">{t("chat.noMatchingFiles")}</p>
       ) : (
-        <ul className={styles.list}>
-          {(showAll ? files : files.slice(0, CHANGES_VISIBLE)).map((file) => {
-            const relative = relativeToCwd(cwd, file.filePath);
-            const content = (
-              <>
-                <span className={`${styles.code} ${STATUS_TONE[file.status]}`}>{file.code}</span>
-                <PathText value={relative} />
-              </>
-            );
-            return (
-              <li key={file.filePath}>
-                {file.status === "deleted" ? (
-                  <span className={`${styles.row} ${styles.deletedRow}`}>{content}</span>
-                ) : (
-                  <button type="button" className={`${styles.row} ${styles.rowButton}`} onClick={() => onOpenFile(file.filePath)}>
-                    {content}
-                  </button>
-                )}
-              </li>
-            );
-          })}
-          {!showAll && <MoreCount hidden={files.length - CHANGES_VISIBLE} onShowAll={() => setShowAll(true)} />}
-        </ul>
+        <ProjectRows viewport={viewport} items={matching} itemKey={file => `${file.code}:${file.filePath}`}
+          expanded={showAll || !!query} limit={CHANGES_VISIBLE} onExpand={onShowAll}>
+          {file => (
+            <button
+              type="button"
+              className={`${styles.row} ${styles.rowButton}${file.status === "deleted" ? ` ${styles.deletedRow}` : ""}`}
+              onClick={() => onOpenChange(file)}
+            >
+              <span className={`${styles.code} ${STATUS_TONE[file.status]}`}>{file.code}</span>
+              {file.originalFilePath && <>
+                <PathText value={relativeToCwd(cwd, file.originalFilePath)} className={styles.previousPath} />
+                <span>→</span>
+              </>}
+              <PathText value={relativeToCwd(cwd, file.filePath)} />
+            </button>
+          )}
+        </ProjectRows>
       )}
     </div>
   );

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { sendAgentCommand } from "@/lib/agent-client";
+import { copyText } from "@/lib/clipboard";
+import { beginSessionLoad } from "./session-load-guard";
 import { getToolNamesForPreset } from "@/lib/tool-presets";
 import type { SessionStatsInfo } from "@/lib/omp-types";
 import type { MainPresetSelection } from "@/lib/hanse-resource-client";
@@ -28,6 +30,8 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
     syncNewSessionModel, loadSlashCommands, addNotice, appendCommandOutput, ensureEventsConnected,
     scheduleEventStreamClose, handleFork,
   } = ctx;
+  const { onCopyBlocked } = ctx.opts;
+  const copySequence = useRef(0);
 
   const handleModelChange = useCallback(async (provider: string, modelId: string) => {
     if (isNew) {
@@ -281,6 +285,7 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
 
     const [, commandName, rawArgs = ""] = match;
     const args = rawArgs.trim();
+    const generation = sessionGenRef.current;
     const sid = await ensureNewSession();
     const complete = (result: BuiltinSlashCommandResult): BuiltinSlashCommandResult => {
       if (!result.handled) return result;
@@ -315,7 +320,7 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
           await Promise.all([
             loadSession(sid, false, true),
             loadTools(sid),
-            loadSlashCommands(),
+            loadSlashCommands("reload"),
             loadModels(),
           ]);
           return complete({ handled: true, message: "Reloaded session resources" });
@@ -340,12 +345,21 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
         }
 
         case "copy": {
+          if (generation !== sessionGenRef.current || sid !== sessionIdRef.current) return { handled: true };
           if (!sid) return complete({ handled: true, error: "No active session" });
-          const data = await sendAgentCommand<LastAssistantTextResponse>(sid, { type: "get_last_assistant_text" });
-          const textToCopy = data?.text ?? "";
-          if (!textToCopy) return complete({ handled: true, error: "No assistant message to copy" });
-          await navigator.clipboard.writeText(textToCopy);
-          return complete({ handled: true, message: "Copied last assistant message" });
+          const request = beginSessionLoad(sessionIdRef, sessionGenRef, sid, copySequence);
+          let answer = "";
+          try {
+            const data = await sendAgentCommand<LastAssistantTextResponse>(sid, { type: "get_last_assistant_text" });
+            if (!request.isLatest()) return { handled: true };
+            answer = data?.text ?? "";
+            if (!answer) return complete({ handled: true, error: "No assistant message to copy" });
+            await copyText(answer);
+          } catch (error) {
+            if (!request.isLatest() || (answer && onCopyBlocked?.(answer))) return { handled: true };
+            throw error;
+          }
+          return request.isLatest() ? complete({ handled: true, message: "Copied last assistant message" }) : { handled: true };
         }
 
         case "fork": {
@@ -432,7 +446,7 @@ export function useSessionModelControls(ctx: SessionStateApi & SessionLoadingApi
     } finally {
       if (commandName === "compact") setIsCompacting(false);
     }
-  }, [addNotice, appendCommandOutput, ensureEventsConnected, ensureNewSession, handleFork, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onSessionStatsPanelOpen, scheduleEventStreamClose, run, bashRunningRef, compactionReasonRef, sessionIdRef, setAgentPhase, setAgentRunning, setCompactError, setCompactResult, setGoalStatus, setIsCompacting, setSessionStatsOverride]);
+  }, [addNotice, appendCommandOutput, ensureEventsConnected, ensureNewSession, handleFork, isCompacting, loadModels, loadSession, loadSlashCommands, loadTools, promoteNewSession, onSessionStatsPanelOpen, onCopyBlocked, scheduleEventStreamClose, run, bashRunningRef, compactionReasonRef, sessionIdRef, sessionGenRef, setAgentPhase, setAgentRunning, setCompactError, setCompactResult, setGoalStatus, setIsCompacting, setSessionStatsOverride]);
 
   /**
    * thinking 선택. `ceiling`은 「Auto, 최대 X」의 X이고 `auto`와만 짝을 이룬다. 그냥 `auto`나

@@ -15,7 +15,7 @@ try {
 	]) {
 		// Run the checked-in assertions without loading SDKs or duplicating the version rules.
 		const lines = readFileSync(join(repo, file), "utf8").split("\n");
-		const guards = lines.filter(line => line.startsWith(`assert.ok(${name} `));
+		const guards = lines.filter(line => line.startsWith("assert.ok(") && line.includes(name));
 		assert.equal(guards.length, 1, `${file}: expected one version guard`);
 		const check = new Function(name, "assert", guards[0]!);
 		for (const known of ["19.4.0", "19.4.2"]) check(known, assert);

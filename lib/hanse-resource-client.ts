@@ -12,6 +12,10 @@ export const USAGE_POLL_INTERVAL_MS = 15_000;
 export const MODEL_REQUEST_TIMEOUT_MS = 120_000;
 export const CREDENTIAL_ACTION_TIMEOUT_MS = 20_000;
 export const ACCOUNT_STATE_POLL_INTERVAL_MS = 2_500;
+// Allow the server's 15s account lookup and the usage SDK plus per-provider
+// status checks to finish. A hung request must still release its polling slot.
+const ACCOUNT_READ_TIMEOUT_MS = 20_000;
+const USAGE_READ_TIMEOUT_MS = 75_000;
 
 export type ResourceLoadState<T> =
   | { status: "fresh"; data: T; error: null }
@@ -183,6 +187,8 @@ export interface SessionAccountState {
 export interface UsageSnapshot {
   generatedAt?: number;
   reports: UsageReport[];
+  /** A provider refresh failed and the service returned the last known usage. */
+  stale?: boolean;
   brokerOk?: boolean;
   brokerError?: string;
   [key: string]: unknown;
@@ -399,6 +405,7 @@ export interface DailyModelCost {
 
 export interface ModelStatsSnapshot {
   generatedAt: number;
+  stale?: boolean;
   range: { from?: number; to?: number };
   overall: {
     requests: number;
@@ -529,6 +536,9 @@ export async function loadUsage(
     if (!data || !Array.isArray(data.reports)) {
       throw new ResourceClientError("사용량 응답 형식이 올바르지 않습니다.", "invalid-response");
     }
+    if (data.stale) {
+      return { status: "stale", data, error: new ResourceClientError("제공자의 새 한도 정보를 받지 못했습니다.", "network") };
+    }
     return { status: "fresh", data, error: null };
   } catch (error) {
     return fallback(options.previous, toClientError(error, false));
@@ -564,6 +574,16 @@ export async function loadSessionAccount(
   }
 }
 
+function hasModelStats(data: ModelStatsSnapshot): boolean {
+  return Number.isFinite(data?.generatedAt) && Number.isFinite(data.overall?.requests)
+    && Number.isFinite(data.overall.cost) && Number.isFinite(data.overall.tokens)
+    && Array.isArray(data.models) && data.models.every(model =>
+      typeof model?.model === "string" && typeof model.provider === "string")
+    && Array.isArray(data.agents) && data.agents.every(agent => typeof agent?.agentType === "string")
+    && Array.isArray(data.daily) && data.daily.every(day => Number.isFinite(day?.timestamp)
+      && Array.isArray(day.models) && day.models.every(model => typeof model?.model === "string"));
+}
+
 export async function loadModelStats(
   options: ResourceRequestOptions<ModelStatsSnapshot> = {},
 ): Promise<ResourceLoadState<ModelStatsSnapshot>> {
@@ -572,8 +592,11 @@ export async function loadModelStats(
       ...options,
       timeoutMs: options.timeoutMs ?? MODEL_REQUEST_TIMEOUT_MS,
     });
-    if (!data || !Array.isArray(data.models) || !Array.isArray(data.agents) || !Array.isArray(data.daily)) {
+    if (!hasModelStats(data)) {
       throw new ResourceClientError("모델 집계 응답 형식이 올바르지 않습니다.", "invalid-response");
+    }
+    if (data.stale) {
+      return fallback(data, new ResourceClientError("모델 통계를 다시 집계하지 못했습니다.", "network"));
     }
     return { status: "fresh", data, error: null };
   } catch (error) {
@@ -765,7 +788,6 @@ export function createSessionAccountPoller(options: SessionAccountPollerOptions)
   let sessionId: string | null = null;
   let interval: TimerHandle | undefined;
   let controller: AbortController | null = null;
-  let sequence = 0;
   let stopped = false;
 
   const clearTimer = () => {
@@ -773,26 +795,21 @@ export function createSessionAccountPoller(options: SessionAccountPollerOptions)
     interval = undefined;
   };
   const load = async (targetSessionId: string) => {
-    controller?.abort();
-    controller = new AbortController();
-    const currentController = controller;
-    const current = ++sequence;
+    const request = new AbortController();
+    controller = request;
     const result = await loadSessionAccount(targetSessionId, {
-      signal: currentController.signal,
+      signal: request.signal,
+      timeoutMs: ACCOUNT_READ_TIMEOUT_MS,
       fetchImpl: options.fetchImpl,
     });
-    if (!stopped
-      && current === sequence
-      && sessionId === targetSessionId
-      && !currentController.signal.aborted) {
-      options.onResult(result);
-    }
+    if (controller !== request) return;
+    controller = null;
+    options.onResult(result);
   };
 
   return {
     setSessionId(nextSessionId) {
       if (stopped || nextSessionId === sessionId) return;
-      sequence += 1;
       controller?.abort();
       controller = null;
       clearTimer();
@@ -801,13 +818,12 @@ export function createSessionAccountPoller(options: SessionAccountPollerOptions)
       if (!nextSessionId) return;
       void load(nextSessionId);
       interval = setIntervalImpl(() => {
-        if (sessionId) void load(sessionId);
+        if (sessionId && !controller) void load(sessionId);
       }, intervalMs);
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      sequence += 1;
       controller?.abort();
       controller = null;
       clearTimer();
@@ -823,21 +839,22 @@ export function createUsagePoller(options: UsagePollerOptions): UsagePoller {
   let previous = options.initialData ?? null;
   let interval: TimerHandle | undefined;
   let controller: AbortController | null = null;
-  let sequence = 0;
   let running = false;
   let paused = false;
 
   const load = async (refresh: boolean): Promise<ResourceLoadState<UsageSnapshot>> => {
     controller?.abort();
-    controller = new AbortController();
-    const current = ++sequence;
+    const request = new AbortController();
+    controller = request;
     const result = await loadUsage({
       refresh,
       previous,
-      signal: controller.signal,
+      signal: request.signal,
+      timeoutMs: USAGE_READ_TIMEOUT_MS,
       fetchImpl: options.fetchImpl,
     });
-    if (running && current === sequence) {
+    if (controller === request) {
+      controller = null;
       if (result.data) previous = result.data;
       options.onResult(result);
     }
@@ -850,7 +867,7 @@ export function createUsagePoller(options: UsagePollerOptions): UsagePoller {
       running = true;
       void load(false);
       interval = setIntervalImpl(() => {
-        if (!paused) void load(false);
+        if (running && !paused && !controller) void load(false);
       }, intervalMs);
     },
     refresh() {
@@ -864,7 +881,6 @@ export function createUsagePoller(options: UsagePollerOptions): UsagePoller {
     },
     stop() {
       running = false;
-      sequence += 1;
       controller?.abort();
       controller = null;
       clearIntervalImpl(interval);

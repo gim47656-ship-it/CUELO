@@ -1,58 +1,78 @@
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
 import { DOCX_PREVIEW_MAX_BYTES, getFileExt } from "@/lib/file-types";
 import { getFileName } from "@/lib/file-paths";
 import { FileHeader } from "./FileHeader";
 import { formatSize, getFileApiUrl } from "./file-api";
+import { useFileWatch } from "./useFileWatch";
 import type { FileViewerProps } from "./types";
 
-export function ImageViewer({ filePath, cwd, sourceSessionId }: FileViewerProps) {
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
+function fileSize(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function useMediaSource({ filePath, sourceSessionId }: FileViewerProps, resetDetails?: () => void) {
+  const [revision, setRevision] = useState(0);
   const [size, setSize] = useState<number | null>(null);
-  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
+  const watching = useFileWatch(filePath, sourceSessionId, event => {
+    let bytes: unknown;
+    try {
+      bytes = JSON.parse(event.data)?.size;
+    } catch { /* A change without a size still invalidates the preview. */ }
+    setSize(fileSize(bytes));
+    setError(null);
+    resetDetails?.();
+    setRevision(current => current + 1);
+  });
+  const ext = getFileExt(filePath);
+  const src = getFileApiUrl(filePath, ext === "docx" ? "preview" : "read", sourceSessionId, revision ? { v: revision } : undefined);
+  return { ext, src, watching, size, error, setError };
+}
 
-  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
+type FileMeta = { size: number | null; error?: string };
 
-  const sourceKey = `${filePath}\n${sourceSessionId ?? ""}`;
-  const [syncedKey, setSyncedKey] = useState(sourceKey);
-  if (syncedKey !== sourceKey) {
-    setSyncedKey(sourceKey);
-    setBust(0); setSize(null); setNaturalSize(null); setError(null); setWatching(false);
-  }
+/** Video and document previews need the initial size. A later save supplies its
+ * own size, which takes precedence even if the original response is delayed. */
+function useFileMeta({ filePath, sourceSessionId }: FileViewerProps, savedSize: number | null): FileMeta {
+  const [initial, setInitial] = useState<FileMeta>({ size: null });
   useEffect(() => {
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId));
-    esRef.current = es;
-
-    es.addEventListener("connected", () => setWatching(true));
-    es.addEventListener("change", (e) => {
+    if (savedSize !== null) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function read() {
       try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number };
-        if (typeof d.size === "number") setSize(d.size);
-      } catch { /* ignore */ }
-      setBust((b) => b + 1);
-    });
-    es.addEventListener("error", () => setWatching(false));
-    es.onerror = () => setWatching(false);
+        const response = await fetch(getFileApiUrl(filePath, "meta", sourceSessionId), { cache: "no-store", signal });
+        const data: { size?: unknown; error?: unknown } | null = await response.json();
+        if (signal.aborted) return;
+        const size = fileSize(data?.size);
+        if (response.ok && size !== null) setInitial({ size });
+        else {
+          const reason = response.ok ? "Invalid file size" : `HTTP ${response.status}`;
+          setInitial({ size: null, error: typeof data?.error === "string" && data.error ? data.error : reason });
+        }
+      } catch (error) {
+        if (!signal.aborted) setInitial({ size: null, error: String(error) });
+      }
+    }
+    void read();
+    return () => controller.abort();
+  }, [filePath, sourceSessionId, savedSize]);
+  return savedSize === null ? initial : { size: savedSize };
+}
 
-    return () => {
-      es.close();
-      esRef.current = null;
-    };
-  }, [filePath, sourceSessionId]);
-
-  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined);
-
+export function ImageViewer(props: FileViewerProps) {
+  const { filePath, cwd, sourceSessionId } = props;
+  const [naturalSize, setNaturalSize] = useState<{ w: number; h: number } | null>(null);
+  const { ext, src, watching, size, error, setError } = useMediaSource(props, () => setNaturalSize(null));
   const formatSizeStr = size != null ? formatSize(size) : null;
+  // React can set img.src once before a suspended view is visible and again at
+  // commit. Start the request on attachment, without waiting for lazy loading.
+  const loadImage = useCallback((image: HTMLImageElement | null) => {
+    if (image && image.getAttribute("src") !== src) image.src = src;
+  }, [src]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
@@ -83,7 +103,8 @@ export function ImageViewer({ filePath, cwd, sourceSessionId }: FileViewerProps)
         ) : (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={src}
+            key={src}
+            ref={loadImage}
             alt={filePath}
             onLoad={(e) => {
               const img = e.currentTarget;
@@ -110,51 +131,10 @@ function formatDuration(seconds: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-export function AudioViewer({ filePath, cwd, sourceSessionId }: FileViewerProps) {
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
-  const [size, setSize] = useState<number | null>(null);
+export function AudioViewer(props: FileViewerProps) {
+  const { filePath, cwd, sourceSessionId } = props;
   const [duration, setDuration] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-
-  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
-
-  const sourceKey = `${filePath}\n${sourceSessionId ?? ""}`;
-  const [syncedKey, setSyncedKey] = useState(sourceKey);
-  if (syncedKey !== sourceKey) {
-    setSyncedKey(sourceKey);
-    setBust(0); setSize(null); setDuration(null); setError(null); setWatching(false);
-  }
-  useEffect(() => {
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId));
-    esRef.current = es;
-
-    es.addEventListener("connected", () => setWatching(true));
-    es.addEventListener("change", (e) => {
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number };
-        if (typeof d.size === "number") setSize(d.size);
-      } catch { /* ignore */ }
-      setDuration(null);
-      setError(null);
-      setBust((b) => b + 1);
-    });
-    es.addEventListener("error", () => setWatching(false));
-    es.onerror = () => setWatching(false);
-
-    return () => {
-      es.close();
-      esRef.current = null;
-    };
-  }, [filePath, sourceSessionId]);
-
-  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined);
+  const { ext, src, watching, size, error, setError } = useMediaSource(props, () => setDuration(null));
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
@@ -196,64 +176,16 @@ export function AudioViewer({ filePath, cwd, sourceSessionId }: FileViewerProps)
   );
 }
 
-export function VideoViewer({ filePath, cwd, sourceSessionId }: FileViewerProps) {
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
-  const [size, setSize] = useState<number | null>(null);
+export function VideoViewer(props: FileViewerProps) {
+  const { filePath, cwd, sourceSessionId } = props;
   const [duration, setDuration] = useState<number | null>(null);
   const [videoSize, setVideoSize] = useState<{ w: number; h: number } | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-
-  const ext = getFileName(filePath).toLowerCase().split(".").pop() ?? "";
-
-  const sourceKey = `${filePath}\n${sourceSessionId ?? ""}`;
-  const [syncedKey, setSyncedKey] = useState(sourceKey);
-  if (syncedKey !== sourceKey) {
-    setSyncedKey(sourceKey);
-    setBust(0); setSize(null); setDuration(null); setVideoSize(null); setError(null); setWatching(false);
-  }
-  // A video is not read whole, so its size comes from the meta request; watch changes update it after.
-  useEffect(() => {
-    const controller = new AbortController();
-    fetch(getFileApiUrl(filePath, "meta", sourceSessionId), { cache: "no-store", signal: controller.signal })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((data: { size?: unknown } | null) => {
-        if (typeof data?.size === "number") setSize((current) => current ?? (data.size as number));
-      })
-      .catch(() => { /* the header simply omits the size */ });
-    return () => controller.abort();
-  }, [filePath, sourceSessionId]);
-  useEffect(() => {
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId));
-    esRef.current = es;
-
-    es.addEventListener("connected", () => setWatching(true));
-    es.addEventListener("change", (e) => {
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number };
-        if (typeof d.size === "number") setSize(d.size);
-      } catch { /* ignore */ }
-      setDuration(null);
-      setVideoSize(null);
-      setError(null);
-      setBust((b) => b + 1);
-    });
-    es.addEventListener("error", () => setWatching(false));
-    es.onerror = () => setWatching(false);
-
-    return () => {
-      es.close();
-      esRef.current = null;
-    };
-  }, [filePath, sourceSessionId]);
-
-  const src = getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined);
+  const { ext, src, watching, size: savedSize, error, setError } = useMediaSource(props, () => {
+    setDuration(null);
+    setVideoSize(null);
+  });
+  // A missing size does not prevent the player from loading its own metadata.
+  const { size } = useFileMeta(props, savedSize);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
@@ -302,71 +234,15 @@ export function VideoViewer({ filePath, cwd, sourceSessionId }: FileViewerProps)
   );
 }
 
-export function DocumentViewer({ filePath, cwd, sourceSessionId }: FileViewerProps) {
+export function DocumentViewer(props: FileViewerProps) {
+  const { filePath, cwd, sourceSessionId } = props;
   const { t } = useI18n();
-  const [watching, setWatching] = useState(false);
-  const [bust, setBust] = useState(0);
-  const [size, setSize] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const esRef = useRef<EventSource | null>(null);
-
-  const ext = getFileExt(filePath);
+  const { ext, src: previewUrl, watching, size: savedSize } = useMediaSource(props);
+  const { size, error: metaError } = useFileMeta(props, savedSize);
   const isPdf = ext === "pdf";
-  const previewUrl = isPdf
-    ? getFileApiUrl(filePath, "read", sourceSessionId, bust ? { v: bust } : undefined)
-    : getFileApiUrl(filePath, "preview", sourceSessionId, bust ? { v: bust } : undefined);
-
-  const sourceKey = `${filePath}\n${sourceSessionId ?? ""}`;
-  const [syncedKey, setSyncedKey] = useState(sourceKey);
-  if (syncedKey !== sourceKey) {
-    setSyncedKey(sourceKey);
-    setBust(0); setSize(null); setError(null); setWatching(false);
-  }
-  useEffect(() => {
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    fetch(getFileApiUrl(filePath, "meta", sourceSessionId))
-      .then((r) => r.json())
-      .then((d: { size?: number; error?: string }) => {
-        if (d.error) setError(d.error);
-        if (typeof d.size === "number") {
-          setSize(d.size);
-          if (!isPdf && d.size > DOCX_PREVIEW_MAX_BYTES) {
-            setError("DOCX too large for preview (>10MB)");
-          }
-        }
-      })
-      .catch((e) => setError(String(e)));
-
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId));
-    esRef.current = es;
-
-    es.addEventListener("connected", () => setWatching(true));
-    es.addEventListener("change", (e) => {
-      try {
-        const d = JSON.parse((e as MessageEvent).data) as { size?: number };
-        if (typeof d.size === "number") {
-          setSize(d.size);
-          if (!isPdf && d.size > DOCX_PREVIEW_MAX_BYTES) {
-            setError("DOCX too large for preview (>10MB)");
-            return;
-          }
-        }
-      } catch { /* ignore */ }
-      setError(null);
-      setBust((b) => b + 1);
-    });
-    es.addEventListener("error", () => setWatching(false));
-    es.onerror = () => setWatching(false);
-
-    return () => {
-      es.close();
-      esRef.current = null;
-    };
-  }, [filePath, isPdf, sourceSessionId]);
+  const error = !isPdf && size !== null && size > DOCX_PREVIEW_MAX_BYTES
+    ? "DOCX too large for preview (>10MB)"
+    : metaError;
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
@@ -382,6 +258,8 @@ export function DocumentViewer({ filePath, cwd, sourceSessionId }: FileViewerPro
           <div style={{ height: "100%", display: "flex", alignItems: "center", justifyContent: "center", padding: 24, color: "var(--danger)", fontSize: 13, textAlign: "center" }}>
             {error}
           </div>
+        ) : !isPdf && size === null ? (
+          <div role="status">{t("i18n.loading")}</div>
         ) : (
           <iframe
             key={previewUrl}

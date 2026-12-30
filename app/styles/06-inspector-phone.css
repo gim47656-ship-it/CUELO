@@ -299,12 +299,26 @@
 }
 
 .workspace-file-tabs {
+  display: flex;
   flex: none;
   min-inline-size: 0;
   block-size: 36px;
   overflow: hidden;
   border: 0;
   background: var(--bg-panel);
+}
+
+.workspace-file-tabs .file-tab-list {
+  min-inline-size: 0;
+  flex-basis: 0;
+  flex-grow: 1;
+}
+
+.workspace-file-project {
+  flex: none;
+  padding-inline: var(--seed-dimension-x3);
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .workspace-file-content {

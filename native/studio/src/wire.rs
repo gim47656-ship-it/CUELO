@@ -183,11 +183,20 @@ pub struct Message {
     pub text: String,
     #[serde(rename = "questionPreview")]
     pub question_preview: Option<String>,
+    #[serde(rename = "foldPreview")]
+    pub fold_preview: Option<Box<str>>,
     pub label: Option<String>,
     pub time: Option<String>,
     #[serde(default)]
     pub live: bool,
     pub detail: Option<String>,
+}
+
+impl Message {
+    pub fn foldable(&self) -> bool {
+        (self.role == Role::System && self.fold_preview.is_some())
+            || (matches!(self.role, Role::Tool | Role::Thinking) && self.text.len() > 260)
+    }
 }
 
 #[derive(Deserialize, PartialEq, Eq, Default, Clone, Copy)]
@@ -223,6 +232,8 @@ pub struct Completion {
     pub ticket: String,
     pub items: Vec<Suggestion>,
     pub notice: Option<String>,
+    #[serde(default)]
+    pub retry: bool,
 }
 
 #[derive(Deserialize)]
@@ -366,6 +377,11 @@ pub enum Action<'a> {
         quoted: bool,
         start: usize,
         end: usize,
+    },
+    #[serde(rename = "dismissFiles")]
+    DismissFiles {
+        key: &'a str,
+        ticket: &'a str,
     },
     Pick {
         key: &'a str,

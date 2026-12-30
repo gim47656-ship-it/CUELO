@@ -108,7 +108,6 @@ interface Props {
   /** Cancels one queued message; the rest of the queue and the running turn stay as they are. */
   onRemoveQueuedMessage?: (queue: "steering" | "followUp", text: string) => void;
   slashCommands?: SlashCommandInfo[];
-  slashCommandsLoading?: boolean;
   onLoadSlashCommands?: () => Promise<SlashCommandInfo[]> | SlashCommandInfo[];
   onBuiltinCommand?: (message: string) => Promise<BuiltinSlashCommandResult>;
   soundEnabled?: boolean;
@@ -141,7 +140,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   thinkingLevel, effectiveThinkingLevel, thinkingCeiling, onThinkingLevelChange, availableThinkingLevels, thinkingLevelMap,
   fastMode = null, fastModeBusy = false, onFastModeToggle,
   retryInfo, deliveryRows = [], inputHistory = [], onRecallQueue, onRemoveQueuedMessage,
-  slashCommands, slashCommandsLoading, onLoadSlashCommands,
+  slashCommands, onLoadSlashCommands,
   onBuiltinCommand,
   soundEnabled, onSoundToggle, onAudioUnlock,
   onPromptWithStreamingBehavior,
@@ -192,6 +191,9 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
   const lastCompositionEndAtRef = useRef(-Infinity);
   const valueRef = useRef(value);
   useLayoutEffect(() => { valueRef.current = value; });
+  // An async slash result owns neither edits made while it ran nor a remounted editor's draft.
+  const draftRevision = useRef(0);
+  useLayoutEffect(() => () => { draftRevision.current++; }, [value, attachedImages, attachedDocuments]);
   // 슈퍼모드는 이 입력창의 다음 일반 요청 하나에만 붙는다. 저장하지 않고, 다른 대화로 옮기면 꺼진다.
   const [superMode, setSuperMode] = useState(false);
   const [persistent, setPersistent] = useState<"openai" | "openai-codex">();
@@ -274,13 +276,14 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
     if (!action) return;
     onAudioUnlock?.();
     if (action === 1) {
+      const revision = draftRevision.current;
       const handled = await dispatchSlashSubmission(msg, slashCommands, onBuiltinCommand, prompt => {
         const literal = escapeLiteralMarker(prompt);
         if (mode === 0) return sendHoldingAttachments(documents, () => onSend(literal, images, documents));
         if (!onPromptWithStreamingBehavior) throw new Error("Cannot queue this command while the session is busy.");
         sendHoldingAttachments(documents, () => onPromptWithStreamingBehavior(literal, mode === 1 ? "steer" : "followUp", images, documents));
       }, setAttachmentError, Boolean(images || documents), onLoadSlashCommands);
-      if (handled) clearInput();
+      if (handled && draftRevision.current === revision) clearInput();
       return;
     }
     clearInput();
@@ -304,8 +307,11 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       elapsed: e.timeStamp - lastCompositionEndAtRef.current,
       history: historyMenuOpen, historyItem: Boolean(inputHistory[historyActiveIndex]),
       saved: savedPromptOpen && Boolean(savedPromptToken),
-      slash: slashMenuOpen && slashQuery !== null, slashItem: Boolean(displayedSlashCommands[slashActiveIndex]),
-      at: atMenuOpen && atQuery !== null, atItem: Boolean(atMatches[atActiveIndex]),
+      slash: slashMenuOpen && slashQuery !== null,
+      slashItem: Boolean(displayedSlashCommands[slashActiveIndex] || completion.commandsLoading || completion.retryCommands),
+      at: atMenuOpen && atQuery !== null,
+      // Enter and Tab belong to the open lookup until it has a definitive answer.
+      atItem: Boolean(atMatches[atActiveIndex] || completion.filePending || completion.retryFiles),
       hasHistory: inputHistory.length > 0, blank: !msg, streaming: isStreaming,
       abort: Boolean(onAbort), superMode, steer: Boolean(onSteer), follow: Boolean(onFollowUp),
     }, () => Boolean(savedPromptMenuRef.current?.handleKeyDown(e)));
@@ -321,11 +327,17 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
       case "slashRight": setSlashActiveIndex(getNextSlashIndex("right")); break;
       case "slashLeft": setSlashActiveIndex(getNextSlashIndex("left")); break;
       case "closeSlash": setSlashMenuOpen(false); break;
-      case "acceptSlash": applySlashCommand(displayedSlashCommands[slashActiveIndex]); break;
+      case "acceptSlash":
+        if (displayedSlashCommands[slashActiveIndex]) applySlashCommand(displayedSlashCommands[slashActiveIndex]);
+        else completion.retryCommands?.();
+        break;
       case "atDown": case "atUp":
         setAtActiveIndex(i => workbench().menu_index(i, atMatches.length, action === "atDown")); break;
       case "closeAt": setAtMenuOpen(false); break;
-      case "acceptAt": applyAtCompletion(atMatches[atActiveIndex]); break;
+      case "acceptAt":
+        if (atMatches[atActiveIndex]) applyAtCompletion(atMatches[atActiveIndex]);
+        else completion.retryFiles?.();
+        break;
       case "openHistory":
         setSlashMenuOpen(false);
         setAtMenuOpen(false);
@@ -551,7 +563,7 @@ export const ChatInput = forwardRef<ChatInputHandle, Props>(function ChatInput({
         requestTranscriptionPlan: attachments.requestTranscriptionPlan,
       }),
       composerAnchorRef: () => dom<"div">({ ref: composerAnchorRef, style: { position: "relative", minWidth: 0 } }),
-      completionMenus: () => widget(CompletionMenus, { completion, inputHistory, value, cwd, sessionTitle, slashCommandsLoading }),
+      completionMenus: () => widget(CompletionMenus, { completion, inputHistory, value, cwd, sessionTitle }),
       startPlace: () => startPlace,
       usageBand: () => usageBand,
       field: () => dom<"div">({

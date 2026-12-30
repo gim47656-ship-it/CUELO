@@ -3,24 +3,18 @@
 import { useEffect, useLayoutEffect, useState, useRef, useCallback } from "react";
 import { useTheme } from "@/hooks/useTheme";
 import { useI18n } from "@/hooks/useI18n";
-import type { GitFileDiffResponse } from "@/lib/git-types";
 import { getRelativeFilePath } from "@/lib/file-paths";
 import { buildAtMentionText, buildFileLineMentionText } from "@/lib/file-fuzzy";
 import { buildElementLocatorText, findStartTagLine, type PickedElement } from "@/lib/html-element-pick";
 import { HtmlElementPicker } from "../HtmlElementPicker";
 import { DiffView } from "./DiffView";
-import { formatSize, getFileApiUrl } from "./file-api";
+import { formatSize } from "./file-api";
+import { useTextFile } from "./useTextFile";
 import { FileHeader, MentionIcon, PICK_ICON, WRAP_ICON } from "./FileHeader";
+import { FileReadError } from "./FileReadError";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { getSelectedSourceLineRange, SourceView, type SelectedLineRange } from "./SourceView";
-import type { DisplayMode, FileData, FileViewerProps, FileViewState } from "./types";
-
-const DISPLAY_MODE_LABELS: Record<DisplayMode, string> = {
-  source: "Source",
-  preview: "Preview",
-  diff: "Diff",
-};
-
+import type { DisplayMode, FileViewerProps, FileViewState } from "./types";
 
 export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onMentionLines, onAtMention, onInsertText, gitRefreshKey, initialDisplayMode, lineRequest, viewStateStore, viewStateKey }: FileViewerProps) {
   const { isDark } = useTheme();
@@ -39,156 +33,34 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
   );
   const linkedSource = lineRequest !== undefined && dismissedLineRequestId !== lineRequest.id;
   const appliedLineRequestId = useRef(savedLineView?.requestId);
-  const [data, setData] = useState<(FileData & { sourceSessionId: FileViewerProps["sourceSessionId"] }) | null>(null);
-  const [gitDiff, setGitDiff] = useState<GitFileDiffResponse | null>(null);
-  const [gitDiffLoading, setGitDiffLoading] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [displayMode, setDisplayMode] = useState<DisplayMode>("source");
+  const { source, comparison, watching } = useTextFile({
+    filePath, cwd, sourceSessionId, gitRefreshKey,
+  });
+  const { data, lastError: error } = source;
+  const loading = source.loading && !data && !error;
+  const gitDiff = comparison.lastError ? null : comparison.data;
+  const isDeletedDiff = gitDiff?.status === "deleted";
+  const [chosenMode, setChosenMode] = useState<DisplayMode>();
   const [wrapLines, setWrapLines] = useState(false);
   // HTML 미리보기 「요소 지정」. 켜면 미리보기를 고르기 스크립트와 함께 다시 그린다.
   const [pickingElement, setPickingElement] = useState(false);
   const stopPicking = useCallback(() => setPickingElement(false), []);
-  const [watching, setWatching] = useState(false);
-  const esRef = useRef<EventSource | null>(null);
-  const gitDiffRequestRef = useRef(0);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [selectedLineRange, setSelectedLineRange] = useState<SelectedLineRange | null>(null);
 
-  const fetchContent = useCallback((filePath: string) => {
-    return fetch(getFileApiUrl(filePath, "read", sourceSessionId), {
-      headers: { "X-Cuelo-Preview-Origin": window.location.origin },
-    })
-      .then((r) => r.json())
-      .then((d: FileData & { error?: string }) => {
-        if (d.error) {
-          setError(d.error);
-          return null;
-        }
-        setError(null);
-        setData({ ...d, sourceSessionId });
-        return d;
-      })
-      .catch((e) => {
-        setError(String(e));
-        return null;
-      });
-  }, [sourceSessionId]);
-
-  const fetchGitDiff = useCallback(async (targetPath: string) => {
-    const requestId = ++gitDiffRequestRef.current;
-    setGitDiffLoading(true);
-    if (!cwd) {
-      setGitDiff(null);
-      setGitDiffLoading(false);
-      return;
-    }
-
-    try {
-      const params = new URLSearchParams({ cwd, path: targetPath });
-      const response = await fetch(`/api/git/diff?${params.toString()}`);
-      const next = await response.json() as GitFileDiffResponse & { error?: string };
-      if (requestId !== gitDiffRequestRef.current) return;
-      setGitDiff(response.ok && next.supported && typeof next.patch === "string" ? next : null);
-    } catch {
-      if (requestId === gitDiffRequestRef.current) setGitDiff(null);
-    } finally {
-      if (requestId === gitDiffRequestRef.current) setGitDiffLoading(false);
-    }
-  }, [cwd]);
-
-  // Initial load + SSE watch setup
-  useEffect(() => {
-    setLoading(true);
-    setError(null);
-    setData(null);
-    setGitDiff(null);
-    setDisplayMode("source");
-    setWrapLines(false);
-    setWatching(false);
-
-    if (esRef.current) {
-      esRef.current.close();
-      esRef.current = null;
-    }
-
-    fetchContent(filePath).finally(() => setLoading(false));
-
-    // Set up SSE watch
-    const es = new EventSource(getFileApiUrl(filePath, "watch", sourceSessionId));
-    esRef.current = es;
-
-    es.addEventListener("connected", () => {
-      setWatching(true);
-    });
-
-    es.addEventListener("change", () => {
-      void fetchContent(filePath);
-      void fetchGitDiff(filePath);
-    });
-
-    es.addEventListener("error", () => {
-      setWatching(false);
-    });
-
-    es.onerror = () => {
-      setWatching(false);
-    };
-
-    return () => {
-      es.close();
-      esRef.current = null;
-    };
-  }, [filePath, fetchContent, fetchGitDiff, sourceSessionId]);
-
-  useEffect(() => {
-    void fetchGitDiff(filePath);
-  }, [fetchGitDiff, filePath, gitRefreshKey]);
-
-  useEffect(() => {
-    // HTML gets the same rendered-first treatment as markdown: a generated page
-    // is usually more useful viewed than read as source. Both have a preview
-    // mode already; the source tab stays one click away. A mode the user picked
-    // for this tab wins over that default; a remembered diff waits for the diff.
-    const previewable = data?.language === "markdown" || data?.language === "html";
-    if (rememberedMode) {
-      if (rememberedMode === "preview" && previewable) setDisplayMode("preview");
-      return;
-    }
-    if (previewable && initialDisplayMode !== "diff") {
-      setDisplayMode("preview");
-    }
-  }, [data?.language, initialDisplayMode, rememberedMode]);
-
-  const hasGitDiff = gitDiff?.supported === true && typeof gitDiff.patch === "string";
-  const isDeletedDiff = hasGitDiff && gitDiff.status === "deleted";
-  const effectiveDisplayMode = isDeletedDiff ? "diff" : linkedSource ? "source" : displayMode;
-
-  useEffect(() => {
-    if (!hasGitDiff && displayMode === "diff") setDisplayMode("source");
-  }, [displayMode, hasGitDiff]);
-
-  useEffect(() => {
-    if (!isDeletedDiff || !esRef.current) return;
-    esRef.current.close();
-    esRef.current = null;
-    setWatching(false);
-  }, [isDeletedDiff]);
-
-  // Opened from the Changes list (initialDisplayMode === "diff"): switch to the
-  // diff view once the git diff has resolved. We do this after the diff loads
-  // rather than at mount so files without a diff never flash an empty diff view.
-  const autoDiffAppliedRef = useRef(false);
-  useEffect(() => {
-    autoDiffAppliedRef.current = false;
-  }, [filePath]);
-  useEffect(() => {
-    const wantsDiff = rememberedMode ? rememberedMode === "diff" : initialDisplayMode === "diff";
-    if (wantsDiff && hasGitDiff && !autoDiffAppliedRef.current) {
-      autoDiffAppliedRef.current = true;
-      setDisplayMode("diff");
-    }
-  }, [initialDisplayMode, hasGitDiff, rememberedMode]);
+  const language = data?.language ?? "text";
+  const isHtml = language === "html";
+  const isMarkdown = language === "markdown";
+  const hasPreview = isHtml || isMarkdown;
+  const baseMode = rememberedMode ?? initialDisplayMode ?? (hasPreview ? "preview" : "source");
+  const hasGitDiff = !!gitDiff;
+  // Wait for a real patch before switching. Once the patch disappears, stay on source
+  // even if a later save produces another diff while the user is reading.
+  if (!chosenMode && baseMode === "diff" && hasGitDiff) setChosenMode("diff");
+  if (chosenMode === "diff" && !hasGitDiff && !comparison.loading && !comparison.lastError) setChosenMode("source");
+  const displayMode = chosenMode ?? (baseMode === "preview" && hasPreview ? "preview" : "source");
+  const showSource = linkedSource || (displayMode === "diff" && !hasGitDiff);
+  const effectiveDisplayMode = isDeletedDiff ? "diff" : showSource ? "source" : displayMode;
 
   // 이 탭에서 읽던 자리로 돌아간다. 기억한 보기가 적용된 뒤 한 번만 맞춘다.
   const scrollRestoredRef = useRef(false);
@@ -216,7 +88,7 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
   // Decorate the committed rows without re-running the memoized syntax highlighter.
   useLayoutEffect(() => {
     if (!lineRequest || loading || error || effectiveDisplayMode !== "source") return;
-    if (!data || data.sourceSessionId !== sourceSessionId) return;
+    if (!data) return;
     const content = contentRef.current;
     const code = content?.querySelector(".file-source-view > code");
     if (!content || !code) return;
@@ -254,7 +126,7 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
         rows[index]?.removeAttribute("data-line-link-highlight");
       }
     };
-  }, [data, effectiveDisplayMode, error, lineRequest, loading, rememberViewState, sourceSessionId]);
+  }, [data, effectiveDisplayMode, error, lineRequest, loading, rememberViewState]);
 
   useEffect(() => {
     const updateSelectedLineRange = () => {
@@ -306,7 +178,7 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
   }, [effectiveDisplayMode, mentionLineRange, onMentionLines]);
 
   // 불러오는 동안·실패해도 머리줄은 남아 무엇을 보고 있는지와 넓게 보기 토글이 그대로 있다.
-  if (loading || (initialDisplayMode === "diff" && gitDiffLoading && !data)) {
+  if (loading || (initialDisplayMode === "diff" && comparison.loading && !data && !comparison.lastError)) {
     return (
       <div className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
         <FileHeader filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} meta={t("i18n.loading")} watching={null} downloadable={false} />
@@ -319,24 +191,17 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
 
   if (error && !isDeletedDiff) {
     return (
-      <div className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
-        <FileHeader filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} meta={error} watching={null} downloadable={false} />
-        <div role="alert" style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--danger)", fontSize: 13 }}>
-          {error}
-        </div>
+      <div className="file-viewer-shell" tabIndex={-1} style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+        <FileHeader filePath={filePath} cwd={cwd} sourceSessionId={sourceSessionId} meta={error.message} watching={null} downloadable={false} />
+        <FileReadError label={t("files.sourceLoadFailed")} request={source} />
       </div>
     );
   }
 
   if (!data && !isDeletedDiff) return null;
 
-  const language = data?.language ?? "text";
   const content = data?.content ?? "";
-  const isHtml = language === "html";
-  const isMarkdown = language === "markdown";
-  const hasPreview = isHtml || isMarkdown;
   const lines = content.split("\n");
-  const baseMode = rememberedMode ?? initialDisplayMode ?? (hasPreview ? "preview" : "source");
   const displayModes: DisplayMode[] = isDeletedDiff
     ? ["diff"]
     : [
@@ -363,7 +228,7 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
   };
 
   return (
-    <div className="file-viewer-shell" style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+    <div className="file-viewer-shell" tabIndex={-1} style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
       <FileHeader
         filePath={filePath}
         cwd={cwd}
@@ -376,12 +241,12 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
           value: effectiveDisplayMode,
           options: displayModes.map((mode) => ({
             value: mode,
-            label: DISPLAY_MODE_LABELS[mode],
+            label: t(`i18n.${mode}`),
             title: mode === "diff" ? t("i18n.compareHead") : undefined,
           })),
           onChange: (mode) => {
             setDismissedLineRequestId(lineRequest?.id);
-            setDisplayMode(mode);
+            setChosenMode(mode);
             setPickingElement(false);
             rememberViewState({
               mode,
@@ -390,7 +255,7 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
           },
         }}
         actions={[
-          ...(onAtMention || onMentionLines ? [{
+          ...(!isDeletedDiff && (onAtMention || onMentionLines) ? [{
             id: "mention",
             label: t("files.mention"),
             icon: <MentionIcon />,
@@ -420,6 +285,7 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
           }] : []),
         ]}
       />
+      <FileReadError label={t("files.diffLoadFailed")} request={comparison} />
 
       {/* Content area */}
       <div
@@ -436,8 +302,8 @@ export function TextFileViewer({ filePath, cwd, sourceSessionId, onOpenFile, onM
           }
         }}
       >
-        {effectiveDisplayMode === "diff" && hasGitDiff ? (
-          <DiffView patch={gitDiff.patch!} />
+        {effectiveDisplayMode === "diff" && gitDiff ? (
+          <DiffView patch={gitDiff.patch} />
         ) : isHtml && effectiveDisplayMode === "preview" ? (
           <HtmlElementPicker
             content={data?.preview ?? content}

@@ -313,7 +313,7 @@ impl Workspace {
     }
 
     pub fn open_panel(&mut self, panel: Panel, tx: &mut Tx) {
-        self.picker = None;
+        self.dismiss_picker();
         let previous = self.panel;
         self.panel = if previous == panel {
             Panel::Session
@@ -896,9 +896,6 @@ impl Workspace {
     }
 
     pub fn folded(&self, index: usize) -> bool {
-        let row = &self.data.messages[index];
-        matches!(row.role, Role::Thinking | Role::Tool)
-            && row.text.len() > 260
-            && !self.expanded.contains(&index)
+        self.data.messages[index].foldable() && !self.expanded.contains(&index)
     }
 }

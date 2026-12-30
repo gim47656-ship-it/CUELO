@@ -158,15 +158,21 @@ pub(super) fn suggestions(s: &Workspace, p: Paint) -> Option<El> {
                 name
             }
         });
-    panel = panel.child(
-        row()
-            .w_full()
-            .center_y()
-            .gap(8.)
-            .px(6.)
-            .child(line(hint, CAPTION, p.muted).grow(1.))
-            .child(line(&count.to_string(), CAPTION, p.muted)),
-    );
+    let mut header = row()
+        .w_full()
+        .center_y()
+        .gap(8.)
+        .px(6.)
+        .child(line(hint, CAPTION, p.muted).grow(1.).shrink().min_w(0.));
+    if response.retry {
+        header = header.child(
+            button("retry-suggestions", s.tr("다시 시도", "Try again"), p)
+                .on_press(Workspace::retry_suggestions),
+        );
+    } else {
+        header = header.child(line(&count.to_string(), CAPTION, p.muted));
+    }
+    panel = panel.child(header);
     if count > 0 {
         let available = if s.data.question.is_some() {
             p.height * 0.16

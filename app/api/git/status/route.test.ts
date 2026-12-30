@@ -7,6 +7,7 @@ import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
 import { allowFileRoot } from "@/lib/file-access";
 import { NextRequest } from "next/server";
 import { GET } from "./route";
+import { GET as getDiff } from "../diff/route";
 
 const root = mkdtempSync(join(tmpdir(), "cuelo-git-status-"));
 const previousAgentDir = getAgentDir();
@@ -57,3 +58,17 @@ test("a repository without a first commit reports staged and untracked added lin
   expect(result.status).toBe(200);
   expect(result.body).toMatchObject({ additions: 4, deletions: 0 });
 });
+
+for (const [name, handler] of [["status", GET], ["diff", getDiff]] as const) {
+  test(`cancelled git/${name} returns 499 with no body, not a result or a server error`, async () => {
+    const url = new URL(`http://127.0.0.1:30141/api/git/${name}`);
+    url.searchParams.set("cwd", root);
+    if (name === "diff") url.searchParams.set("path", join(root, "sample.ts"));
+    const controller = new AbortController();
+    const pending = handler(new NextRequest(url, { signal: controller.signal }));
+    controller.abort();
+    const response = await pending;
+    expect(response.status).toBe(499);
+    expect(await response.text()).toBe("");
+  });
+}

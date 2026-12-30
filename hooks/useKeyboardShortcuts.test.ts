@@ -40,6 +40,22 @@ test("Escape belongs to the top layer, then a dialog/editor, then a running agen
   assert.deepEqual(actions, ["dismiss", "dismiss", "dismiss", "abort"]);
 });
 
+test("Tab out of a key-capturing dialog does not expose background commands or abort", () => {
+  const actions: string[] = [];
+  registerAbortHandler(() => actions.push("abort"));
+  const options = { dockActions: { changes: () => actions.push("files") } };
+  const dialog = document.body.appendChild(document.createElement("dialog"));
+  dialog.setAttribute("data-capture-keys", "");
+  dialog.showModal();
+  const chord = { key: "g", code: "KeyG", altKey: true };
+  dispatch(document.body, chord, options);
+  dispatch(document.body, { key: "Escape" }, options);
+  assert.deepEqual(actions, []);
+  dialog.close();
+  dispatch(document.body, chord, options);
+  assert.deepEqual(actions, ["files"]);
+});
+
 test("Korean Alt keys work only in the composer, never in a terminal or during composition", () => {
   const input = document.body.appendChild(document.createElement("textarea"));
   const chord = { key: "ㅓ", code: "KeyJ", altKey: true };
@@ -55,4 +71,30 @@ test("Korean Alt keys work only in the composer, never in a terminal or during c
   assert.equal(dispatch(input, chord, options), false);
   assert.equal(dispatch(input, { key: "k", metaKey: true }, options), false);
   assert.deepEqual(actions, ["previous"]);
+});
+
+test("the Studio project shortcut leaves text entry, native commands and open prompts alone", () => {
+  const studio = document.body.appendChild(document.createElement("div"));
+  studio.className = "studio-application";
+  const composer = studio.appendChild(document.createElement("textarea"));
+  composer.dataset.ru = "composer";
+  const actions: string[] = [];
+  const options = { dockActions: { changes: () => actions.push("files") } };
+  const chord = { key: "ㅎ", code: "KeyG", altKey: true };
+  assert.equal(dispatch(composer, chord, options), true);
+  assert.equal(dispatch(composer, { ...chord, repeat: true }, options), true);
+  assert.equal(dispatch(composer, { ...chord, modifierAltGraph: true }, options), false);
+  assert.equal(dispatch(composer, { ...chord, isComposing: true }, options), false);
+  assert.equal(dispatch(composer, { key: "k", ctrlKey: true }, options), false);
+  assert.equal(dispatch(composer, { key: "j", altKey: true }, options), false);
+  assert.equal(dispatch(studio.appendChild(document.createElement("input")), chord, options), false);
+  const layer = studio.appendChild(document.createElement("div"));
+  for (const key of ["actions", "completion", "question"]) {
+    layer.dataset.ru = key;
+    assert.equal(dispatch(composer, chord, options), false);
+    assert.equal(dispatch(document.body, chord, options), false);
+  }
+  layer.remove();
+  assert.equal(dispatch(document.body, { ...chord, key: "g" }, options), true);
+  assert.deepEqual(actions, ["files", "files"]);
 });

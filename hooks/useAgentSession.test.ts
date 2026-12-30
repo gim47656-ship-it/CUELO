@@ -1636,6 +1636,7 @@ function createNewSessionFixture(t: TestContext, options: Partial<Omit<AgentSess
     if (body.type === "set_thinking_ceiling") await fixture.ceilingHook(body.ceiling);
     const replaced = await fixture.commandHook({ url: String(input), ...body });
     if (replaced) return replaced;
+    if (body.type === "get_commands") return json({ success: true, data: { commands: [] } });
     return json({ success: true, data: body.type === "get_tools" ? [] : null });
   }) as unknown as typeof fetch;
   const composer = { restoreSubmission: (_text: string, _images?: unknown, _documents?: unknown, key?: string) => {
@@ -1888,6 +1889,42 @@ test("상한 적용이 남은 세션에서는 내장 슬래시 명령도 상한�
   assert.deepEqual(f.kinds(), ["ensure_session", "ceiling:high"]);
   await f.hook.handleBuiltinSlashCommand("/session").catch(() => {});
   assert.deepEqual(f.kinds().slice(0, 3), ["ensure_session", "ceiling:high", "ceiling:high"], "내장 명령이 미완 상한을 우회하지 못한다");
+});
+
+test("/copy does not write or offer a late answer after a newer copy or a session switch", async t => {
+  const selected: string[] = [];
+  const f = createNewSessionFixture(t, { onCopyBlocked: text => { selected.push(text); return true; } });
+  const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const writes: string[] = [];
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+    async writeText(text: string) { writes.push(text); throw new DOMException("Denied", "NotAllowedError"); },
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(navigator, "clipboard", previous);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  });
+  const old = deferred();
+  const other = deferred();
+  let reads = 0;
+  f.commandHook = async body => {
+    if (body.type !== "get_last_assistant_text") return;
+    const answer = ++reads;
+    if (answer === 1) await old.promise;
+    if (answer === 3) await other.promise;
+    return Response.json({ success: true, data: { text: `answer ${answer}` } });
+  };
+  const first = f.hook.handleBuiltinSlashCommand("/copy");
+  await until(() => reads === 1);
+  assert.deepEqual(await f.hook.handleBuiltinSlashCommand("/copy"), { handled: true });
+  old.resolve();
+  await first;
+  const third = f.hook.handleBuiltinSlashCommand("/copy");
+  await until(() => reads === 3);
+  f.hook.sessionIdRef.current = "another";
+  other.resolve();
+  await third;
+  assert.deepEqual(writes, ["answer 2"]);
+  assert.deepEqual(selected, ["answer 2"]);
 });
 
 // Fast 번개: 값은 그 세션·모델의 것으로만 보이고, 읽는 사이 대상이 바뀌면 옛 값을 뒤집어 쓰지 않는다.

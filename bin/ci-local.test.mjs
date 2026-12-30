@@ -62,7 +62,7 @@ test("shards cover every core test file exactly once and reject malformed specs"
   for (const bad of ["0/2", "3/2", "1/0", "1-2", "a/b", "1/2/3"]) assert.throws(() => parseShard(bad), /CUELO_CI_SHARD/);
 });
 
-test("app tests keep the low-memory and small-host serial paths", () => {
+test("low-memory and small hosts avoid isolating every app file", () => {
   assert.deepEqual(appTestFlags(12, 11.99), []);
   assert.deepEqual(appTestFlags(7, 32), []);
   assert.deepEqual(appTestFlags(8, 12), ["--parallel=2"]);
@@ -83,10 +83,10 @@ test("app gates block tests on failure and the candidate runs every file once ac
     if (name === "test") require("node:fs").writeFileSync("args", process.argv.slice(3).join(" "));
     if (process.env.FAIL_CHECKS.split(",").includes(name)) process.exit(name === "lint" ? 22 : 21);
   `);
-  const run = (gib, failures, shard) => {
+  const run = (gib, failures, shard, cores = 8, job = "") => {
     writeFileSync(calls, "");
-    return runApp({ ...process.env, GITHUB_ACTIONS: "false", FAIL_CHECKS: failures }, new AbortController().signal,
-      { cwd: dir, cores: 8, gib }, shard && parseShard(shard));
+    return runApp({ ...process.env, GITHUB_ACTIONS: String(!!job), GITHUB_JOB: job, FAIL_CHECKS: failures }, new AbortController().signal,
+      { cwd: dir, cores, gib }, shard && parseShard(shard));
   };
   const steps = () => readFileSync(calls, "utf8").trim().split("\n");
   await assert.rejects(run(11, "typecheck"), /typecheck: exit 21/);
@@ -100,7 +100,13 @@ test("app gates block tests on failure and the candidate runs every file once ac
   await run(12, "");
   assert.equal(steps().at(-1), "test");
   assert.deepEqual(steps().sort(), ["lint", "test", "typecheck"]);
-  // Across the shards each check runs on exactly one runner and every shard tests its own part.
+  // A gate failure still stops both test processes. Low memory retains one process.
+  await assert.rejects(run(12, "typecheck,lint", undefined, 4), /typecheck: exit 21; bun run lint: exit 22/);
+  assert.deepEqual(steps().sort(), ["lint", "typecheck"]);
+  await run(11, "", undefined, 4);
+  assert.equal(steps().at(-1), "test");
+  assert.equal(readFileSync(join(dir, "args"), "utf8"), "--timeout=60000");
+  // A run without the public build job still covers both gates across its shards.
   for (const [shard, expected] of [["1/3", ["test"]], ["2/3", ["typecheck", "test"]], ["3/3", ["lint", "test"]],
     ["1/2", ["lint", "test"]], ["2/2", ["typecheck", "test"]], ["1/1", ["typecheck", "lint", "test"]]]) {
     await run(11, "", shard);
@@ -112,6 +118,14 @@ test("app gates block tests on failure and the candidate runs every file once ac
   await assert.rejects(run(11, "typecheck", "2/3"), /typecheck: exit 21/);
   assert.deepEqual(steps(), ["typecheck"]);
   await assert.rejects(run(11, "lint", "3/3"), /lint: exit 22/);
+  assert.deepEqual(steps(), ["lint"]);
+
+  for (const [shard, expected] of [["1/3", ["test"]], ["2/3", ["typecheck", "test"]], ["3/3", ["test"]]]) {
+    await run(7, "", shard, 2, "verify-linux");
+    assert.deepEqual(steps(), expected, shard);
+    assert.equal(readFileSync(join(dir, "args"), "utf8"), `--isolate --shard=${shard}`);
+  }
+  await assert.rejects(run(7, "lint", "3/3", 2, "candidate"), /lint: exit 22/);
   assert.deepEqual(steps(), ["lint"]);
 
   // Only the two known Git files move. New siblings and nested names stay with the SDK.
@@ -131,15 +145,26 @@ test("app gates block tests on failure and the candidate runs every file once ac
   }
   const candidate = (failures) => runApp({ ...process.env, GITHUB_ACTIONS: "true", FAIL_CHECKS: failures },
     new AbortController().signal, { cwd: dir, cores: 2, gib: 7 });
+  const checkFiles = (records, split) => {
+    assert.deepEqual(records.map(line => line.split(" ")[0]).sort(), [...files].sort());
+    const workers = Object.fromEntries(records.map(line => line.split(" ")));
+    for (const file of waits) assert.equal(workers[file], workers["security-audit/b"], file);
+    for (const file of serial) assert.equal(workers[file], workers.d, file);
+    if (split) assert.notEqual(workers.d, workers["security-audit/b"]);
+    else assert.equal(workers.d, workers["security-audit/b"]);
+  };
+  let available = 12;
+  writeFileSync(calls, "");
+  await runApp({ ...process.env, GITHUB_ACTIONS: "false", FAIL_CHECKS: "" }, new AbortController().signal,
+    { cwd: dir, cores: 4, get gib() { return available--; } });
+  checkFiles(steps().slice(2), false);
+  await run(12, "", undefined, 4);
+  checkFiles(steps().slice(2), true);
   writeFileSync(calls, "");
   await candidate("");
   const [typecheck, lint, ...records] = steps();
   assert.deepEqual([typecheck, lint], ["typecheck", "lint"]);
-  assert.deepEqual(records.map(line => line.split(" ")[0]).sort(), files.sort());
-  const workers = Object.fromEntries(records.map(line => line.split(" ")));
-  for (const file of waits) assert.equal(workers[file], workers["security-audit/b"], file);
-  for (const file of serial) assert.equal(workers[file], workers.d, file);
-  assert.notEqual(workers.d, workers["security-audit/b"]);
+  checkFiles(records, true);
   await assert.rejects(candidate("session-worktree/index"), /^Error: bun test --isolate .*: exit 1$/);
   await assert.rejects(candidate("session-worktree/runtime"), /^Error: bun run test .*: exit 1$/);
   await assert.rejects(candidate("session-worktree/runtime,session-worktree/maintenance"),
@@ -187,7 +212,8 @@ test("shared memory limits nested workers without changing extension coverage", 
   for (const [cores, gib, extensions, core] of [
     [16, 6.99, 1, 2], [16, 7, 3, 3], [16, 9.99, 3, 3], [16, 10, 4, 4], [16, 12, 4, 5], [16, 15.99, 4, 5], [16, 16, 6, 5], [16, 20, 6, 8],
     [12, 9.99, 3, 3], [12, 10, 4, 4], [12, 12, 4, 5], [12, 20, 4, 6],
-    [8, 6.99, 1, 2], [8, 10, 2, 3], [8, 19.99, 2, 3], [4, 16, 1, 2], [1, 16, 1, 1],
+    [8, 6.99, 1, 2], [8, 10, 2, 3], [8, 19.99, 2, 3],
+    [7, 20, 2, 3], [4, 11.99, 1, 2], [4, 12, 2, 2], [4, 16, 2, 2], [3, 32, 1, 1], [1, 16, 1, 1],
   ]) {
     const width = harnessWidth(cores, gib);
     assert.deepEqual(width, { extensions, core });

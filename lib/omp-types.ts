@@ -35,7 +35,8 @@ export interface RestoredQueuedMessage {
   images?: OmpImageContent[];
 }
 
-export type SlashCommandSource = "builtin" | "extension" | "prompt" | "skill" | "custom" | "mcp_prompt" | "file";
+export const SLASH_SOURCES = ["builtin", "extension", "custom", "mcp_prompt", "prompt", "file", "skill"] as const;
+export type SlashCommandSource = typeof SLASH_SOURCES[number];
 
 export interface SlashCommandInfo {
   name: string;
@@ -80,6 +81,8 @@ export interface SessionStatsInfo {
     cacheWrite: number;
     total: number;
   };
+  /** Calls excluded from token totals because no usable counts were recorded. */
+  tokensMissingCalls?: number;
   cost: number;
   contextUsage?: ContextUsage;
   /** Estimated active time across all entries in the session file. */

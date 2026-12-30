@@ -81,7 +81,7 @@ function accountKey(provider: string, credentialId: number): string {
  * 부른다 — 폴러를 새로 만들지 않는다.
  */
 export function syncAccountLabels(reports: readonly UsageReport[] = []): void {
-  // 폴러는 60초마다 새 배열을 준다. 배열이 새것이라는 사실은 계정이 달라졌다는 뜻이 아니므로,
+  // 폴러가 새 배열을 줘도 계정이 달라졌다는 뜻은 아니므로,
   // 이름을 정하는 값만 모아 비교한다. 같으면 아무도 다시 그리지 않는다.
   const signature = reports
     .map((report) => [

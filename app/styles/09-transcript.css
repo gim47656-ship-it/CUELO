@@ -44,14 +44,72 @@
   font-size: var(--readout-size) !important;
 }
 
-.message-assistant > div:last-child button,
-.message-user > div:last-child button {
-  border-radius: var(--radius-control) !important;
+.message-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  max-inline-size: 100%;
+  gap: 8px;
+  margin-block-start: 4px;
 }
 
-.message-assistant > div:last-child button:hover,
-.message-user > div:last-child button:hover {
-  background: var(--bg-hover) !important;
+.message-user > .message-meta {
+  justify-content: flex-end;
+  gap: 6px;
+  margin-block-start: 3px;
+}
+
+.message-meta > div {
+  display: flex;
+  gap: 3px;
+}
+
+.message-meta button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 22px;
+  max-inline-size: 100%;
+  padding: 3px 8px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: none;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.message-meta button[aria-expanded="true"] {
+  color: var(--text-muted);
+  white-space: normal;
+  text-align: start;
+}
+
+.message-meta button:disabled {
+  color: var(--accent);
+  cursor: not-allowed;
+}
+
+/* Only hide idle actions if every pointing device can hover. Keep their space. */
+@media (hover: hover) and (not (any-pointer: coarse)) {
+  :is(.message-user, .message-assistant:not(.is-streaming)):not(:hover, :focus-within)
+    > .message-meta:not([aria-busy="true"]) button:not([aria-expanded="true"]) {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .message-meta button {
+    transition: opacity 0.12s, color 0.12s;
+  }
+}
+
+.message-meta button:hover:not(:focus-visible, :disabled) {
+  background: var(--bg-hover);
   color: var(--text) !important;
 }
 

@@ -48,6 +48,8 @@ test("Claude needs a mapped seat and shared headroom, not a model bucket", () =>
   expect(check(codex(0), claude(90, 2))).toBeNull();
   expect(candidate(fable)).toBeNull();
   expect(candidate(fable, meter("7d", 29))).toBeNull();
+  expect(candidate(meter("7d", 110))).toBeNull();
+  expect(candidate(meter("7d", 60), meter("5h", 110))).toBeNull();
   expect(candidate(fable, meter("7d", 60))?.left).toBe(60);
   expect(candidate(meter("7d", 30), meter("5h", 15))?.left).toBe(30);
   expect(candidate(meter("7d", 90), meter("5h", 14))).toBeNull();

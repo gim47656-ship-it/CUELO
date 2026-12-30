@@ -1,4 +1,5 @@
 import { limitExhausted, type UsageLimit, type UsageReport } from "@/lib/hanse-resource-client";
+import { usedFraction } from "@/lib/usage-window";
 
 /**
  * Pure rules behind the composer usage band: which session numbers exist and which provider account
@@ -83,7 +84,7 @@ export function sessionUsageReport(
 }
 
 export interface WindowRemaining {
-  /** Whole percent left, 0-100: 100 minus the rounded used percent the sidebar shows. */
+  /** Whole percent left, 0–100. An exhausted window has no capacity even if its meter lags. */
   percent: number;
   limit: UsageLimit;
 }
@@ -111,19 +112,14 @@ export function hasAccountFiveHour(report: UsageReport): boolean {
 }
 
 function remainingOf(limits: readonly UsageLimit[], windowId: "5h" | "7d"): WindowRemaining | null {
-  const matches = limits.filter((limit) => {
-    const used = limit.amount?.usedFraction;
-    // Account-wide meters only: tier- or model-scoped ones (Opus weekly, Codex Spark) cap one family.
-    return ((typeof used === "number" && Number.isFinite(used)) || limitExhausted(limit))
-      && accountWindow(limit, windowId);
-  });
+  const matches = limits.filter(limit => accountWindow(limit, windowId)
+    && (usedFraction(limit) !== null || limitExhausted(limit)));
   const shared = matches.filter((limit) => limit.scope?.shared === true);
   const pick = matches.length === 1 ? matches[0] : shared.length === 1 ? shared[0] : null;
   if (!pick) return null;
-  const used = pick.amount?.usedFraction;
-  // A status-only exhausted meter has no remaining capacity.
-  const usedPercent = typeof used === "number" && Number.isFinite(used) ? Math.round(used * 100) : 100;
-  return { percent: Math.min(100, Math.max(0, 100 - usedPercent)), limit: pick };
+  if (limitExhausted(pick)) return { percent: 0, limit: pick };
+  const used = usedFraction(pick);
+  return used === null ? null : { percent: Math.max(0, 100 - Math.round(used * 100)), limit: pick };
 }
 
 /** 5-hour and weekly remaining of one account report; a window the report lacks is `null`. */

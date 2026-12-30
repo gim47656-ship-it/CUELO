@@ -8,6 +8,7 @@ const {
   isBunVersionSupported,
   isNodeVersionSupported,
   resolveBunPath,
+  shellEnvBaseline,
   withLoopbackNoProxy,
   // eslint-disable-next-line @typescript-eslint/no-require-imports
 } = require("./runtime");
@@ -207,8 +208,7 @@ function startServer() {
       // Preserve the directory from which `cuelo` was launched so relative
       // project paths in the browser resolve against the user's shell cwd.
       CUELO_LAUNCH_CWD: process.cwd(),
-      // Preserve the same child-shell environment boundary as the dev server.
-      CUELO_SHELL_ENV_BASELINE: JSON.stringify({ NODE_ENV: process.env.NODE_ENV, PORT: process.env.PORT }),
+      CUELO_SHELL_ENV_BASELINE: shellEnvBaseline(process.env),
     }),
   });
   // Forward service shutdown so streams and SDK sessions can drain.

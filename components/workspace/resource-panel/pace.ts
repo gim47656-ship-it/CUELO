@@ -3,14 +3,13 @@ import type { Pace } from "./types";
 
 export const DAY_MS = 86_400_000;
 
-export function paceOf(limit: UsageLimit, now: number): Pace | null {
+export function paceOf(limit: UsageLimit, now: number, leftPct: number): Pace | null {
   const window = limit.window;
   const usedFraction = limit.amount?.usedFraction;
   if (!window?.resetsAt || typeof usedFraction !== "number") return null;
 
   const remainingMs = Math.max(0, window.resetsAt - now);
   const usedPct = usedFraction * 100;
-  const leftPct = Math.max(0, 100 - usedPct);
   if (!window.durationMs) {
     const remainingDays = remainingMs / DAY_MS;
     return {

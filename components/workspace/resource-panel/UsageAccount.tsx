@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { accountIdentities, limitExhausted, providerDisplayName, type AccountIdentity, type ResetRecommendation, type UsageReport } from "@/lib/hanse-resource-client";
+import { visibleUsageLimits } from "@/lib/usage-window";
 import { ProviderIcon } from "../../models-config/LazyProviderIcon";
 import type { CredentialActionKind, CredentialFeedback, Translate } from "./types";
 import { buttonClass, groupClass, classNames } from "./styles";
@@ -139,7 +140,8 @@ export function UsageAccount({
     // 펼침을 닫으면 원문은 다시 가린다. 노출 상태는 어디에도 저장하지 않는다.
     if (!next) setRevealed(false);
   };
-  const nextReset = (report.limits ?? []).reduce<number | null>((soonest, limit) => {
+  const limits = visibleUsageLimits(report);
+  const nextReset = limits.reduce<number | null>((soonest, limit) => {
     const at = limit.window?.resetsAt;
     if (typeof at !== "number" || at <= now) return soonest;
     return soonest == null || at < soonest ? at : soonest;
@@ -237,11 +239,11 @@ export function UsageAccount({
             </span>
           </div>
         ) : null}
-        {(report.limits ?? []).map((limit) => (
+        {limits.map((limit) => (
           <UsageMeter key={limit.id} limit={limit} now={now} detailed={detailsOpen} />
         ))}
       </div>
-      {(report.limits ?? []).length > 0 || who.raw ? (
+      {limits.length > 0 || who.raw ? (
         <button
           type="button"
           className="resource-account-more"

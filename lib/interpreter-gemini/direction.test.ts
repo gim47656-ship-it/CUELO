@@ -227,6 +227,7 @@ test("provider text separates late output and a new quiet utterance across final
   const standbyRows = new Map<number, GeminiTurn>();
   let standbyId = 0;
   const standby = new GeminiDirection("ja", "ko", () => ++standbyId, (turn) => standbyRows.set(turn.id, turn), noop, noop);
+  jest.useFakeTimers();
   try {
     channel.sentAudio(100, true);
     channel.receive(original("이거 하나에 얼마예요?"), false, 200);
@@ -235,7 +236,10 @@ test("provider text separates late output and a new quiet utterance across final
     delayed.sentAudio(100, true);
     delayed.receive({ outputTranscription: { text: "おはよう。" } }, false, 200);
     standby.sentAudio(100, true); // First acoustic segment produced nothing on this standby socket.
-    await Bun.sleep(3100);
+    jest.advanceTimersByTime(2999);
+    expect(rows.has(1)).toBe(false);
+    expect(quietRows.at(-1)?.final).toBe(false);
+    jest.advanceTimersByTime(1);
     expect(rows.get(1)?.turn.final).toBe(true);
     expect(quietRows.at(-1)?.final).toBe(true);
 
@@ -268,6 +272,7 @@ test("provider text separates late output and a new quiet utterance across final
     quiet.finish(false);
     delayed.finish(false);
     standby.finish(false);
+    jest.useRealTimers();
   }
 });
 

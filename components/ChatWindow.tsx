@@ -64,7 +64,7 @@ import { usePhoneComposer } from "@/hooks/useIsMobile";
 import { useSoftKeyboardOpen } from "@/hooks/useViewportHeight";
 import type { SessionStatsInfo } from "@/lib/omp-types";
 import type { OpenFileHandler } from "@/lib/file-links";
-import type { UsageSnapshotController } from "@/hooks/useUsageSnapshot";
+import { freshUsageReports, type UsageSnapshotController } from "@/hooks/useUsageSnapshot";
 import { latestAnswerCredential } from "@/lib/composer-usage";
 import { ComposerUsageBand } from "./ComposerUsageBand";
 import { getUserInputText, recentUserInputs } from "./chat-input/completion-data";
@@ -179,8 +179,8 @@ export function ChatWindow(props: Props) {
 }
 
 function StandaloneChat(props: Props) {
-  const state = useConversation({ ...props, initialData: props.initialSessionData });
-  return <ChatBody {...props} state={state} />;
+  const { state, selection } = useConversation({ ...props, initialData: props.initialSessionData });
+  return <><ChatBody {...props} state={state} />{selection}</>;
 }
 
 function AttachedChat(props: Props & { source: SessionChannel }) {
@@ -224,7 +224,7 @@ function ChatBody({
     retryInfo, contextUsage, forkingEntryId,
     isCompacting, compaction, compactError, compactResult, displayModel: displayModelValue, modelSwitching, sessionStats,
     runStateKnown, compactedWork,
-    slashCommands, slashCommandsLoading, deliveryRows, subagents, todoPhases: reportedTodoPhases,
+    slashCommands, deliveryRows, subagents, todoPhases: reportedTodoPhases,
     notices, extensionDialog, extensionResponse, extensionCustomUi, extensionStatuses, extensionWidgets, respondToExtensionUi, sendExtensionCustomInput,
     inboxQuestions, respondToInbox,
     isAutoModelSelection,
@@ -346,6 +346,7 @@ function ChatBody({
       sessionStats.tokens.cacheRead,
       sessionStats.tokens.cacheWrite,
       sessionStats.tokens.total,
+      sessionStats.tokensMissingCalls ?? 0,
       sessionStats.cost ?? 0,
       sessionStats.totalActiveMs ?? 0,
     ].join("|")
@@ -453,8 +454,7 @@ function ChatBody({
     eligible: isEmptyNew && !transcriptReplacement && !transitioning && session === null && !activeSessionId,
     provider: displayModelValue?.provider,
     modelId: displayModelValue?.modelId,
-    reports: usageSnapshot?.state.data?.reports,
-    receivedAt: usageSnapshot?.receivedAt,
+    usage: usageSnapshot,
     automaticModel: isAutoModelSelection,
     select: handleMainPresetChange,
   });
@@ -587,7 +587,6 @@ function ChatBody({
         onRecallQueue: handleRecallQueue,
         onRemoveQueuedMessage: handleRemoveQueuedMessage,
         slashCommands,
-        slashCommandsLoading,
         onLoadSlashCommands: loadSlashCommands,
         onBuiltinCommand: handleBuiltinSlashCommand,
         soundEnabled,
@@ -608,7 +607,7 @@ function ChatBody({
             sessionTokens={sessionStats?.tokens}
             outputTokensPerSecond={liveOutputRate ?? finishedOutputRate}
             outputSpeedLive={liveOutputRate !== null}
-            usageReports={usageSnapshot?.state.data?.reports}
+            usageReports={freshUsageReports(usageSnapshot)}
             provider={displayModelValue?.provider}
             credentialId={answerCredential}
           />

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { parseConfiguredThinkingLevel } from "@oh-my-pi/pi-coding-agent/thinking/levels";
 import { selectNewSessionModel } from "./new-session-model";
+import { ResourceClientError } from "./hanse-resource-client";
 import type { ModelScopeResult } from "./model-scope";
 
 const opus = { provider: "anthropic", id: "claude-opus-5-5" } as ModelScopeResult["visible"][number];
@@ -84,7 +85,7 @@ describe("New session quota guard", () => {
       });
       const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
       expect(code, out + err).toBe(0);
-      expect(err).toContain("3 pass");
+      expect(err).toContain("4 pass");
     });
     return;
   }
@@ -98,7 +99,7 @@ describe("New session quota guard", () => {
 
   /** Mount the real hook on a stand-in for the draft's model/account selection. */
   async function withGuard(
-    options: { start: Selected; reports: typeof claudeLow; auto?: boolean; automaticModel?: boolean },
+    options: { start: Selected; reports: typeof claudeLow; auto?: boolean; automaticModel?: boolean; stale?: boolean },
     run: (view: { calls: { preset: Selected; automatic: boolean }[]; text: () => string; click: (label: RegExp) => Promise<void> }) => Promise<void>,
   ) {
     const { installDom, settle } = await import("./test-dom");
@@ -112,6 +113,7 @@ describe("New session quota guard", () => {
       const { useNewSessionQuotaGuard } = await import("@/components/chat-input/NewSessionQuotaGuard");
       if (options.auto) localStorage.setItem("omp-web:quota-guard-auto-opus", "1");
       const calls: { preset: Selected; automatic: boolean }[] = [];
+      const data = { reports: options.reports };
       const Harness = () => {
         const [model, setModel] = useState(options.start);
         const select = useCallback(async (preset: Selected, automatic = false) => {
@@ -121,7 +123,10 @@ describe("New session quota guard", () => {
         }, []);
         return useNewSessionQuotaGuard({
           eligible: true, provider: model.provider, modelId: model.modelId,
-          automaticModel: options.automaticModel ?? true, reports: options.reports, select,
+          automaticModel: options.automaticModel ?? true, select,
+          usage: { state: options.stale
+            ? { status: "stale", data, error: new ResourceClientError("offline", "network") }
+            : { status: "fresh", data, error: null } },
         }).banner;
       };
       const root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -146,6 +151,13 @@ describe("New session quota guard", () => {
   }
   const opusStart = { provider: "anthropic", modelId: "claude-opus-5-6" };
   const codexStart = { provider: "openai-codex", modelId: "gpt-6.3-astra" };
+
+  test("a failed refresh neither advertises a switch nor automatically selects a different model", async () => {
+    await withGuard({ start: opusStart, reports: claudeLow, auto: true, stale: true }, async ({ calls, text }) => {
+      expect(calls).toEqual([]);
+      expect(text()).toBe("");
+    });
+  });
 
   test("a Claude start switches to Codex once and undo restores Opus without an account pin", async () => {
     await withGuard({ start: opusStart, reports: claudeLow, auto: true }, async ({ calls, text, click }) => {

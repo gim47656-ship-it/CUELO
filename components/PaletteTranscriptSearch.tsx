@@ -1,15 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { requestPreview } from "@/lib/request-preview";
 import type { TranscriptSearchHit, TranscriptSearchResult } from "@/lib/transcript-search";
 import { WorkbenchIcon } from "@/components/workspace/WorkbenchIcon";
 import type { SessionInfo } from "@/lib/types";
 import { palette_target } from "@/lib/native/navigation.rules";
 
 type SearchResponse = TranscriptSearchResult & { query: string; sessions: Record<string, SessionInfo> };
+export type OpenTranscriptHit = (session: SessionInfo, hit: TranscriptSearchHit, query: string) => void;
 
 interface Props {
-  onPick: (session: SessionInfo, hit: TranscriptSearchHit, query: string) => void;
+  onPick: OpenTranscriptHit;
+  onDismiss?: () => void;
   t: (key: string, params?: Record<string, string | number>) => string;
 }
 
@@ -19,7 +22,7 @@ const TRANSCRIPT_SEARCH_MIN_QUERY = 2;
 
 function sessionTitle(session: SessionInfo | undefined): string {
   if (!session) return "";
-  return session.name?.trim() || session.firstMessage?.trim() || session.id;
+  return session.name?.trim() || requestPreview(session.firstMessage ?? "").trim() || session.id;
 }
 
 function fallbackTarget(key: number, position: number, count: number, composing: boolean) {
@@ -29,13 +32,18 @@ function fallbackTarget(key: number, position: number, count: number, composing:
   return count ? Math.max(1, Math.min(count, position + (key === 1 ? 2 : 0))) : -2;
 }
 
-/**
- * The command palette's transcript search: the query box at the top of the
- * palette and, once it has text, the matching messages across saved sessions.
- * The existing actions stay below it.
- */
-export function PaletteTranscriptSearch({ onPick, t }: Props) {
+/** Studio opens the same search on its own; the workspace keeps its commands below it. */
+export function PaletteTranscriptSearch({ onPick, onDismiss, t }: Props) {
   const [query, setQuery] = useState("");
+  const [retry, setRetry] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
   type SearchState = { kind: "idle" } | { kind: "loading" } | { kind: "error" } | { kind: "done"; data: SearchResponse };
   // 결과는 어떤 검색어의 것인지 함께 보관한다. 검색어가 바뀐 직후에는 이전 결과 대신 불러오는 중으로 읽는다.
   const [settled, setSettled] = useState<{ query: string; state: SearchState } | null>(null);
@@ -54,6 +62,9 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
         .then(async (response) => {
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
           const data = await response.json() as SearchResponse;
+          if (data?.query !== trimmed || !Array.isArray(data.hits) || !data.sessions
+            || data.hits.some(hit => !hit || typeof hit.sessionId !== "string" || typeof hit.entryId !== "string" || typeof hit.snippet !== "string"
+              || data.sessions[hit.sessionId]?.id !== hit.sessionId)) throw new Error("Invalid transcript search response");
           if (!controller.signal.aborted) setSettled({ query: trimmed, state: { kind: "done", data } });
         })
         .catch(() => {
@@ -65,7 +76,7 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
       controller.abort();
       setSettled(null);
     };
-  }, [trimmed]);
+  }, [trimmed, retry]);
 
   const data = state.kind === "done" ? state.data : null;
   const onSearchKeyDown = (event: KeyboardEvent, position: number) => {
@@ -90,11 +101,12 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
     ? t(`palette.searchTruncated.${data.truncated}`, { scanned: data.scannedSessions, total: data.totalSessions })
     : null;
 
-  return (
+  const search = (
     <div className="palette-search">
       <div className="palette-search-field">
         <WorkbenchIcon name="search" />
         <input
+          ref={inputRef}
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
@@ -104,8 +116,11 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
           autoComplete="off"
           spellCheck={false}
         />
-        <kbd aria-hidden="true">Ctrl K</kbd>
+        {onDismiss
+          ? <button type="button" className="palette-search-close" onClick={onDismiss}>{t("chat.close")}</button>
+          : <kbd aria-hidden="true">Ctrl K</kbd>}
       </div>
+      {onDismiss && state.kind === "idle" && <p className="palette-search-status">{t("palette.searchHint")}</p>}
       {trimmed.length >= TRANSCRIPT_SEARCH_MIN_QUERY && (
         <div className="palette-search-results" role="region" aria-label={t("palette.searchResults")} aria-busy={state.kind === "loading"}>
           <p className="palette-search-status" aria-live="polite">
@@ -118,6 +133,12 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
             {truncationNote ? ` · ${truncationNote}` : ""}
             {data && data.compactedHits > 0 ? ` · ${t("palette.searchCompacted", { count: data.compactedHits })}` : ""}
           </p>
+          {(state.kind === "error" || (data && data.failedSessions > 0)) && (
+            <button type="button" className="palette-search-retry" onClick={() => {
+              inputRef.current?.focus();
+              setRetry(value => value + 1);
+            }}>{t("files.retry")}</button>
+          )}
           {data && data.hits.length > 0 && (
             <div ref={listRef} className="palette-search-list">
               {data.hits.map((hit, position) => {
@@ -127,8 +148,7 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
                   <button
                     key={`${hit.sessionId}:${hit.entryId}`}
                     type="button"
-                    disabled={!session}
-                    onClick={() => session && onPick(session, hit, data.query)}
+                    onClick={() => onPick(session, hit, data.query)}
                     onKeyDown={(event) => onSearchKeyDown(event, position)}
                   >
                     <span className="palette-search-title">
@@ -148,5 +168,18 @@ export function PaletteTranscriptSearch({ onPick, t }: Props) {
         </div>
       )}
     </div>
+  );
+  if (!onDismiss) return search;
+  return (
+    <dialog ref={dialogRef} className="workspace-command-palette" aria-label={t("palette.searchPlaceholder")}
+      data-capture-keys="" onCancel={onDismiss}
+      onPointerDown={event => { if (event.target === event.currentTarget) onDismiss(); }}
+      onKeyDown={event => {
+        if (event.key !== "Escape" || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        event.preventDefault();
+        onDismiss();
+      }}>
+      {search}
+    </dialog>
   );
 }

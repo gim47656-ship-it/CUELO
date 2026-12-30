@@ -319,7 +319,7 @@ export async function heartbeatUpdateClient(input: {
   preservationError?: string | null;
   /** 복귀 화면이 계속 읽어야 하는 직전 업데이트. 없으면 서버는 상태를 싣지 않는다. */
   update?: { requestId: string; stageHash: string } | null;
-}): Promise<HeartbeatResponse> {
+}, signal: AbortSignal): Promise<HeartbeatResponse> {
   const response = await fetch("/api/update-maintenance", {
     method: "POST",
     headers: { "Content-Type": "application/json", "Cache-Control": "no-cache" },
@@ -332,6 +332,8 @@ export async function heartbeatUpdateClient(input: {
       ...(input.update ? { requestId: input.update.requestId, stageHash: input.update.stageHash } : {}),
     }),
     cache: "no-store",
+    // Leave room for another 2s tick inside the updater's 10s active-client window.
+    signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
   });
   if (!response.ok) throw new Error(`maintenance heartbeat HTTP ${response.status}`);
   return await response.json() as HeartbeatResponse;

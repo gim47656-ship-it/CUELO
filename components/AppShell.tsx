@@ -10,6 +10,7 @@ import { useSearchParams, type ReadonlyURLSearchParams } from "next/navigation";
 import { useGlobalKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import type { SessionActivity } from "./SessionSidebar";
 import type { ChatJumpRequest } from "./ChatWindow";
+import { PaletteTranscriptSearch, type OpenTranscriptHit } from "./PaletteTranscriptSearch";
 import { NotificationPermission, useNotificationPermission } from "./NotificationPermission";
 import type { AuxiliaryDeckView } from "./workspace/AuxiliaryDeck";
 import type { NavigatorMode } from "@/lib/navigator-modes";
@@ -295,7 +296,7 @@ export function AppShell({
     selectWorkspaceView,
     workspaceLayout,
   });
-  const { setFileTabs, setActiveFileTabId, handleOpenFile, activeFileTab } = fileTabState;
+  const { selectFileProject, setActiveFileTabId, handleOpenFile, activeFileTab } = fileTabState;
   const {
     selectedSession,
     setSelectedSession,
@@ -346,8 +347,7 @@ export function AppShell({
     requestComposerFocus,
     setActiveTopPanel,
     dispatchWorkspaceLayout,
-    setFileTabs,
-    setActiveFileTabId,
+    selectFileProject,
   });
   // A fresh inbox is not an empty chat. Returning from a project composer
   // keeps the existing owner (and any model/account overrides) for this pane.
@@ -523,12 +523,14 @@ export function AppShell({
   const logAtRight = workspaceLayout.activeView === "process";
   if (bottomLogOpen && logAtRight) setBottomLogOpen(false);
   const logBelow = showDock && bottomLogOpen && !logAtRight;
+  const openChanges = () => {
+    setActiveFileTabId(null);
+    if (studio) setStudioDeckKey(sessionKey);
+    selectWorkspaceView("files");
+  };
   const dockActions = {
     previous: previousSession && !pendingSession ? () => handleSelectSession(previousSession) : undefined,
-    changes: () => {
-      if (!changesOpen) setActiveFileTabId(null);
-      selectWorkspaceView(changesOpen ? "chat" : "files");
-    },
+    changes: () => changesOpen ? selectWorkspaceView("chat") : openChanges(),
     log: () => {
       if (logAtRight) selectWorkspaceView("chat");
       setBottomLogOpen(!logBelow);
@@ -536,7 +538,21 @@ export function AppShell({
     composer: requestComposerFocus,
   };
 
-  useGlobalKeyboardShortcuts({
+  const dockKeysAvailable = !workspaceLayout.transientLayer && !activeTopPanel && !moreMenuOpen
+    && !unansweredOpen && !upkeepOpen && !securityOpen;
+  // Studio owns the rest of its keyboard commands. Only the wide project's
+  // change list lives outside Rune, in the same file panel as the full transcript.
+  useGlobalKeyboardShortcuts(studio && !settingsConfigOpen ? {
+    enabled: reloginTarget === null,
+    dockActions: dockKeysAvailable && wideShell && selectedSession && !pendingSession && !studioDeck
+      ? { changes: openChanges } : undefined,
+    onEscape: () => {
+      // A transient control such as a retry button can disappear on its own.
+      if (!studioDeck || !dockKeysAvailable || document.activeElement !== document.body) return false;
+      closeDetails();
+      return true;
+    },
+  } : {
     onNewSession: (cwd: string) => handleNewSession("", cwd),
     onToggleCommandPalette: () => toggleWorkspaceLayer("command-palette"),
     onToggleNavigator: handleSidebarToggle,
@@ -547,10 +563,8 @@ export function AppShell({
     onSelectView: (view) => selectWorkspaceView(view, true),
     onCycleView: cycleWorkspaceView,
     onNavigateSession: navigateProjectSession,
-    dockActions: showDock && !workspaceLayout.transientLayer && !activeTopPanel && !moreMenuOpen
-      && !unansweredOpen && !upkeepOpen && !securityOpen ? dockActions : undefined,
+    dockActions: dockKeysAvailable && showDock ? dockActions : undefined,
     onEscape: () => {
-      if (studio && !settingsConfigOpen) return false;
       if (closeTopWorkspaceLayer()) return true;
       if (!logBelow) return false;
       setBottomLogOpen(false);
@@ -769,6 +783,7 @@ export function AppShell({
   const openTools = useCallback((id: string, entryId?: string) => {
     if (id === "settings" || id === "models") { setSettingsConfigOpen(true); return; }
     if (id === "unanswered") { setUnansweredOpen(true); return; }
+    if (id === "transcriptSearch") { toggleWorkspaceLayer("command-palette"); return; }
     if (id === "sessionInfo" || id === "branchTree") {
       if (selectedSessionId && !pendingSession) setActiveTopPanel(id === "sessionInfo" ? "session" : "branches");
       return;
@@ -805,7 +820,14 @@ export function AppShell({
         break;
     }
   }, [primary, sessionKey, pendingSession, handleOpenLinkedFile, isCompactWorkspace, pinnedSidebarOpenRef, selectWorkspaceView, selectedSessionId, setActiveTopPanel,
-    setCompactDrawerOpen, setNavigatorMode, setSecurityActive, setSidebarOpen, setTranslatorActive, setUpkeepActive]);
+    setCompactDrawerOpen, setNavigatorMode, setSecurityActive, setSidebarOpen, setTranslatorActive, setUpkeepActive, toggleWorkspaceLayer]);
+  const openTranscriptHit: OpenTranscriptHit = (session, hit) => {
+    dispatchWorkspaceLayout({ type: "close-layer" });
+    if (studio) openTools("messages");
+    else selectWorkspaceView("chat", false);
+    setChatJump({ id: ++chatJumpIdRef.current, sessionId: session.id, entryId: hit.entryId });
+    handleSelectSession(session);
+  };
   const owners = <>
     {showChat && <SessionOwner key={sessionKey} source={primary} session={selectedSession}
       newSessionCwd={effectiveNewSessionCwd} newSessionAutoWorktree={newSessionAutoWorktree}
@@ -842,7 +864,8 @@ export function AppShell({
   });
   if (studio) {
     const details = studioDeck || !!activeTopPanel;
-    const modalOpen = settingsConfigOpen || unansweredOpen || details;
+    const searching = workspaceLayout.transientLayer === "command-palette";
+    const modalOpen = settingsConfigOpen || unansweredOpen || details || searching;
     return <div className="studio-application" ref={applicationRef}>
       {owners}
       <ServerRestartOverlay maintenance={maintenance} translate={translate} />
@@ -868,6 +891,7 @@ export function AppShell({
               sessionStats={snapshot?.sessionStats ?? null} contextUsage={snapshot?.contextUsage ?? null} />
             : renderDeck(snapshot)} />
       </ComposerAttachContext.Provider>}
+      {searching && <PaletteTranscriptSearch t={translate} onPick={openTranscriptHit} onDismiss={() => toggleWorkspaceLayer("command-palette")} />}
       {settingsConfigOpen && <SettingsConfig {...settingsProps()} />}
       {unansweredOpen && <UnansweredQuestionsDialog onClose={() => setUnansweredOpen(false)} />}
     </div>;
@@ -1198,8 +1222,7 @@ export function AppShell({
         locale,
         translate,
         selectWorkspaceView,
-        chatJumpIdRef,
-        setChatJump,
+        openTranscriptHit,
         handleSelectSession,
         sessionActivity,
         workspaceLayout,

@@ -798,6 +798,30 @@ fn inspector_picker_and_keys_dispatch_only_enabled_choices_in_this_conversation(
 }
 
 #[test]
+fn automatic_notices_expand_for_search_but_never_become_questions() {
+    let mut screen = Screen::new(json!({"messages":[
+        {"id":"a","role":"user","text":"Please check"},
+        {"id":"b","role":"system","text":"Check the previous command first","foldPreview":"Restart"},
+        {"id":"c","role":"system","text":"Update failed"}
+    ]}));
+    assert!(screen.ui.find("question-jump-0").is_none());
+    screen.ui.update(|s, _| {
+        assert!(s.folded(1));
+        assert!(!s.folded(2));
+    });
+    screen.click("toggle");
+    screen.ui.update(|s, _| assert!(!s.folded(1)));
+    screen.click("toggle");
+    screen.ui.update(|s, _| assert!(s.folded(1)));
+    screen.key(Key::Command('f'), CTRL);
+    screen.commit("previous command");
+    screen.ui.update(|s, _| {
+        assert_eq!(s.matches, [1]);
+        assert!(!s.folded(1));
+    });
+}
+
+#[test]
 fn question_rail_tracks_user_rows_across_stream_updates_and_session_change() {
     let mut screen = Screen::new(json!({"messages":[
         {"id":"a","role":"user","text":"질문 하나"},
@@ -901,6 +925,77 @@ fn composer_suggestions_follow_the_caret_and_never_send_on_accept() {
         "근거 🦀 @\"my files/sample.md\" "
     );
     assert!(screen.actions("send").is_empty());
+}
+
+#[test]
+fn file_retry_keeps_the_current_token_and_never_submits_a_failed_lookup() {
+    let mut screen = Screen::new(json!({"canComplete":true}));
+    screen.click("composer");
+    screen.commit("근거 @\"my file");
+    let mut request = screen.actions("complete").pop().unwrap();
+    for keyboard in [true, false] {
+        screen.update(json!({"canComplete":true,"completion":{
+            "ticket":request["ticket"],"items":[],"notice":"Search failed","retry":true
+        }}));
+        if keyboard {
+            screen.key(Key::Enter, Mods::NONE);
+        } else {
+            screen.click("retry-suggestions");
+        }
+        let next = screen.actions("complete").pop().unwrap();
+        assert_ne!(next["ticket"], request["ticket"]);
+        assert_eq!(next["query"], "my file");
+        assert_eq!(next["quoted"], true);
+        request = next;
+    }
+    screen.update(
+        json!({"canComplete":true,"completion":{"ticket":request["ticket"],"items":[
+            {"label":"my file.md","insert":"@\"my file.md\" "}
+        ]}}),
+    );
+    screen.key(Key::Tab, Mods::NONE);
+    assert_eq!(
+        screen.actions("draft").last().unwrap()["text"],
+        "근거 @\"my file.md\" "
+    );
+    assert!(screen.actions("send").is_empty());
+}
+
+#[test]
+fn failed_saved_prompt_lookup_retries_without_sending_or_saving() {
+    let mut screen = Screen::new(json!({"canComplete":true}));
+    screen.click("composer");
+    screen.commit("검토 //review");
+    let first = screen.actions("complete").pop().unwrap();
+    screen.update(json!({"canComplete":true,"completion":{
+        "ticket":first["ticket"],"items":[],"notice":"Loading failed","retry":true
+    }}));
+    screen.key(Key::Enter, Mods::NONE);
+    let retry = screen.actions("complete").pop().unwrap();
+    assert_ne!(first["ticket"], retry["ticket"]);
+    assert_eq!(retry["kind"], "prompt");
+    assert_eq!(retry["query"], "review");
+    assert!(screen.actions("send").is_empty());
+    assert!(screen.actions("pick").is_empty());
+    screen
+        .ui
+        .update(|s, _| assert_eq!(s.editor.text, "검토 //review"));
+}
+
+#[test]
+fn escape_dismisses_only_the_active_file_query_before_stopping_a_run() {
+    let mut screen = Screen::new(json!({"canComplete":true,"running":true,"escapeStops":true}));
+    screen.click("composer");
+    screen.commit("@ma");
+    screen.commit("in");
+    let request = screen.actions("complete").pop().unwrap();
+    screen.key(Key::Escape, Mods::NONE);
+    assert_eq!(
+        screen.actions("dismissFiles"),
+        [json!({"type":"dismissFiles","key":"one","ticket":request["ticket"]})]
+    );
+    assert!(screen.actions("stop").is_empty());
+    screen.ui.update(|s, _| assert_eq!(s.editor.text, "@main"));
 }
 
 #[test]

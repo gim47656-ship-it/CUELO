@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { BranchNavigator } from "../BranchNavigator";
 import { WorkbenchIcon } from "../workspace/WorkbenchIcon";
-import { copyText } from "@/lib/clipboard";
+import { useTextCopy } from "../useTextCopy";
 import { cacheHitPercent } from "@/lib/composer-usage";
 import { formatTokenCount } from "@/lib/context-usage";
+import { sessionTokenCounts } from "@/lib/session-statistics";
 import type { Locale } from "@/lib/i18n/types";
 import type { SessionStatsInfo } from "@/lib/omp-types";
 import type { SessionInfo } from "@/lib/types";
@@ -44,20 +45,9 @@ export function TopPanelLayer({
   sessionStats: SessionStatsInfo | null;
   contextUsage: { percent: number | null; contextWindow: number; tokens: number | null } | null;
 }) {
-  const [copiedSessionField, setCopiedSessionField] = useState<SessionCopyField | null>(null);
-  const sessionCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const handleCopySessionField = useCallback((field: SessionCopyField, value: string) => {
-    void copyText(value).then(() => {
-      if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
-      setCopiedSessionField(field);
-      sessionCopyTimerRef.current = setTimeout(() => setCopiedSessionField(null), 1400);
-    });
-  }, []);
-  useEffect(() => {
-    return () => {
-      if (sessionCopyTimerRef.current) clearTimeout(sessionCopyTimerRef.current);
-    };
-  }, []);
+  const { copy, copied: copiedSessionField, selection } = useTextCopy(
+    activeTopPanel === "session" && topPanelPos ? sessionStats?.sessionId : undefined, 1400,
+  );
 
   // The panel is portaled to the end of <body> and opening it from the header menu leaves focus on the
   // menu button, so keyboard users had to Tab through the whole page to reach it. Move focus into it.
@@ -153,16 +143,18 @@ export function TopPanelLayer({
                    [translate("session.toolResults"), sessionStats.toolResults.toLocaleString(locale)],
                    [translate("session.total"), sessionStats.totalMessages.toLocaleString(locale)],
                 ];
-                const tokenRows = [
-                   [translate("session.input"), sessionStats.tokens.input.toLocaleString(locale)],
-                   [translate("session.output"), sessionStats.tokens.output.toLocaleString(locale)],
-                   ...(sessionStats.tokens.cacheRead > 0 ? [[translate("session.cacheRead"), sessionStats.tokens.cacheRead.toLocaleString(locale)]] : []),
-                   ...(sessionStats.tokens.cacheWrite > 0 ? [[translate("session.cacheWrite"), sessionStats.tokens.cacheWrite.toLocaleString(locale)]] : []),
-                   [translate("session.total"), sessionStats.tokens.total.toLocaleString(locale)],
-                ];
+                const tokens = sessionTokenCounts(sessionStats);
+                const tokenRows = tokens ? [
+                   [translate("session.input"), tokens.input.toLocaleString(locale)],
+                   [translate("session.output"), tokens.output.toLocaleString(locale)],
+                   ...(tokens.cacheRead > 0 ? [[translate("session.cacheRead"), tokens.cacheRead.toLocaleString(locale)]] : []),
+                   ...(tokens.cacheWrite > 0 ? [[translate("session.cacheWrite"), tokens.cacheWrite.toLocaleString(locale)]] : []),
+                   [translate("session.total"), tokens.total.toLocaleString(locale)],
+                ] : [];
                 const ctx = contextUsage ?? sessionStats.contextUsage;
-                const cacheHitRate = cacheHitPercent(sessionStats.tokens);
+                const cacheHitRate = cacheHitPercent(tokens);
                 const extraTokenRows = [
+                   ...(sessionStats.tokensMissingCalls ? [[translate("efficiency.sawUsageMissing"), sessionStats.tokensMissingCalls.toLocaleString(locale)]] : []),
                    ...(sessionStats.cost > 0 ? [[translate("session.cost"), `$${sessionStats.cost.toFixed(4)}`]] : []),
                    ...(ctx?.contextWindow ? [[translate("session.context"), `${ctx.tokens !== null ? formatTokenCount(ctx.tokens) : "?"} / ${formatTokenCount(ctx.contextWindow)}${ctx.percent !== null ? ` · ${ctx.percent.toFixed(1)}%` : ""}`]] : []),
                    ...(cacheHitRate !== null ? [[translate("session.cacheHitRate"), `${cacheHitRate.toFixed(1)}%`]] : []),
@@ -177,20 +169,19 @@ export function TopPanelLayer({
                       <div style={{ fontSize: 11, fontWeight: 700, color: "var(--text)", marginBottom: 6 }}>{title}</div>
                       <div style={{
                         display: "grid",
-                        gridTemplateColumns: compact ? "max-content max-content" : "auto minmax(0, 1fr)",
+                        gridTemplateColumns: compact ? "minmax(0, max-content) fit-content(60%)" : "auto minmax(0, 1fr)",
                         columnGap: compact ? 14 : 12,
                         rowGap: 4,
                         justifyContent: compact ? "start" : undefined,
                       }}>
                         {sectionRows.map(([label, value]) => (
                           <div key={`${title}:${label}`} style={{ display: "contents" }}>
-                            <div style={{ color: "var(--text-dim)", whiteSpace: "nowrap" }}>{label}</div>
+                            <div style={{ color: "var(--text-dim)", overflowWrap: "anywhere" }}>{label}</div>
                             <div style={{
                               color: "var(--text-muted)",
                               minWidth: 0,
-                              overflowWrap: compact ? "normal" : "anywhere",
+                              overflowWrap: "anywhere",
                               textAlign: valueAlign,
-                              whiteSpace: valueAlign === "right" ? "nowrap" : "normal",
                             }}>{value}</div>
                           </div>
                         ))}
@@ -203,7 +194,7 @@ export function TopPanelLayer({
                     <button
                       type="button"
                        title={copied ? translate("session.copied") : translate(field === "file" ? "session.copyFile" : "session.copyId")}
-                      onClick={() => handleCopySessionField(field, value)}
+                      onClick={() => copy(value, field)}
                       style={{
                         alignSelf: "start",
                         display: "inline-flex",
@@ -278,6 +269,7 @@ export function TopPanelLayer({
               {selectedSession && selectedSession.id === sessionStats?.sessionId && (
                 <SessionTokenMeter key={selectedSession.id} sessionId={selectedSession.id} replies={sessionStats.assistantMessages} />
               )}
+              {selection}
             </div>
           )}
         </div>,

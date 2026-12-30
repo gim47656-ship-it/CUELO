@@ -37,6 +37,19 @@ test("a directory outside every allowed root is denied", async () => {
   expect((await index("/proc")).status).toBe(403);
 });
 
+test("an aborted lookup has no body and does not prevent a later search", async () => {
+  const dir = join(root, "cancel");
+  mkdirSync(dir);
+  const url = `http://127.0.0.1:30141/api/file-index?cwd=${encodeURIComponent(dir)}&q=after`;
+  const stopped = await GET(new NextRequest(url, {
+    headers: { host: "127.0.0.1:30141" }, signal: AbortSignal.abort(),
+  }));
+  expect(stopped.status).toBe(499);
+  expect(await stopped.text()).toBe("");
+  writeFileSync(join(dir, "after.ts"), "ok");
+  expect(await index(dir, "after")).toEqual({ status: 200, body: { matches: [{ path: "after.ts", isDir: false }] } });
+});
+
 test("a non-git directory is listed by walking it, skipping ignored names", async () => {
   const dir = join(root, "walk");
   mkdirSync(join(dir, "src", "deep"), { recursive: true });

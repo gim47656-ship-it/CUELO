@@ -42,7 +42,14 @@ export function readOpenRequest(
   }
   if (throughEntryId === null) return null;
   const toolResults = new Map<string, ToolResultMessage>();
-  for (const message of messages) if (message.role === "toolResult") toolResults.set(message.toolCallId, message);
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index];
+    if (message.role !== "toolResult") continue;
+    // The open request reads each result several times. Snapshot just its
+    // hidden portion once; prior CI lookups can read older results on demand.
+    const result = index > opener && index < hiddenEnd ? { ...message } : message;
+    toolResults.set(message.toolCallId, result);
+  }
   const prior = collectPriorCiHeads(messages, toolResults, opener + 1);
   const { files, checks, remaining, span, flow } = summarizeRequest(messages, toolResults, opener + 1, messages.length, cwd, prior);
   if (flow.steps.length === 0 && remaining === null) return null;

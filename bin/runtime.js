@@ -104,6 +104,12 @@ function getMissingBunMessage() {
   ].join("\n");
 }
 
+// The first launcher owns the shell defaults. Later stages can set the web
+// server's port and mode without making them the next agent shell's defaults.
+function shellEnvBaseline(env) {
+  return env.CUELO_SHELL_ENV_BASELINE ?? JSON.stringify({ NODE_ENV: env.NODE_ENV, PORT: env.PORT });
+}
+
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "::1"];
 
 /**
@@ -130,5 +136,6 @@ module.exports = {
   isBunVersionSupported,
   isNodeVersionSupported,
   resolveBunPath,
+  shellEnvBaseline,
   withLoopbackNoProxy,
 };

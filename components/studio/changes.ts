@@ -46,7 +46,7 @@ function pages(patch: string) {
 
 export async function readChange(cwd: string, path: string, signal: AbortSignal): Promise<string[]> {
   if (signal.aborted || !safeChange(cwd, path)) return [];
-  const query = new URLSearchParams({ cwd, path });
+  const query = new URLSearchParams({ cwd, path, view: "worktree" });
   const response = await fetch(`/api/git/diff?${query}`, { cache: "no-store", signal });
   if (signal.aborted || !response.ok) return [];
   const result: GitFileDiffResponse = await response.json();

@@ -926,10 +926,12 @@ async function start(options) {
   const updateDir = recordSupervisor(options);
 
   const bun = bunPath();
+  const { shellEnvBaseline } = require("./bin/runtime.js");
   // The web server starts the self-update worker and reads its status from this directory; it must
   // be the same one this supervisor recorded, `--home` included.
   const childEnv = {
     ...env,
+    CUELO_SHELL_ENV_BASELINE: shellEnvBaseline(env),
     ...portEnv(services),
     CUELO_DIR: ROOT,
     CUELO_SELF_UPDATE_DIR: updateDir,

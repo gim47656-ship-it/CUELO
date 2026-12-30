@@ -83,7 +83,7 @@ if (!mode) {
             { id: "opus", scope: { tier: "opus", windowId: "7d" }, ...(scenario === "opus-tight" ? { status: "exhausted" } : { amount: { usedFraction: 0.1 } }) }] },
           { provider: "openai-codex", oauthPosition: 1, limits: limits(0.4) },
         ] }) };
-        return { status: 200, body: JSON.stringify({ reports: [
+        return { status: 200, body: JSON.stringify({ stale: scenario === "stale", reports: [
           { provider: "openai-codex", limits: limits(scenario === "ample" ? 0 : 1) },
           { provider: "anthropic", oauthPosition: 1, limits: limits(0.4) },
         ] }) };
@@ -113,9 +113,10 @@ if (!mode) {
       expect(starts.pop()).toMatchObject({ initialModel: model, accountOauthPosition: 1, thinkingLevel: "auto" });
       await create({ ...opt, thinkingLevel: "high" });
       expect(starts.pop()?.thinkingLevel).toBe("high");
-      for (scenario of ["ample", "error", "timeout", "missing", "pin"]) {
+      for (scenario of ["ample", "error", "stale", "timeout", "missing", "pin"]) {
         const result = await create({ ...opt, type: "prompt", message: scenario });
         expect(result.quotaGuard.applied).toBe(false);
+        if (scenario === "stale") expect(result.quotaGuard.reason).toBe("usage_unavailable");
         expect(result.oauthPosition).toBeUndefined();
         expect(starts.pop()).toEqual({});
         expect(prompts.splice(0)).toEqual([{ type: "prompt", message: scenario }]);

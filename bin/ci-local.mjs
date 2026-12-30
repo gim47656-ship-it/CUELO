@@ -51,7 +51,7 @@ async function phase(category, name, body) {
   }
 }
 
-// Keep small hosts serial and bound app workers separately from the SDK suites.
+// Reserve file-by-file isolation of the entire app suite for larger hosts.
 // Measured on a 16-core PC (2026-12-26, anonymous plus tmpfs memory): two workers took 119 s and peaked at 2.9 GiB, four took 69 s and 4.4 GiB.
 // Beside the four extension and five core workers below that stays under 10 GiB, and under 16 GiB the finalize runner starts only two suites together.
 export function appTestFlags(cores, gib) {
@@ -61,14 +61,17 @@ export function appTestFlags(cores, gib) {
 
 export function harnessWidth(cores, gib) {
   const half = Math.max(1, Math.floor(cores / 2));
+  // Below eight cores the finalizer runs just one suite at a time. Two
+  // extension workers can overlap independent Git and PowerShell fixtures.
+  if (cores < 8) return { extensions: cores >= 4 && gib >= 12 ? 2 : 1, core: gib >= 20 ? half : Math.min(2, half) };
   // 2026-12-26, 16 cores alone: eight extension workers took 105 s and 4.5 GiB against 147 s and 3.2 GiB for four. Six leave room for the app and core suites beside them.
   const extensions = cores >= 16 && gib >= 16 ? 6 : 4;
-  if (gib >= 20) return { extensions: cores >= 8 ? extensions : 1, core: half };
+  if (gib >= 20) return { extensions, core: half };
   // Measured on a 16-core PC (2026-12-22, anonymous plus tmpfs memory): four extension workers peak at 1.9 GiB, five core workers at 3.4 GiB. The old steps assumed several times that
   // and ran the extension tests one at a time on a PC with 11 GiB available: 377 s against 148 s at width 3.
   // From 10 GiB the finalize runner starts two suites together; below that it starts one, which then has the memory to itself.
-  if (cores >= 8 && gib >= 10) return { extensions: cores >= 12 ? extensions : 2, core: Math.min(half - 1, gib >= 12 ? 5 : 4) };
-  if (cores >= 8 && gib >= 7) return { extensions: 3, core: 3 };
+  if (gib >= 10) return { extensions: cores >= 12 ? extensions : 2, core: Math.min(half - 1, gib >= 12 ? 5 : 4) };
+  if (gib >= 7) return { extensions: 3, core: 3 };
   return { extensions: 1, core: Math.min(2, half) };
 }
 
@@ -292,9 +295,11 @@ const bunShardFlags = (shard) => shard && shard.count > 1 ? ["--isolate", `--sha
  */
 export function extensionTestCommand(shard, githubActions = process.env.GITHUB_ACTIONS === "true", width) {
   // Each Actions shard has its own runner, unlike local suites sharing one machine.
-  const cores = availableParallelism();
-  width ??= githubActions && shard?.count > 1 && cores >= 2 && cores < 8
-    ? 2 : harnessWidth(cores, sharedGiB).extensions;
+  if (width === undefined) {
+    const cores = availableParallelism();
+    if (githubActions && cores < 8) width = shard?.count > 1 && cores >= 2 ? 2 : 1;
+    else width = harnessWidth(cores, cores < 8 ? localHost().gib : sharedGiB).extensions;
+  }
   // Three candidate shards used to put four long Git fixtures on the same runner.
   // Bun weights: median per-file test sums from three runs (2026-12-29), rounded to seconds, keeping 2s and up.
   const timings = githubActions && shard?.count === 3 ? ["--timings=agent/extensions/tests/fixtures/extension-timings.json"] : [];
@@ -503,11 +508,17 @@ async function runCore(env, signal, shard) {
   }
 }
 
-const localHost = () => ({ cwd: root, cores: availableParallelism(), gib: Math.min(sharedGiB, process.availableMemory() / 1024 ** 3) });
+const localHost = () => ({
+  cwd: root,
+  cores: availableParallelism(),
+  get gib() { return Math.min(sharedGiB, process.availableMemory() / 1024 ** 3); },
+});
 
-/** Runs independent gates, together only within the local app's two-worker budget. A gate is a package script or [name, body]. */
+/** A gate is a package script or [name, body]. App test workers have a separate budget. */
 export async function runGates(gates, env, signal, { cwd, cores, gib } = localHost()) {
-  const parallel = env.GITHUB_ACTIONS !== "true" && appTestFlags(cores, gib).length > 0;
+  // With four to seven cores the finalizer runs only this suite. Overlap the
+  // independent type and lint checks, not a third gate that builds a mirror.
+  const parallel = env.GITHUB_ACTIONS !== "true" && gib >= 12 && cores >= (gates.length === 2 ? 4 : 8);
   const check = ([name, body], stopSignal) => phase("gate", name, () => body(stopSignal));
   const checks = gates.map((gate) => typeof gate === "string" ? [gate, (stopSignal) => run(["bun", "run", gate], cwd, env, stopSignal)] : gate);
   if (parallel) {
@@ -529,28 +540,31 @@ export async function runGates(gates, env, signal, { cwd, cores, gib } = localHo
 
 export async function runApp(env, signal, host = localHost(), shard = undefined) {
   const { cwd, cores, gib } = host;
-  // Across shards each check runs on one runner: typecheck on shard 2 and lint on shard 3 of three, beside the two shortest
-  // test parts (public run 52497401756: tests 122/115/96 s, typecheck 19 s, lint 40 s). Fewer shards wrap around to shard 1.
-  // Lint needs no typegen: ESLint ignores .next/types and next-env.d.ts.
-  const gates = ["typecheck", "lint"].filter((_, at) => !shard || (at + 1) % shard.count === shard.index - 1);
-  await runGates(gates, env, signal, host);
   const githubActions = env.GITHUB_ACTIONS === "true";
+  // Only ci.yml's four-job matrix has a separate build runner that owns lint.
+  // Local shards and publication candidates have no such companion.
+  const checks = githubActions && env.GITHUB_JOB === "verify-linux" && shard?.count === 3
+    ? ["typecheck"] : ["typecheck", "lint"];
+  const gates = checks.filter((_, at) => !shard || (at + 1) % shard.count === shard.index - 1);
+  await runGates(gates, env, signal, { cwd, cores, gib });
   const localTimeout = githubActions ? [] : ["--timeout=60000"];
-  const flags = appTestFlags(cores, githubActions ? Infinity
-    : Math.min(gib, sharedGiB, process.availableMemory() / 1024 ** 3));
+  // Use the lower of the free memory on entry and what remains after the gates.
+  const memory = githubActions ? Infinity : Math.min(gib, host.gib);
+  const flags = appTestFlags(cores, memory);
+  const splitWaits = githubActions ? cores >= 2 && gib >= 4 : cores >= 4 && memory >= 12;
   await phase("test", "app tests", async () => {
     const command = ["bun", "run", "test", ...flags, ...bunShardFlags(shard), ...localTimeout];
-    if (!githubActions || shard || cores < 2 || flags.length || gib < 4) {
+    if (shard || flags.length || !splitWaits) {
       return run(command, cwd, env, signal);
     }
-    // Starting two SDKs at once times out on small runners. Only these Git fixtures
-    // join the SQLite and loopback waits; session-worktree/runtime.test.ts loads the SDK.
+    // Keep SDK imports in one process. On smaller local hosts, as on the candidate
+    // runner, overlap only the SQLite, loopback and two independent Git fixtures.
     const waitDirs = ["lib/session-index", "lib/security-audit"];
     const gitTests = ["lib/session-worktree/index.test.ts", "lib/session-worktree/maintenance.test.ts"];
     const ignored = [...waitDirs.map(dir => `${dir}/**`), ...gitTests];
     const results = await Promise.allSettled([
       run([...command, ...ignored.map(pattern => `--path-ignore-patterns=${pattern}`)], cwd, env, signal),
-      run(["bun", "test", "--isolate", ...[...waitDirs, ...gitTests].map(path => `./${path}`)], cwd, env, signal),
+      run(["bun", "test", "--isolate", ...localTimeout, ...[...waitDirs, ...gitTests].map(path => `./${path}`)], cwd, env, signal),
     ]);
     signal.throwIfAborted();
     const errors = results.filter(result => result.status === "rejected").map(result => result.reason);

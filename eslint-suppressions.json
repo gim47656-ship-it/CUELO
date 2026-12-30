@@ -24,11 +24,6 @@
       "count": 4
     }
   },
-  "components/app-shell/maintenance.tsx": {
-    "react-hooks/refs": {
-      "count": 1
-    }
-  },
   "components/app-shell/navigator.ts": {
     "react-hooks/refs": {
       "count": 1

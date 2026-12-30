@@ -182,6 +182,7 @@ export interface UseAgentSessionOptions {
   onBranchDataChange?: (tree: SessionTreeNode[], activeLeafId: string | null, onLeafChange: (leafId: string | null) => void) => void;
   onSystemPromptChange?: (prompt: string | null) => void;
   onSessionStatsPanelOpen?: () => void;
+  onCopyBlocked?: (text: string) => boolean;
   setToolPreset?: (preset: "none" | "default" | "full") => void;
 }
 

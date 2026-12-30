@@ -159,7 +159,10 @@ fn turn(s: &Workspace, i: usize, p: Paint) -> El {
         })
         .child(meta);
     if s.folded(i) {
-        let excerpt = msg.text.lines().find(|l| !l.is_empty()).unwrap_or("");
+        let excerpt = msg
+            .fold_preview
+            .as_deref()
+            .unwrap_or_else(|| msg.text.lines().find(|l| !l.is_empty()).unwrap_or(""));
         body = body.child(line(excerpt, CAPTION, foreground).w_full());
     } else if msg.role == Role::Assistant
         && msg.text.contains(['\n', '*', '[', '_', '~', '`', '#', '>'])
@@ -181,7 +184,7 @@ fn turn(s: &Workspace, i: usize, p: Paint) -> El {
                 .selectable(true),
         );
     }
-    if matches!(msg.role, Role::Tool | Role::Thinking) && msg.text.len() > 260 {
+    if msg.foldable() {
         let label = if s.folded(i) {
             s.tr("펼치기", "Expand")
         } else {

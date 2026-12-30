@@ -58,7 +58,7 @@ type AccountReport = UsageReport & {
     }>;
   };
 };
-type UsageSnapshot = { brokerOk?: boolean; reports: AccountReport[] };
+type UsageSnapshot = { brokerOk?: boolean; stale?: boolean; reports: AccountReport[] };
 
 const USAGE_TIMEOUT_MS = 15_000;
 
@@ -113,12 +113,13 @@ export async function getSessionAccountState(
 
   try {
     const usage = await readUsage();
-    const reports = (usage.brokerOk ? usage.reports : []).filter(report => report.provider === "openai-codex"
+    if (!usage.brokerOk || usage.stale) return result;
+    const reports = usage.reports.filter(report => report.provider === "openai-codex"
       && Number.isSafeInteger(report.credentialId) && report.disabled === false
       && Number.isFinite(report.fetchedAt) && nowMs - report.fetchedAt <= REPORT_FRESHNESS_MS
       && report.savedReset?.state === "available" && report.savedReset.availableCount !== null);
     const current = reports.find(report => report.credentialId === result.credentialId);
-    const anthropicReports = (usage.brokerOk ? usage.reports : []).filter(report => report.provider === "anthropic"
+    const anthropicReports = usage.reports.filter(report => report.provider === "anthropic"
       && Number.isSafeInteger(report.credentialId) && report.disabled === false
       && Number.isFinite(report.fetchedAt) && nowMs - report.fetchedAt <= REPORT_FRESHNESS_MS
       && report.savedReset?.state === "available" && report.savedReset.availableCount !== null);

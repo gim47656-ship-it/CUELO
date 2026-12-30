@@ -44,3 +44,39 @@ for (const reason of ["pre-abort", "abort", "cancel", "initial failure", "change
     }
   });
 }
+
+test("after an atomic save with preserved size and time, a later edit still reaches the reader", async () => {
+  const dir = fs.mkdtempSync(join(tmpdir(), "watch-replace-"));
+  const file = join(dir, "code.ts");
+  const saved = join(dir, "code.tmp");
+  fs.writeFileSync(file, "v1");
+  fs.utimesSync(file, 1700000000, 1700000000);
+  const original = fs.statSync(file);
+  const reader = watchFile(file, original, () => fs.statSync(file)).body!.getReader();
+  const event = async () => new TextDecoder().decode((await reader.read()).value);
+  try {
+    const connected = await event();
+    expect(connected).toContain("event: connected");
+    const prior = /^id: (.+)$/m.exec(connected)?.[1];
+    expect(prior).toBeTruthy();
+    fs.writeFileSync(saved, "v2");
+    fs.utimesSync(saved, original.atime, original.mtime);
+    fs.renameSync(saved, file);
+    const replaced = await event();
+    expect(replaced).toContain('"size":2');
+    const current = /^id: (.+)$/m.exec(replaced)?.[1];
+    expect(current).toBeTruthy();
+    expect(current).not.toBe(prior);
+    const reconnected = watchFile(file, fs.statSync(file), () => fs.statSync(file)).body!.getReader();
+    try {
+      expect(new TextDecoder().decode((await reconnected.read()).value)).toContain(`id: ${current}\n`);
+    } finally {
+      await reconnected.cancel();
+    }
+    fs.appendFileSync(file, "!");
+    expect(await event()).toContain('"size":3');
+  } finally {
+    await reader.cancel();
+    fs.rmSync(dir, { recursive: true });
+  }
+});

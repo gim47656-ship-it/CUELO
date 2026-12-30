@@ -4,7 +4,7 @@ import { useCallback, useState } from "react";
 import { ActionButton, Badge, ToggleButton } from "@seed-design/react";
 import { formatDurationMs, formatNumber, formatTokens } from "@/components/workspace/efficiency-format";
 import { useI18n } from "@/hooks/useI18n";
-import { useRunRead } from "@/hooks/useRunXray";
+import { useWorkspaceRead } from "@/hooks/useWorkspaceRead";
 import { EFFICIENCY_RUNS_BASE } from "@/lib/hanse-efficiency-client";
 import {
   RUN_TURN_PAGE_DEFAULT,
@@ -254,7 +254,7 @@ function PreludeSection({ detail, role, t }: { detail: RunSnapshot; role: string
   const read = useCallback((signal: AbortSignal, request: RunSnapshot | "rebuild") =>
     getJson<RunPrelude>(runUrl(runId, "prelude", request === "rebuild" ? { role, rebuild: "1" } : { role }), signal),
   [runId, role]);
-  const { data: prelude, error, retry, loading } = useRunRead(read, true, rebuildFor === detail ? "rebuild" : detail);
+  const { data: prelude, error, retry, loading } = useWorkspaceRead(read, true, rebuildFor === detail ? "rebuild" : detail);
 
   const lastDigest = prelude?.recorded.digests.at(-1) ?? null;
   const rebuilt = prelude?.rebuilt;
@@ -357,7 +357,7 @@ export function RunTurnView({ detail }: { detail: RunSnapshot }) {
     } while (page.turns.length && turns.length < Math.min(limit, page.total));
     return { ...page, offset: 0, turns };
   }, [runId, role, injectedOnly]);
-  const { data: page, previous, loading, error, retry } = useRunRead(read, open, request);
+  const { data: page, previous, loading, error, retry } = useWorkspaceRead(read, open, request);
   const roles = new Set(["main", ...(previous?.roles ?? detail.roles.map(item => item.id)), role]);
   const remaining = page ? page.total - page.turns.length : 0;
   const topSources = page

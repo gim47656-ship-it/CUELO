@@ -381,6 +381,16 @@ test("one context build yields the same display context and usage as the separat
     // The anchor's recorded prompt plus the follow-up after it.
     assert.equal(combined.contextUsage?.contextWindow, 1000);
     assert.ok((combined.contextUsage?.tokens ?? 0) > 120);
+
+    // An independent context snapshot remains useful when the provider omitted billing tokens.
+    const omitted = { input: 90, output: 10, cacheRead: 0, cacheWrite: 0, totalTokens: 100, tokensMissing: true };
+    const message = anchor.message as Record<string, unknown>;
+    message.usage = omitted;
+    assert.equal((await getHistoricalContextUsage(entries, "a1"))?.tokens, 120);
+    delete message.contextSnapshot;
+    assert.equal(await getHistoricalContextUsage(entries, "a1"), undefined);
+    message.usage = { ...omitted, contextTokens: 75 };
+    assert.equal((await getHistoricalContextUsage(entries, "a1"))?.tokens, 75);
   } finally {
     globalThis.__ompRuntimePromise = saved;
   }
@@ -586,7 +596,8 @@ test("drops opaque provider replay data from UI messages but keeps it in the ent
     role: "assistant",
     provider: "test",
     model: "test-model",
-    providerPayload: { encrypted: "c".repeat(1000) },
+    get providerPayload() { return { encrypted: "c".repeat(1000) }; },
+    get inputTransformations() { throw new Error("unavailable replay transformations"); },
     content: [
       { type: "thinking", thinking: "", thinkingSignature: "s".repeat(1000) },
       { type: "text", text: "answer", textSignature: "t".repeat(100) },
@@ -596,10 +607,38 @@ test("drops opaque provider replay data from UI messages but keeps it in the ent
 
   const shown = contextOf(entries, undefined, { deferThinking: true }).messages[1];
   assert.equal("providerPayload" in shown, false);
+  assert.equal("inputTransformations" in shown, false);
   assert.deepEqual(view(shown).content, [{ type: "thinking", thinking: "" }, { type: "text", text: "answer" }]);
   assert.equal(view(shown).model, "test-model");
   assert.equal(view(storedMessage(entries[1])).content[0].thinkingSignature.length, 1000);
   assert.equal(view(storedMessage(entries[1])).providerPayload.encrypted.length, 1000);
+});
+
+test("the current request survives an unreadable tool body in a previous compacted request", () => {
+  const check = {
+    ...assistantEntry("check", "current", ""),
+    message: { role: "assistant" as const, provider: "test", model: "test",
+      content: [{ type: "toolCall", id: "run", name: "bash", arguments: { command: "bun test" } }] },
+  };
+  const entries: EntryFixture[] = [
+    userEntry("old", null, "old request"),
+    { type: "message", id: "prior", parentId: "old", message: {
+      role: "toolResult", toolCallId: "read-file", toolName: "read",
+      get content() { throw new Error("old output unavailable"); },
+      get details() { throw new Error("old details unavailable"); },
+    } },
+    userEntry("current", "prior", "check it"),
+    check,
+    { type: "message", id: "result", parentId: "check", message: {
+      role: "toolResult", toolCallId: "run", toolName: "bash", content: [], details: { exitCode: 1 },
+    } },
+    assistantEntry("reply", "result", "failed"),
+    { type: "compaction", id: "cmp", parentId: "reply", summary: "summary", firstKeptEntryId: "reply", tokensBefore: 10 },
+  ];
+  const context = contextOf(entries);
+  assert.equal(context.compactedWork?.openRequest?.summary.checks[0]?.state, "failed");
+  assert.deepEqual(context.entryIds, ["reply", "cmp"]);
+  assert.throws(() => contextOf(entries, "prior"), /old output unavailable/);
 });
 
 test("session switch projection omits only bash trace and leaves the full history intact", () => {

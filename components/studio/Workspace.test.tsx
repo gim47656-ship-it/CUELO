@@ -6,6 +6,7 @@ import { studioEncoder } from "@/native/studio/bridge";
 import { getDraft, clearDraft, keepReturnedDraft, setDraft, persistDraftsForReload } from "@/lib/draft-store";
 import { MAX_ATTACHED_IMAGES } from "@/lib/image-attachments";
 import { composeDocumentPrompt } from "@/lib/document-attachments";
+import { INTERRUPT_RESUME_MESSAGE, UPDATE_FAILURE_HEADLINE, UPDATE_FAILURE_LAST_LINE } from "@/lib/harness-notices";
 import { installDom, settle, typeInto } from "@/lib/test-dom";
 import type { WebThemeConfig } from "@/lib/settings-api";
 import type { ChatInputHandle } from "../ChatInput";
@@ -69,6 +70,8 @@ let cap: string | null = null;
 const savedBodies: string[] = [];
 const deleted: string[] = [];
 let saveGate: Promise<void> | undefined;
+let invalidPromptList = false;
+let commandListFailed = false;
 let searchGate: Promise<void> | undefined;
 const searched: string[] = [];
 const savedFetch = globalThis.fetch;
@@ -82,7 +85,7 @@ globalThis.fetch = (async (input: string, init?: RequestInit) => {
     changes.push(new URL(String(input), "http://fixture.invalid"));
     return patch ?? new Response(null, { status: 403 });
   }
-  if (path === "/api/skills") return Response.json({ skills: [{ name: "a", disableModelInvocation: true }] });
+  if (path === "/api/skills") return Response.json({ dormant: ["a"] });
   if (path === "/api/file-index") {
     const url = new URL(String(input), "http://fixture.invalid");
     assert.equal(url.searchParams.get("cwd"), session.cwd);
@@ -90,6 +93,7 @@ globalThis.fetch = (async (input: string, init?: RequestInit) => {
     if (!query) return Response.json({ files: ["sample.txt", "my folder/one.txt"], truncated: true });
     searched.push(query);
     await searchGate;
+    if (query === "broken") return Response.json({ matches: [{ path: "bad" }] });
     return Response.json({ matches: [{ path: `project/${query}.md`, isDir: false }] });
   }
   if (path === "/api/saved-prompts") {
@@ -98,8 +102,9 @@ globalThis.fetch = (async (input: string, init?: RequestInit) => {
       await saveGate;
       return Response.json({ success: true });
     }
+    if (invalidPromptList) return Response.json({ prompts: [null] });
     return Response.json({ prompts: deleted.length ? [] : [{ id: "s1", title: "Welcome",
-      body: "Project {{project_name}} · {{session_name}} · {{cwd}}\n" }] });
+      body: "Project {{project_name}} · {{session_name}} · {{cwd}}\n", createdAt: "2026-01-01", updatedAt: "2026-01-01" }] });
   }
   if (path === "/api/saved-prompts/s1" && init?.method === "DELETE") {
     deleted.push(path);
@@ -152,6 +157,7 @@ globalThis.fetch = (async (input: string, init?: RequestInit) => {
     if (body.type === "set_thinking_ceiling") cap = body.ceiling;
     if (body.type === "set_thinking_level") reasoning = body.level;
     if (body.type === "get_state") return Response.json({ success: true, data: { fastModeEnabled: false, fastModeActive: false } });
+    if (body.type === "get_commands" && commandListFailed) return new Response(null, { status: 503 });
     if (body.type === "get_commands") return Response.json({ success: true, data: { commands: [
       { name: "skill:a", source: "skill" }, { name: "skill:b", source: "skill" },
     ] } });
@@ -742,7 +748,9 @@ test("specialist decisions, forms, inbox and custom terminals stay on the same S
 
 test("Rune suggestions use scoped SDK commands, history, ranked files and one-shot prompt management", async () => {
   const root = createRoot(document.body.appendChild(document.createElement("div")));
-  const complete = async (ticket: string, kind: "slash" | "file" | "history" | "prompt", text: string, query: string, start = 0, end = text.length) => {
+  const previous = `${SUPER_MODE_HEADER}\n\n+persistent\n\nReview index.ts`;
+  activityRows = [{ role: "user", content: previous }, { role: "user", content: INTERRUPT_RESUME_MESSAGE }];
+  const request = async (ticket: string, kind: "slash" | "file" | "history" | "prompt", text: string, query: string, start = 0, end = text.length) => {
     await settle(() => {
       emit({ type: "draft", key, text });
       const action = { type: "complete", key, ticket, kind, query, quoted: text.includes('@\"'), start, end } as const;
@@ -750,6 +758,10 @@ test("Rune suggestions use scoped SDK commands, history, ranked files and one-sh
       emit(action);
     });
     await tick();
+  };
+  const complete = async (...args: Parameters<typeof request>) => {
+    await request(...args);
+    const [ticket] = args;
     assert.equal(controller.frame.completion?.ticket, ticket);
     return controller.frame.completion!.items;
   };
@@ -760,11 +772,18 @@ test("Rune suggestions use scoped SDK commands, history, ranked files and one-sh
     assert.equal(controller.frame.escapeStops, true);
     assert.equal(isStudioAction({ type: "complete", key, kind: "file", query: "x", quoted: false, ticket: "x", start: 4, end: 1 }), false);
     assert.equal(isStudioAction({ type: "pick", key, command: "remove", ticket: "x" }), false);
+    commandListFailed = true;
+    const unavailable = await complete("offline", "slash", "/", "");
+    assert.equal(controller.frame.completion?.retry, true);
+    assert.ok(unavailable.some(row => row.insert === "/session "));
+    assert.ok(!unavailable.some(row => row.label.startsWith("/skill:")));
+    commandListFailed = false;
+    const before = commands.filter(row => row.type === "get_commands").length;
     const slash = await complete("slash", "slash", "/", "");
     assert.ok(slash.some(row => row.insert === "/session "));
     assert.deepEqual(slash.filter(row => row.label.startsWith("/skill:")).map(row => row.insert), ["/skill:b ", "/skill:a "]);
     assert.equal((await complete("filter", "slash", "/skill:b", "skill:b"))[0].label, "/skill:b");
-    assert.equal(commands.filter(row => row.type === "get_commands").length, 1);
+    assert.equal(commands.filter(row => row.type === "get_commands").length - before, 1);
     const folder = (await complete("folder", "file", '@\"my\"', "my"))[0];
     assert.equal(folder.insert, '@\"my folder/\"');
     assert.equal(folder.cursor, folder.insert.length - 1);
@@ -773,14 +792,36 @@ test("Rune suggestions use scoped SDK commands, history, ranked files and one-sh
     assert.equal((await complete("local", "file", "@sam", "sam"))[0].insert, "@sample.txt ");
     await settle(() => new Promise(done => setTimeout(done, 175)));
     assert.equal(searched.at(-1), "sam");
-    assert.equal((await complete("history", "history", "", "")).at(-1)?.insert, "prior");
+    const dismiss = { type: "dismissFiles", key, ticket: "local" } as const;
+    assert.ok(isStudioAction(dismiss));
+    assert.equal(isStudioAction({ ...dismiss, ticket: "" }), false);
+    await settle(() => emit(dismiss));
+    release();
+    await tick();
+    assert.notEqual(controller.frame.completion?.items[0]?.insert, "@project/sam.md ");
+    searchGate = new Promise(done => { release = done; });
+    await complete("later", "file", "@sam", "sam");
+    await settle(() => new Promise(done => setTimeout(done, 175)));
+    const history = await complete("history", "history", "", "");
+    assert.deepEqual(history.map(item => item.insert), ["prior", previous]);
+    assert.match(history.at(-1)!.label, /\+persistent Review index\.ts$/);
     release();
     await tick();
     assert.equal(controller.frame.completion?.ticket, "history");
     searchGate = undefined;
-    await complete("rank", "file", "@deep", "deep");
+    await request("error", "file", "@broken", "broken");
+    assert.notEqual(controller.frame.completion?.ticket, "error");
+    await settle(() => new Promise(done => setTimeout(done, 175)));
+    assert.equal(controller.frame.completion?.retry, true);
+    assert.equal(controller.frame.completion?.items.length, 0);
+    await request("rank", "file", "@deep", "deep");
+    await settle(() => emit(dismiss));
     await settle(() => new Promise(done => setTimeout(done, 175)));
     assert.equal(controller.frame.completion?.items[0].insert, "@project/deep.md ");
+    invalidPromptList = true;
+    assert.deepEqual(await complete("unreadable", "prompt", "//wel", "wel"), []);
+    assert.equal(controller.frame.completion?.retry, true);
+    invalidPromptList = false;
     const choices = await complete("p1", "prompt", "//wel", "wel");
     assert.equal(choices[0].insert, "Project fixture · Draft · /fixture\n");
     assert.equal(choices.some(row => row.command === "save"), false);
@@ -815,6 +856,9 @@ test("Rune suggestions use scoped SDK commands, history, ranked files and one-sh
     await settle(() => controller.manager?.close());
     assert.equal(document.querySelector("dialog"), null);
   } finally {
+    invalidPromptList = false;
+    commandListFailed = false;
+    activityRows = [];
     saveGate = searchGate = undefined;
     await settle(() => root.unmount());
     clearDraft(session.id);
@@ -1119,6 +1163,11 @@ test("a missing Rune module shows retry and working workspace actions, without l
 
 test("Rune controls route only visible model, branch, role, preset and reasoning choices to the live SDK", async () => {
   const root = createRoot(document.body.appendChild(document.createElement("div")));
+  // First mount removes legacy inline colors. Serve the palette from CSS as the app does.
+  const theme = document.createElement("style");
+  theme.textContent = `:root { --bg:#ab0000; --bg-panel:#ab0001; --bg-raised:#ab0002; --bg-hover:#ab0003;
+    --text:#ab0004; --text-muted:#ab0005; --danger:#ab0006; --accent:#ab0007; }`;
+  document.head.appendChild(theme);
   const invoke = (id: string) => settle(() => emit({ type: "tool", key, id }));
   const option = (group: string, label: string) => {
     const row = controller.frame.tools.find(tool => tool.group === group && tool.label === label);
@@ -1126,10 +1175,6 @@ test("Rune controls route only visible model, branch, role, preset and reasoning
     return row;
   };
   try {
-    const rootStyle = document.documentElement.style;
-    for (const [i, name] of ["bg", "bg-panel", "bg-raised", "bg-hover", "text", "text-muted", "danger", "accent"].entries()) {
-      rootStyle.setProperty(`--${name}`, `#ab000${i}`);
-    }
     await settle(() => root.render(<Harness advanced={false} />));
     await tick();
     assert.equal(controller.frame.palette?.canvas, "#ab0000");
@@ -1188,7 +1233,7 @@ test("Rune controls route only visible model, branch, role, preset and reasoning
     reasoning = "auto";
     cap = null;
     await settle(() => root.unmount());
-    document.documentElement.removeAttribute("style");
+    theme.remove();
     document.body.replaceChildren();
   }
 });
@@ -1399,6 +1444,29 @@ test("Rune appearance selections use the existing reversible local stores and le
   }
 });
 
+test("restart instructions remain readable while only human requests enter question navigation", () => {
+  const notice = `${UPDATE_FAILURE_HEADLINE}\nrequestId=r stageHash=h\n${UPDATE_FAILURE_LAST_LINE}`;
+  const { rows } = conversation([
+    { role: "user", content: [{ type: "text", text: INTERRUPT_RESUME_MESSAGE }] },
+    { role: "user", content: notice },
+    { role: "user", content: `${notice}\nStop now` },
+    { role: "user", content: "[자동 재개] 직접 적은 내용" },
+    { role: "user", content: [{ type: "text", text: INTERRUPT_RESUME_MESSAGE },
+      { type: "image", source: { type: "url", url: "test.png" } }] },
+  ], ["resume", "failed", "reply", "typed", "image"], false, false, false, false);
+  assert.deepEqual(rows.map(row => row.role), ["system", "system", "user", "user", "user"]);
+  assert.equal(rows[0].text, INTERRUPT_RESUME_MESSAGE);
+  assert.ok(rows[0].foldPreview);
+  assert.equal(rows[1].foldPreview, undefined);
+  assert.equal(rows[2].text, `${notice}\nStop now`);
+  assert.equal(rows[4].detail, "image:0");
+  const frame = { title: "CUELO", active: "one", sessions: [], tools: [], messages: rows };
+  const encode = studioEncoder();
+  encode(frame);
+  const update = JSON.parse(encode({ ...frame, messages: [{ ...rows[0], foldPreview: "수정" }, ...rows.slice(1)] }));
+  assert.equal(update.messages[0].foldPreview, "수정");
+});
+
 test("question labels follow the typed request without changing copied text or retaining an obsolete label", () => {
   const text = `${SUPER_MODE_HEADER}\n\n+persistent\n\nReview index.ts`;
   const document = composeDocumentPrompt("Read this", [{ name: "notes.txt", mimeType: "text/plain", size: 7, text: "private" }]);
@@ -1456,7 +1524,7 @@ function Launcher() {
   const input = useRef<ChatInputHandle>(null);
   const record = () => { actions.push("navigation"); };
   const nav = useSessionNavigation({ initialNavigation, refreshKey, setRefreshKey, isCompactWorkspace: false, setCompactDrawerOpen: record,
-    requestComposerFocus: record, setActiveTopPanel: record, dispatchWorkspaceLayout: record, setFileTabs: record, setActiveFileTabId: record });
+    requestComposerFocus: record, setActiveTopPanel: record, dispatchWorkspaceLayout: record, selectFileProject: record });
   const { primary } = usePaneChannels(nav.sessionKey, null);
   const pane = { session: nav.selectedSession, newSessionCwd: nav.newSessionCwd, source: primary, chatInputRef: input };
   return <>

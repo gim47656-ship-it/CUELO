@@ -188,7 +188,16 @@ export async function candidateCommit(exec: Exec, git: string, root: string, tre
 
 type Run = { id: number; html_url: string; display_title: string; path: string; event: string; head_branch: string; head_sha: string;
   status: string; conclusion: string | null; created_at: string; run_started_at?: string; updated_at: string };
-type Job = { id: number; name: string; status: string; conclusion: string | null };
+type Job = { id: number; name: string; status: string; conclusion: string | null; steps?: unknown[]; runner_id?: number | null };
+
+/** Platform refusals GitHub reports only as a check-run annotation; the text shown is ours, never the remote one. */
+const STARTUP_BLOCKS: [RegExp, string][] = [
+  [/^The job was not started because recent account payments have failed or your spending limit needs to be increased\b/,
+    "recent account payments have failed or the spending limit needs to be increased (GitHub Billing & plans)"],
+  [/^The job was not started because an Actions budget is preventing further use\b/, "an Actions budget is preventing further use (GitHub billing budgets)"],
+];
+/** A failed job that no runner picked up and that ran no step: it has no log to quote. */
+const neverStarted = (job: Job) => job.conclusion === "failure" && Array.isArray(job.steps) && job.steps.length === 0 && !job.runner_id;
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   signal?.throwIfAborted();
@@ -248,7 +257,7 @@ export async function startRemoteVerification(plan: RemotePlan, candidate: { com
   const shapeOk = (run: Run) => run.path === plan.workflowPath && run.event === "workflow_dispatch" && run.head_branch === plan.ref
     && run.display_title.startsWith(prefix) && now() - Date.parse(run.created_at) < RUN_MAX_AGE_MS;
   /** success: every required job of a trusted, successful run passed. Otherwise the failing jobs (empty when the run itself is unusable). */
-  const verify = async (run: Run): Promise<{ ok: true } | { ok: false; failed: Job[]; reason: string }> => {
+  const verify = async (run: Run): Promise<{ ok: true } | { ok: false; failed: Job[]; reason: string; unstarted?: Job[] }> => {
     if (!shapeOk(run)) return { ok: false, failed: [], reason: `run ${run.id} is not a dispatch of ${plan.workflowPath} on ${plan.ref} for tree ${candidate.tree}` };
     if (!await trustedDefinition(run.head_sha)) return { ok: false, failed: [], reason: `run ${run.id} used a ${plan.workflowPath} that differs from the trusted ${plan.ref} copy` };
     const listed = ((await gh([`repos/${plan.slug}/actions/runs/${run.id}/jobs?filter=latest&per_page=100`])) as { jobs?: Job[] })?.jobs ?? [];
@@ -258,7 +267,19 @@ export async function startRemoteVerification(plan: RemotePlan, candidate: { com
       if (matching.length !== 1 || matching[0].conclusion !== "success") failed.push(matching[0] ?? { id: 0, name, status: "missing", conclusion: null });
     }
     if (run.status === "completed" && run.conclusion === "success" && !failed.length) return { ok: true };
-    return { ok: false, failed, reason: `run ${run.id} concluded ${run.conclusion ?? run.status}` };
+    return { ok: false, failed, reason: `run ${run.id} concluded ${run.conclusion ?? run.status}`, unstarted: listed.filter(neverStarted) };
+  };
+  /** Why a never-started job of a trusted run was refused. An unreadable or unknown reason is said so; the run stays failed. */
+  const startupBlock = async (job: Job) => {
+    let why: string;
+    try {
+      const notes = (await gh([`repos/${plan.slug}/check-runs/${job.id}/annotations`])) as { annotation_level?: unknown; message?: unknown }[];
+      const messages = notes.filter((note) => note.annotation_level === "failure").map((note) => String(note.message));
+      why = STARTUP_BLOCKS.find(([pattern]) => messages.some((message) => pattern.test(message)))?.[1] ?? "GitHub gave no recognized reason";
+    } catch {
+      why = "the reason could not be read from GitHub";
+    }
+    return `${job.name} was not started (no step ran): ${why}.`;
   };
   const seconds = (run: Run) => Math.max(0, Math.round((Date.parse(run.updated_at) - Date.parse(run.run_started_at ?? run.created_at)) / 1000));
   const unavailable = (error: unknown, what: string) => {
@@ -381,10 +402,13 @@ export async function startRemoteVerification(plan: RemotePlan, candidate: { com
           const verdict = await verify(run);
           if (verdict.ok) return { runId: id, url: run.html_url, reused: !ours, seconds: seconds(run), jobs: names };
           const failures = verdict.failed.filter((job) => job.conclusion === "failure");
-          if (!shapeOk(run) || !failures.length || !await trustedDefinition(run.head_sha)) {
-            throw new Error(`Remote candidate checks did not pass: ${verdict.reason}${verdict.failed.length ? ` (${verdict.failed.map((job) => `${job.name}: ${job.conclusion ?? job.status}`).join(", ")})` : ""}. ${run.html_url}`);
+          const trusted = shapeOk(run) && await trustedDefinition(run.head_sha);
+          if (!failures.length || !trusted) {
+            const blocked = trusted ? await Promise.all((verdict.unstarted ?? []).slice(0, 3).map(startupBlock)) : [];
+            throw new Error(`Remote candidate checks did not pass: ${verdict.reason}${verdict.failed.length ? ` (${verdict.failed.map((job) => `${job.name}: ${job.conclusion ?? job.status}`).join(", ")})` : ""}. ${blocked.map((line) => `${line} `).join("")}${run.html_url}`);
           }
           const tails = await Promise.all(failures.slice(0, 3).map(async (job) => {
+            if (neverStarted(job)) return `--- ${job.name} ---\n${await startupBlock(job)}`;
             const log = await exec("gh", ["api", `repos/${plan.slug}/actions/jobs/${job.id}/logs`], { cwd: root });
             const lines = log.code === 0 ? log.stdout.split(/\r?\n/).map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z ?/, "")).filter((line) => line.trim() && !line.startsWith("##[")) : [];
             return `--- ${job.name} ---\n${lines.slice(-LOG_TAIL_LINES).join("\n").slice(-6_000) || "(log unavailable)"}`;

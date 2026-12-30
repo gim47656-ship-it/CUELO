@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { getAgentDir } from "@oh-my-pi/pi-utils";
 import { writePrivateFileAtomicSync } from "./atomic-file";
-import { derivePromptTitle, type SavedPrompt } from "./saved-prompts";
+import { derivePromptTitle, isSavedPromptList, type SavedPrompt } from "./saved-prompts";
 
 export const MAX_SAVED_PROMPT_BYTES = 20 * 1024;
 const FILE_NAME = "cuelo-saved-prompts.json";
@@ -20,16 +20,7 @@ export function listSavedPrompts(agentDir = getAgentDir()): SavedPrompt[] {
   }
   try {
     const data = JSON.parse(raw);
-    if (data?.version !== 1 || !Array.isArray(data.prompts)) throw new Error("Invalid store");
-    const ids = new Set<string>();
-    for (const entry of data.prompts) {
-      if (!entry || typeof entry.id !== "string" || !entry.id || ids.has(entry.id)
-        || typeof entry.title !== "string" || typeof entry.body !== "string"
-        || typeof entry.createdAt !== "string" || typeof entry.updatedAt !== "string") {
-        throw new Error("Invalid entry");
-      }
-      ids.add(entry.id);
-    }
+    if (data?.version !== 1 || !isSavedPromptList(data.prompts)) throw new Error("Invalid store");
     return data.prompts;
   } catch (error) {
     throw new Error("Saved prompts file is corrupt or unsupported; it was not changed", { cause: error });

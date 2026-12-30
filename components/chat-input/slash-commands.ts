@@ -1,6 +1,6 @@
 /** The slash-command palette: built-in commands, ranking and grouping, and submitting a slash message. */
 import type { BuiltinSlashCommandResult } from "@/hooks/useAgentSession";
-import type { SlashCommandInfo } from "@/lib/omp-types";
+import { SLASH_SOURCES, type SlashCommandInfo } from "@/lib/omp-types";
 
 export type LocalBuiltinSlashCommand = {
   name: string;
@@ -19,8 +19,6 @@ export const BUILTIN_SLASH_COMMANDS: LocalBuiltinSlashCommand[] = [
   { name: "session", descriptionKey: "chat.commandSession", source: "builtin" },
   { name: "copy", descriptionKey: "chat.commandCopy", source: "builtin" },
 ];
-
-export const SLASH_SOURCES: SlashCommandSource[] = ["builtin", "extension", "custom", "mcp_prompt", "prompt", "file", "skill"];
 
 export const SLASH_SOURCE_GROUP_LABEL_KEYS: Record<SlashCommandSource, string> = {
   builtin: "chat.builtIn",
@@ -128,9 +126,9 @@ export async function dispatchSlashSubmission(
 ): Promise<boolean> {
   const name = message.slice(1).split(/\s/, 1)[0];
   try {
-    const discovered = commands?.length ? commands : await loadCommands?.() ?? [];
-    const command = [...BUILTIN_SLASH_COMMANDS, ...discovered]
-      .find((entry) => entry.name === name || ("aliases" in entry && entry.aliases?.includes(name)));
+    const builtin = BUILTIN_SLASH_COMMANDS.find(entry => entry.name === name);
+    const discovered = builtin || commands?.length ? commands : await loadCommands?.();
+    const command = builtin ?? discovered?.find(entry => entry.name === name || entry.aliases?.includes(name));
     if (hasAttachments && (!command || command.source === "builtin")) {
       showError(`/${name} cannot run with attachments. Remove them and retry.`);
       return false;

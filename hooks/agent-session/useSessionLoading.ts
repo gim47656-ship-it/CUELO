@@ -4,7 +4,7 @@ import type { AgentMessage, CompactedWork } from "@/lib/types";
 import { sendAgentCommand } from "@/lib/agent-client";
 import { getToolNamesForPreset, getPresetFromTools, type ToolEntry } from "@/lib/tool-presets";
 import { rememberWorktreeNotice, type SessionWorktreeNotice } from "@/lib/session-worktree/client";
-import type { ContextUsage, SlashCommandInfo } from "@/lib/omp-types";
+import { SLASH_SOURCES, type ContextUsage, type SlashCommandInfo } from "@/lib/omp-types";
 import type { ThinkingCeiling } from "@/lib/thinking-ceiling";
 import { mergeSubagentSnapshots } from "@/lib/subagent-snapshots";
 import { isLocalCommandEntryId, withLocalCommandOutputs } from "@/lib/transcript-plan";
@@ -14,12 +14,18 @@ import type { SessionStateApi } from "./useSessionState";
 import { fetchAgentState, fetchTranscript, preloadSession, rememberSession, type SessionSeed } from "./session-preload";
 import { messagesAddedDuringRead, transcriptIncludesEntry } from "./session-snapshot";
 
+function validCommand(row: SlashCommandInfo) {
+  if (!row || typeof row.name !== "string" || !row.name.trim() || !SLASH_SOURCES.includes(row.source)) return false;
+  if (row.description != null && typeof row.description !== "string") return false;
+  return row.aliases == null || (Array.isArray(row.aliases) && row.aliases.every(alias => typeof alias === "string"));
+}
+
 export function useSessionLoading(ctx: SessionStateApi) {
   const {
     newSessionCwd, onSessionCreated, isNew, setData, setLoading, setError, setActiveLeafId, setCompactedWork, messagesRef, entryIdsRef,
     setNewSessionDefaultModel, toolPreset, setThinkingLevel, setEffectiveThinkingLevel, setThinkingCeiling,
     contextGenRef, setContextUsage, setSystemPrompt, setCurrentModelOverride, setPendingModel,
-    setSlashCommands, setSlashCommandsLoading, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setQueuedMessages,
+    setSlashCommands, statusEventSeqRef, setExtensionStatuses, setExtensionWidgets, setQueuedMessages,
     setSubagents, sessionIdRef, sessionGenRef, setCreatedSessionId, sessionSnapshotEntryIdRef, localCommandOutputsRef, ensuringNewSessionRef,
     pendingNewSessionRequestRef, newSessionPromotedRef, effectiveNewSessionCwdRef, newSessionModelOverrideRef,
     newSessionAccountRef, thinkingLevelOverrideRef, newSessionRunningModelRef, newSessionModelSyncRef,
@@ -406,30 +412,32 @@ export function useSessionLoading(ctx: SessionStateApi) {
     return run;
   }, [newSessionModelOverrideRef, newSessionModelSyncRef, newSessionRunningModelRef]);
 
-  const loadSlashCommands = useCallback(async () => {
+  const commandRead = useRef<{ owner: ReturnType<typeof beginSessionLoad>; result: Promise<SlashCommandInfo[]> } | null>(null);
+  const loadSlashCommands = useCallback(async (mode?: "reload") => {
     const generation = sessionGenRef.current;
     const sid = sessionIdRef.current ?? await ensureNewSession();
-    if (sessionGenRef.current !== generation || sessionIdRef.current !== sid) return [] as SlashCommandInfo[];
-    if (!sid) {
-      setSlashCommands([]);
-      return [] as SlashCommandInfo[];
-    }
-    const load = beginSessionLoad(sessionIdRef, sessionGenRef, sid);
-    setSlashCommandsLoading(true);
-    try {
-      const data = await sendAgentCommand<SlashCommandsResponse>(sid, { type: "get_commands" });
-      const commands = data?.commands ?? [];
-      if (!load.isCurrent()) return [] as SlashCommandInfo[];
-      setSlashCommands(commands);
-      return commands;
-    } catch (e) {
-      console.error("Failed to load slash commands:", e);
-      if (load.isCurrent()) setSlashCommands([]);
-      return [] as SlashCommandInfo[];
-    } finally {
-      if (load.isCurrent()) setSlashCommandsLoading(false);
-    }
-  }, [ensureNewSession, sessionGenRef, sessionIdRef, setSlashCommands, setSlashCommandsLoading]);
+    if (sessionGenRef.current !== generation || sessionIdRef.current !== sid) throw new Error("Conversation changed");
+    if (!sid) return [];
+    // Two menus can need the same list. A successful /reload, however,
+    // invalidates even a request that is still waiting for its answer.
+    if (mode !== "reload" && commandRead.current?.owner.isCurrent()) return commandRead.current.result;
+    const owner = beginSessionLoad(sessionIdRef, sessionGenRef, sid);
+    const ownsRead = () => owner.isCurrent() && commandRead.current?.owner === owner;
+    const result = sendAgentCommand<SlashCommandsResponse>(sid, { type: "get_commands" }).then(data => {
+      if (!ownsRead()) throw new Error("Command list superseded");
+      const rows = data?.commands;
+      if (!Array.isArray(rows) || !rows.every(validCommand)) throw new Error("Invalid command list");
+      setSlashCommands(rows);
+      return rows;
+    }).catch(error => {
+      if (ownsRead()) setSlashCommands([]);
+      throw error;
+    }).finally(() => {
+      if (commandRead.current?.owner === owner) commandRead.current = null;
+    });
+    commandRead.current = { owner, result };
+    return result;
+  }, [ensureNewSession, sessionGenRef, sessionIdRef, setSlashCommands]);
 
   return {
     loadSession, refreshLiveTranscript, loadContext, loadTools, observedTools, promoteNewSession, ensureNewSession,

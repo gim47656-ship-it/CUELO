@@ -14,6 +14,21 @@ const inputs = buildProviderListingInputs(
   { credentials: { list: () => [] }, keys: { source: () => undefined } },
 );
 
+test("a display-only subset keeps the catalog's login methods without reading unrelated accounts", () => {
+  const selected = new Set(["anthropic", "openai-codex", "not-in-catalog", "typesafe"]);
+  const reads = new Set<string | undefined>();
+  const subset = buildProviderListingInputs(
+    [...MODEL_PROVIDERS, "typesafe"].map(provider => ({ provider })),
+    {
+      credentials: { list(id) { reads.add(id); return []; } },
+      keys: { source(id) { reads.add(id); return undefined; } },
+    },
+    selected,
+  );
+  expect(subset).toEqual(inputs.filter(input => selected.has(input.id)));
+  expect([...reads].sort()).toEqual(["anthropic", "openai-codex"]);
+});
+
 test("openai-codex is named by its primary login, offers the device login, and has no API-key form", () => {
   const codex = inputs.find((input) => input.id === "openai-codex");
   const primaryName = getOAuthProviders().find((login) => login.id === "openai-codex")?.name;

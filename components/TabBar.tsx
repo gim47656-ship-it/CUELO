@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { getFileIcon } from "./FileIcons";
 import { useI18n } from "@/hooks/useI18n";
+import { useTabListReveal } from "@/hooks/useTabListReveal";
 
 export interface Tab {
   id: string;
@@ -22,9 +23,11 @@ interface Props {
 export function TabBar({ tabs, activeTabId, onSelectTab, onCloseTab }: Props) {
   const { t, locale } = useI18n();
   const [hoveredClose, setHoveredClose] = useState<string | null>(null);
+  const setList = useTabListReveal(activeTabId);
 
   return (
     <div
+      ref={setList}
       className="file-tab-list"
       role="tablist"
       aria-label={locale === "ko" ? "열린 파일 탭" : "Open file tabs"}

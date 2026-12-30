@@ -486,7 +486,7 @@ export interface JobNotice {
  * 백그라운드 job 하나의 완료 기록: job id, 그 job이 남긴 출력, 기록에 있으면 종료 코드. `failed`는 도구가 오류로 끝난 것,
  * `details`는 도구가 돌려준 결과 details(git_finalize의 `ok`, `commitSha`, `refused`)다.
  */
-interface JobCompletion { jobId: string; text: string; exitCode: number | null; failed?: boolean; details?: object }
+interface JobCompletion { jobId: string; text: string; exitCode: number | null; failed?: boolean; details?: object; job: object }
 
 /** 완료 기록으로 바꾼 결과(`resolveBackgroundResults`)의 details에 붙는 표시: 어느 job이, 어느 호출 뒤에 끝났다고 기록됐는지. */
 interface BackgroundJob { jobId: string; after: string }
@@ -519,7 +519,7 @@ function completion(jobId: string, text: string, job: object = {}): JobCompletio
   const footer = /(?:^|\n)Command exited with code (-?\d+)(?:\n(?:Result length: .*|\[took .*\])?)*$/.exec(text.trimEnd());
   const exitCode = "exitCode" in job && typeof job.exitCode === "number" ? job.exitCode : footer ? Number(footer[1]) : null;
   const details = "toolResultDetails" in job && job.toolResultDetails && typeof job.toolResultDetails === "object" ? job.toolResultDetails : undefined;
-  return { jobId, text, exitCode, failed: "status" in job && job.status === "failed", details };
+  return { jobId, text, exitCode, failed: "status" in job && job.status === "failed", details, job };
 }
 
 /** `wait` 결과의 끝난 job들: details.jobs에 출력, 오류나 도구 결과가 실린 것, 거기에 아무것도 없으면 글의 `### bg_N [bash] — completed` 절의 코드 블록. */
@@ -584,16 +584,19 @@ function readProcCompletion(block: ToolCallContent, result: ToolResultMessage): 
  * 판정에 쓰지 않는다 — 판정은 출력과 종료 코드로만 한다. 종료 코드가 없는 다른 도구는 failed면 오류로 끝난 결과다.
  * 값에는 그 턴 호출의 결과만 있다.
  */
-export function resolveBackgroundResults(
+function resolveBackgroundResults(
   blocks: readonly AssistantContentBlock[],
   toolResults: ReadonlyMap<string, ToolResultMessage>,
   notices: readonly JobNotice[] = [],
-): Map<string, ToolResultMessage> {
+) {
   const resolved = new Map<string, ToolResultMessage>();
   const waiting = new Map<string, { block: ToolCallContent; result: ToolResultMessage }>();
-  const noticesAfter = new Map<string, JobNotice[]>();
+  const noticesAfter = new Map<string, JobCompletion[]>();
   for (const notice of notices) {
-    if (notice.after !== null) noticesAfter.set(notice.after, [...(noticesAfter.get(notice.after) ?? []), notice]);
+    if (notice.after === null) continue;
+    const deliveries = noticesAfter.get(notice.after) ?? [];
+    deliveries.push(...readNoticeCompletions(notice));
+    noticesAfter.set(notice.after, deliveries);
   }
   const settle = (completions: readonly JobCompletion[], after: string) => {
     for (const done of completions) {
@@ -619,9 +622,10 @@ export function resolveBackgroundResults(
       const proc = block.toolName === "read" ? readProcCompletion(block, result) : null;
       if (proc) settle([proc], block.toolCallId);
     }
-    for (const notice of noticesAfter.get(block.toolCallId) ?? []) settle(readNoticeCompletions(notice), block.toolCallId);
+    const deliveries = noticesAfter.get(block.toolCallId);
+    if (deliveries) settle(deliveries, block.toolCallId);
   }
-  return resolved;
+  return { results: resolved, noticesAfter };
 }
 
 /* ---------- 흐름 ---------- */
@@ -827,25 +831,39 @@ function readFlow(blocks: readonly AssistantContentBlock[], toolResults: Readonl
   let trail: RunEvidence | undefined;
   let release: ReleaseEvidence | undefined;
   let commit: string | null = null;
+  let editedSinceCommit = false;
+  const recordCommit = (step: WorkStep) => {
+    if (step.stage === "commit" && step.outcome === "done") {
+      commit = step.commit;
+      editedSinceCommit = false;
+    } else if (step.stage === "edit" && step.outcome === "done" && !step.recordOnly && !step.dispatch) {
+      editedSinceCommit = true;
+    }
+  };
   let firstDeploy = Infinity;
   const list = Array.isArray(blocks) ? blocks : [];
   const launches: ReadonlyMap<string, ToolResultMessage> = toolResults instanceof Map ? toolResults : new Map();
-  const results = resolveBackgroundResults(list, launches, Array.isArray(jobNotices) ? jobNotices : []);
+  const { results, noticesAfter } = resolveBackgroundResults(list, launches, Array.isArray(jobNotices) ? jobNotices : []);
   const read: FlowEntry[] = [];
   list.forEach((block, order) => {
     if (!block || block.type !== "toolCall") return;
     const result = results.get(block.toolCallId);
     const command = readBashCommand(block);
-    if (command === null) {
-      if (release && result && block.toolName === "wait") release.wait(result);
-      const step = readStep(block, result, live, cwd);
-      if (step?.stage === "commit" && step.outcome === "done") commit = step.commit;
-      if (step?.stage === "edit" && step.outcome === "done" && !step.recordOnly && !step.dispatch) commit = null;
-      if (step) read.push({ step, order });
-      return;
+    if (command !== null && result && (command.includes("watch-ci.mjs") || command.includes("updates/apply") || (release && command.includes("cuelo-cloud-update/")))) {
+      (release ??= new ReleaseEvidence(live)).observe(command, result, order, commit, editedSinceCommit, recordedExit(result), () => resultText(result));
     }
-    if (result && (command.includes("watch-ci.mjs") || command.includes("updates/apply") || (release && command.includes("cuelo-cloud-update/")))) {
-      (release ??= new ReleaseEvidence(live)).observe(command, result, order, commit, recordedExit(result), () => resultText(result));
+    if (release) {
+      if (result && block.toolName === "wait") release.wait(result);
+      const deliveries = noticesAfter.get(block.toolCallId);
+      if (deliveries) for (const { job, text } of deliveries) release.notice(job, text);
+    }
+    if (command === null) {
+      const step = readStep(block, result, live, cwd);
+      if (step) {
+        recordCommit(step);
+        read.push({ step, order });
+      }
+      return;
     }
     const analysis = judgeCommand(command, result, true);
     if (checks) {
@@ -862,7 +880,7 @@ function readFlow(blocks: readonly AssistantContentBlock[], toolResults: Readonl
     }
     if (analysis.github) observeRuns(trail ??= new RunEvidence(), command, result, order, analysis.github);
     for (const step of readShellSteps(block, result, live, cwd, command, analysis)) {
-      if (step.stage === "commit" && step.outcome === "done") commit = step.commit;
+      recordCommit(step);
       // 백그라운드로 넘어간 뒤 완료 기록이 없는 검사는 결과가 빠진 것이 아니라 job의 끝이 기록되지 않은 것이다.
       const launch = result ? undefined : launches.get(block.toolCallId);
       if (step.stage === "check" && step.reason === "noResult" && launch && launchedJob(launch)) step.reason = "noCompletion";

@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAgentSession, type AgentCompletionResult, type UseAgentSessionOptions } from "@/hooks/useAgentSession";
+import { useI18n } from "@/hooks/useI18n";
+import { useManualCopy } from "./CopySelection";
 
 export type Agent = ReturnType<typeof useAgentSession>;
 
@@ -61,7 +63,9 @@ export function useConversation({ playAttention, onAgentEnd, ...options }: Optio
     if (completion.outcome !== "aborted") cancelEndToneRef.current = playAttention?.();
     onAgentEnd?.(completion);
   }, [onAgentEnd, playAttention]);
-  const session = useAgentSession({ ...options, onAgentEnd: handleAgentEnd });
+  const { locale } = useI18n();
+  const { offer, selection } = useManualCopy(options.session?.id ?? null, locale === "ko");
+  const session = useAgentSession({ ...options, onAgentEnd: handleAgentEnd, onCopyBlocked: offer });
   const { agentRunning, activeSessionId, extensionDialog } = session;
   useEffect(() => {
     if (agentRunning) cancelEndToneRef.current?.();
@@ -74,16 +78,16 @@ export function useConversation({ playAttention, onAgentEnd, ...options }: Optio
     sounded.current = dialogId;
     return playAttention?.();
   }, [dialogId, playAttention]);
-  return session;
+  return { state: session, selection };
 }
 
 export function SessionOwner({ source, ...options }: Options & { source: SessionChannel }) {
   const { transcript, agent } = source;
   const transcriptMounted = useSyncExternalStore(transcript.subscribe, transcript.read, transcript.read);
-  const state = useConversation({ ...options, transcriptMounted });
+  const { state, selection } = useConversation({ ...options, transcriptMounted });
   // Publish only committed snapshots. A suspended or abandoned render must
   // never replace the action callbacks of the conversation on screen.
   useLayoutEffect(() => { agent.publish(state); });
   useLayoutEffect(() => () => agent.publish(null), [agent]);
-  return null;
+  return selection;
 }

@@ -47,7 +47,7 @@ export function UsageView({
         <span className="inline-flex items-center gap-1.5"><span className="size-2 bg-metric-recent" aria-hidden="true" />이번 구간</span>
         <span className="inline-flex items-center gap-1.5"><span className="h-3 w-0.5 bg-text" aria-hidden="true" />페이스</span>
       </div>
-      {data && data.reports.length === 0 ? (
+      {state.status === "fresh" && state.data.reports.length === 0 ? (
         <div className="p-4 text-sm text-text-muted">인증된 계정의 사용량 정보가 없습니다. `omp usage`로 확인하세요.</div>
       ) : null}
       {data?.reports.map((report, index) => {

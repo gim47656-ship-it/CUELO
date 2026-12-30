@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/hooks/useI18n";
-import { MAIN_PRESETS, mainPresetSelection, type MainPresetSelection, type UsageReport } from "@/lib/hanse-resource-client";
+import { freshUsageReports, type UsageSnapshotController } from "@/hooks/useUsageSnapshot";
+import { MAIN_PRESETS, mainPresetSelection, type MainPresetSelection } from "@/lib/hanse-resource-client";
 import { evaluateNewSessionQuotaGuard, isQuotaGuardProvider } from "@/lib/new-session-quota-guard";
 import styles from "./NewSessionQuotaGuard.module.css";
 
@@ -13,8 +14,7 @@ type Options = {
   provider?: string;
   modelId?: string;
   automaticModel: boolean;
-  reports?: readonly UsageReport[];
-  receivedAt?: number;
+  usage?: Pick<UsageSnapshotController, "state" | "receivedAt">;
   select: (preset: MainPresetSelection, automatic?: boolean) => Promise<boolean>;
 };
 type Applied = { alias: string; primaryProvider: GuardedProvider; revertPreset: MainPresetSelection; revertLabel: string };
@@ -28,7 +28,7 @@ function revertTarget(provider: GuardedProvider, modelId: string): Pick<Applied,
 }
 
 // ChatWindow is keyed by the draft/session, unlike the start area which can temporarily disappear.
-export function useNewSessionQuotaGuard({ eligible, provider, modelId, automaticModel, reports, receivedAt, select }: Options) {
+export function useNewSessionQuotaGuard({ eligible, provider, modelId, automaticModel, usage, select }: Options) {
   const { t } = useI18n();
   const [enteredAt] = useState(Date.now);
   const [auto, setAuto] = useState(() => {
@@ -39,9 +39,10 @@ export function useNewSessionQuotaGuard({ eligible, provider, modelId, automatic
   const [saveError, setSaveError] = useState<string | null>(null);
   const [applied, setApplied] = useState<Applied | null>(null);
   const primary = isQuotaGuardProvider(provider) && modelId ? provider : null;
+  const reports = freshUsageReports(usage);
   // After a switch the displayed model is the target, so evaluating again would offer the way back.
   const offer = eligible && primary && !closed && !applied && reports
-    ? evaluateNewSessionQuotaGuard(reports, Math.max(enteredAt, receivedAt ?? enteredAt), primary, modelId)
+    ? evaluateNewSessionQuotaGuard(reports, Math.max(enteredAt, usage?.receivedAt ?? enteredAt), primary, modelId)
     : null;
   const decided = useRef(false);
   const manual = () => {

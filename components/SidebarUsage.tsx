@@ -7,13 +7,12 @@ import {
   accountIdentities,
   limitExhausted,
   type ResourceLoadState,
-  type UsageLimit,
   type UsageReport,
   type UsageSnapshot,
 } from "@/lib/hanse-resource-client";
 import type { OAuthReloginOutcome, OAuthReloginTarget } from "./ModelsConfig";
 import { ProviderIcon } from "./models-config/LazyProviderIcon";
-import { shortWindowAlert, usageWindowKind } from "@/lib/usage-window";
+import { shortWindowAlert, usageWindowKind, usedFraction, visibleUsageLimits } from "@/lib/usage-window";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useNow } from "@/hooks/useNow";
 
@@ -78,13 +77,6 @@ export interface UsageStripAccount {
   usable: boolean;
 }
 
-/** The share of a limit that is used, or null when the report did not measure it. */
-function usedFraction(limit: UsageLimit): number | null {
-  const fraction = limit.amount?.usedFraction;
-  if (typeof fraction !== "number" || !Number.isFinite(fraction)) return null;
-  return fraction;
-}
-
 /**
  * 순서 키. provider 안에서 계정을 가리키는 안정 identity가 기준이고, 그 값이 없는 보고서만
  * 로컬 credential id나 목록 자리로 떨어진다(이 둘은 이 브라우저 안에서만 쓰인다).
@@ -116,7 +108,7 @@ function usageStripAccounts(reports: readonly UsageReport[], now: number): Usage
     if (report.disabled === true && !authError) return;
     const identity = identities[index];
     const autoBlocked = typeof report.autoBlockedUntilMs === "number" && report.autoBlockedUntilMs > now;
-    const limits = report.disabled === true ? [] : report.limits ?? [];
+    const limits = report.disabled === true ? [] : visibleUsageLimits(report);
     // 계정 전체가 함께 쓰는 창(`scope.shared`)이 소진되면 그 계정은 통째로 막힌다. 남아 있는
     // 다른 창(예: 주간이 100%인 계정의 5시간 0%)을 가용으로 세면 안 된다. 티어·모델 전용 창은
     // 그 창만 막으므로 여기 들어오지 않는다 — 코어도 같은 기준으로 둘을 구분한다.
@@ -266,6 +258,10 @@ export function SidebarUsage({ usage, onOpen, onRelogin }: {
   const reports = usage.state.data?.reports ?? [];
   const now = useNow(NOW_TICK_MS);
   const accounts = orderStripAccounts(usageStripAccounts(reports, now), savedOrder);
+  const failed = usage.state.status === "error" || usage.state.status === "stale";
+  const notice = failed
+    ? t(accounts.some(account => account.rows.length > 0) ? "usage.lastKnown" : "usage.unavailable")
+    : null;
 
   // 순서를 바꾸면 그 계정 묶음이 DOM 안에서 자리를 옮기며 포커스를 잃을 수 있다. 누른 버튼으로
   // 포커스를 돌려 두고, 끝에 닿아 그 버튼이 꺼졌으면 반대쪽 버튼으로 둔다.
@@ -327,6 +323,7 @@ export function SidebarUsage({ usage, onOpen, onRelogin }: {
   // the account never reaches the eye through a hover title.
   const name = t("usage.open", {
     rows: [
+      ...(notice ? [notice] : []),
       ...visibleAccounts.flatMap((account) => {
         const state = accountStateLabel(account);
         if (account.rows.length === 0) {
@@ -344,10 +341,11 @@ export function SidebarUsage({ usage, onOpen, onRelogin }: {
   // 그 계정과 상태. 계정이 하나도 없으면 비어 있다고만 말한다 — 새로 만든 숫자는 없다.
   const first = accounts[0];
   const summary = first === undefined
-    ? { label: t("usage.none"), value: "", danger: false }
+    ? { label: notice ?? t("usage.none"), value: "", danger: false }
     : first.rows.length === 0
       ? { label: first.alias, value: accountStateLabel(first) ?? "", danger: true }
       : { label: first.rows[0].label, value: `${first.rows[0].percent}%`, danger: first.rows[0].percent >= 90 };
+  const compactLabel = notice && first ? `${notice}: ${summary.label}` : summary.label;
   const issuesLabel = authIssues > 0 ? t("usage.authIssues", { count: authIssues }) : null;
 
   // 외곽은 버튼이 아니다. 안쪽에 아바타·순서·재로그인 버튼이 있어 외곽까지 버튼이면 버튼 안의
@@ -381,13 +379,14 @@ export function SidebarUsage({ usage, onOpen, onRelogin }: {
           </button>
         )}
       </span>
+      {notice && <span className="navigator-usage-empty" role="status">{notice}</span>}
       <div
         ref={groupsRef}
         role={editing ? "list" : undefined}
         aria-label={editing ? t("usage.reorderGroup") : undefined}
         className="navigator-usage-groups"
       >
-        {accounts.length === 0 ? (
+        {accounts.length === 0 && !notice ? (
           <span className="navigator-usage-empty">{t("usage.none")}</span>
         ) : visibleAccounts.map((account, index) => {
           const state = accountStateLabel(account);
@@ -524,7 +523,7 @@ export function SidebarUsage({ usage, onOpen, onRelogin }: {
           }
         }}
       >
-        <span className="navigator-usage-label">{collapsed ? summary.label : t("usage.showLess")}</span>
+        <span className="navigator-usage-label">{collapsed ? compactLabel : t("usage.showLess")}</span>
         {collapsed && (
           <span
             className="navigator-usage-value"

@@ -4,7 +4,7 @@ import { readSpawnBrief } from "../harness-contracts/spawn-brief.mjs";
 import { commandCanMiss, failureOutput } from "../native/workload";
 import { requestPreview } from "../request-preview";
 import { RUN_ROLE_PURPOSES, type RunRolePurpose } from "../run-xray-types";
-import { fileVersion } from "../session-response-cache";
+import { fileVersion } from "../file-version";
 import { toolNonSuccess, type ToolNonSuccess } from "../tool-outcome";
 import { readTranscriptLines } from "./lines";
 

@@ -1,4 +1,61 @@
 /* --- palette: transcript search ------------------------------------------- */
+dialog.workspace-command-palette {
+  inline-size: min(588px, calc(100% - 24px));
+  max-block-size: 80dvh;
+  margin: min(12dvh, 96px) auto auto;
+  padding: 0;
+  color: var(--text);
+}
+
+dialog.workspace-command-palette::backdrop {
+  background: var(--scrim);
+}
+
+dialog.workspace-command-palette .palette-search {
+  display: flex;
+  flex-direction: column;
+  min-block-size: 0;
+  padding-block-end: var(--seed-dimension-x2);
+}
+
+dialog.workspace-command-palette .palette-search-status {
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+
+.palette-search-close,
+.palette-search-retry {
+  min-block-size: 44px;
+  padding-inline: var(--seed-dimension-x3);
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  word-break: keep-all;
+  cursor: pointer;
+}
+
+.palette-search-close {
+  flex: none;
+  min-inline-size: 44px;
+  margin-inline-end: -12px;
+}
+
+.palette-search-retry {
+  margin-inline-start: var(--seed-dimension-x2);
+  background: var(--bg);
+}
+
+.palette-search-close:hover,
+.palette-search-retry:hover {
+  background: var(--bg-hover);
+}
+
 .palette-search-field {
   display: flex;
   align-items: center;
@@ -28,6 +85,7 @@
 .palette-search-results {
   max-block-size: min(46vh, 420px);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .palette-search-status {
@@ -40,6 +98,7 @@
 
 .palette-search-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   padding: 0 4px 4px;
   background: transparent;
@@ -47,6 +106,7 @@
 
 .palette-search-list button {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   min-block-size: 44px;
   padding: 8px 14px;

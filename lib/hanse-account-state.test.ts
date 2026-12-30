@@ -99,6 +99,16 @@ test("healthy, reserve and unknown siblings prevent a blocked-account recommenda
   }
 });
 
+test("a failed usage refresh keeps the live account pin but cannot recommend a reset", async () => {
+  for (const provider of ["openai-codex", "anthropic"]) {
+    const f = fixture(provider);
+    const data = await f.readUsage();
+    const state = await getSessionAccountState("s", f.session, async () => ({ ...data, stale: true }), now);
+    assert.equal(state.credentialId, 1);
+    assert.deepEqual(state.resetRecommendations, []);
+  }
+});
+
 test("recommendation uses core salvage threshold and ignores OFF or stale reports", async () => {
   const f = fixture();
   f.sibling("healthy");

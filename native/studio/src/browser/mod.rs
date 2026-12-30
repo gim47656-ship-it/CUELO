@@ -161,16 +161,18 @@ impl Mounted {
         self.clipboard.take()
     }
 
-    pub fn copy_failed(&mut self) -> Result<(), JsValue> {
+    pub fn copy_failed(&mut self, manual_selection: bool) -> Result<(), JsValue> {
         self.state.copied = None;
-        self.state.notice = Some(
-            self.state
-                .tr(
-                    "클립보드에 복사하지 못했습니다.",
-                    "Could not copy to clipboard.",
-                )
-                .to_owned(),
-        );
+        if !manual_selection {
+            self.state.notice = Some(
+                self.state
+                    .tr(
+                        "클립보드에 복사하지 못했습니다.",
+                        "Could not copy to clipboard.",
+                    )
+                    .to_owned(),
+            );
+        }
         self.render(Tx::default())
     }
 

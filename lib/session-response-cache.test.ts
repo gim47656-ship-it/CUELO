@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Stats } from "node:fs";
 import { gunzipSync } from "node:zlib";
-import { fileVersion, SessionResponseCache, taggedJson } from "./session-response-cache";
+import { fileVersion } from "./file-version";
+import { SessionResponseCache, taggedJson } from "./session-response-cache";
 
 const gzipReq = () => new Request("http://127.0.0.1/api/sessions/s", { headers: { "accept-encoding": "gzip, br" } });
 const plainReq = () => new Request("http://127.0.0.1/api/sessions/s", { headers: { "accept-encoding": "identity" } });
@@ -100,6 +101,26 @@ test("invalidation during compression does not republish the retired body", asyn
     expect(cache.lookup(plainReq(), key, target.version)).toBeNull();
     expect(cache.totalBytes).toBe(0);
   }
+});
+
+test("the first response does not wait for the full one, and invalidation retires both", async () => {
+  const cache = new SessionResponseCache();
+  const target = { sessionId: "s", filePath: "/tmp/s.jsonl", version: "v1" };
+  const key = cache.key("s", target.filePath, flags);
+  const brief = cache.key("s", target.filePath, { ...flags, brief: true });
+  let produced = false;
+  const first = await cache.store(plainReq(), brief, target, '{"brief":true}', {
+    key, serialize: () => { produced = true; return '{"text":"whole"}'; },
+  });
+  expect(produced).toBe(false);
+  const waiting = cache.preparation(key, target.version);
+  expect(waiting).toBeDefined();
+  expect(cache.preparation(key, "v2")).toBeUndefined();
+  cache.invalidate(target);
+  await waiting;
+  expect(await first.json()).toEqual({ brief: true });
+  expect(cache.lookup(plainReq(), key, target.version)).toBeNull();
+  expect(cache.lookup(plainReq(), brief, target.version)).toBeNull();
 });
 
 test("the least recently used body goes first when either the entry or the byte bound is exceeded", async () => {

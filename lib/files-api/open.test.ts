@@ -99,18 +99,18 @@ test("a watch ends without a change event once the path fails the check", async 
 test("a watched file that goes missing and comes back with the same size and time is reported again", async () => {
   const watched = path.join(root, "watch-back.txt");
   fs.writeFileSync(watched, "abc");
+  fs.utimesSync(watched, 1700000000, 1700000000);
   const original = fs.statSync(watched);
-  let calls = 0;
-  // The first event sees the path missing; every later one sees a file with the original size and time.
-  const response = watchFile(watched, original, () => (calls++ === 0 ? "not-found" : original));
+  const response = watchFile(watched, original, () => statAllowedPath(watched, roots));
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   expect(decoder.decode((await reader.read()).value)).toContain("event: connected");
-  fs.appendFileSync(watched, "d");
+  fs.unlinkSync(watched);
   expect(decoder.decode((await reader.read()).value)).toContain('"size":0');
-  // A separate event: fs.watch folds events that arrive close together into one.
-  await new Promise((resolve) => setTimeout(resolve, 150));
-  fs.appendFileSync(watched, "e");
+  const saved = path.join(root, "saved.txt");
+  fs.writeFileSync(saved, "xyz");
+  fs.utimesSync(saved, original.atime, original.mtime);
+  fs.renameSync(saved, watched);
   expect(decoder.decode((await reader.read()).value)).toContain(`"size":${original.size}`);
   await reader.cancel();
 });

@@ -4,6 +4,7 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   line-height: 1.5;
+  word-break: keep-all;
   overflow-wrap: anywhere;
 }
 
@@ -39,9 +40,9 @@
 }
 
 .counts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--seed-dimension-x2) var(--seed-dimension-x5);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--seed-dimension-x2) var(--seed-dimension-x3);
   margin-block: var(--seed-dimension-x2);
 }
 
@@ -51,8 +52,18 @@
   color: var(--text);
 }
 
-.counts div:last-child dd {
+.counts div:nth-child(3n) dd {
   font-weight: 600;
+}
+
+@container top-layer (min-width: 720px) {
+  .counts {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.pending {
+  color: var(--text-muted);
 }
 
 .notice {

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getAgentDir, setAgentDir } from "@oh-my-pi/pi-utils";
+import { invalidateSessionListCache } from "@/lib/session-reader";
 import { GET as upkeep } from "../../upkeep/route";
 import { GET as search } from "./route";
 
@@ -10,6 +11,7 @@ const root = mkdtempSync(join(tmpdir(), "cuelo-gzip-routes-"));
 const previousAgentDir = getAgentDir();
 beforeAll(() => {
   setAgentDir(join(root, "agent"));
+  invalidateSessionListCache();
   const dir = join(root, "agent", "sessions", "-project");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "2026-12-28T00-00-00-000Z_s1.jsonl"), [
@@ -19,6 +21,7 @@ beforeAll(() => {
 });
 afterAll(() => {
   setAgentDir(previousAgentDir);
+  invalidateSessionListCache();
   rmSync(root, { recursive: true, force: true });
 });
 

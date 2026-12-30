@@ -6,6 +6,18 @@ export interface SavedPrompt {
   updatedAt: string;
 }
 
+export function isSavedPromptList(value: unknown): value is SavedPrompt[] {
+  if (!Array.isArray(value)) return false;
+  const ids = new Set<string>();
+  for (const entry of value) {
+    if (!entry || typeof entry.id !== "string" || !entry.id || ids.has(entry.id)
+      || typeof entry.title !== "string" || typeof entry.body !== "string"
+      || typeof entry.createdAt !== "string" || typeof entry.updatedAt !== "string") return false;
+    ids.add(entry.id);
+  }
+  return true;
+}
+
 export interface SavedPromptToken {
   start: number;
   end: number;

@@ -23,6 +23,7 @@ import { normalizeToolCalls } from "./normalize";
 import { deferredToolImageText, getAssistantErrorMessage, isToolImageBlock } from "./message-display";
 import { sessionPathKey } from "./session-path";
 import { sessionEntryActivityMs } from "./session-activity";
+import { readTranscriptTail } from "./transcript-scan/lines";
 import { peekSessionProject, rememberPlainSessionProject, resolveProject, type SessionProjectGrouping } from "./worktree";
 import { getDocumentPromptUserMessage } from "./document-attachments";
 import { LIVE_TRANSCRIPT_MESSAGE_TYPE, parseLiveTranscriptContent, parseLiveTranscriptSpeaker } from "./live-types";
@@ -135,8 +136,6 @@ export function mergeSessionLists(
   return mergeRows(persistedSessions, supplementalSessions).sort((a, b) => b.modified.localeCompare(a.modified));
 }
 
-const ACTIVITY_TAIL_CHUNK_BYTES = 64 * 1024;
-
 export interface SessionActivityTimes {
   /** Newest entry that `sessionEntryActivityMs` counts, or the session's creation. Orders the session lists. */
   last: string | null;
@@ -172,23 +171,12 @@ export async function readSessionActivity(filePath: string): Promise<SessionActi
   let file: FileHandle | undefined;
   try {
     file = await open(filePath, "r");
-    let position = (await file.stat()).size;
-    let tail = Buffer.alloc(0);
-    let end = 0;
-    for (;;) {
-      const newline = end > 0 ? tail.lastIndexOf(0x0a, end - 1) : -1;
-      if (newline < 0 && position > 0) {
-        const length = Math.min(Math.max(ACTIVITY_TAIL_CHUNK_BYTES, end), position);
-        const chunk = Buffer.alloc(length);
-        position -= length;
-        await file.read(chunk, 0, length, position);
-        tail = Buffer.concat([chunk, tail.subarray(0, end)]);
-        end += length;
-        continue;
-      }
-      const line = tail.toString("utf8", newline + 1, end).trim();
-      end = Math.max(newline, 0);
-      if (line) {
+    for await (const tail of readTranscriptTail(file, (await file.stat()).size)) {
+      for (let end = tail.length; end > 0;) {
+        const newline = tail.lastIndexOf(0x0a, end - 1);
+        const line = tail.toString("utf8", newline + 1, end).trim();
+        end = newline;
+        if (!line) continue;
         let entry: SessionEntry | SessionHeader;
         try {
           entry = JSON.parse(line) as SessionEntry | SessionHeader;
@@ -222,8 +210,8 @@ export async function readSessionActivity(filePath: string): Promise<SessionActi
           }
         }
       }
-      if (newline < 0) return finish();
     }
+    return finish();
   } catch {
     return activity;
   } finally {
@@ -405,8 +393,8 @@ export function invalidateSessionPathCache(sessionId: string): void {
 }
 
 /** Current SDK files start with a padded `title` slot; the `session` header is the first other line. */
-export function readSessionHeader(filePath: string): SessionHeader | null {
-  const fd = openSync(filePath, "r");
+export function readSessionHeader(source: string | number): SessionHeader | null {
+  const fd = typeof source === "string" ? openSync(source, "r") : source;
   try {
     const maxHeaderBytes = 64 * 1024;
     const buffer = Buffer.allocUnsafe(maxHeaderBytes);
@@ -444,7 +432,7 @@ export function readSessionHeader(filePath: string): SessionHeader | null {
       return null;
     }
   } finally {
-    closeSync(fd);
+    if (typeof source === "string") closeSync(fd);
   }
 }
 
@@ -558,7 +546,10 @@ function collectCompactedWork(hidden: SessionEntry[], displayed: readonly Reques
       if (Array.isArray(phases)) items.push({ trackerTodo: phases });
       continue;
     }
-    const message = entryToUiMessage(entry, {});
+    // Earlier requests contribute dispatch and CI evidence, not every old
+    // command's output. Leave SDK tool fields cold until the request is known.
+    const message = entry.type === "message" && entry.message.role === "toolResult"
+      ? entry.message : entryToUiMessage(entry, {});
     if (message) items.push({ message, entryId: entry.id });
     const record = message ? reduceDispatchRecord(message) : null;
     if (!record) continue;
@@ -673,17 +664,16 @@ function projectSessionContext(path: SessionEntry[], options: ContextOptions, om
     }
   }
 
-  const shortened = options.brief === true && shortenOlderToolOutput(messages);
-  return {
+  const context: SessionContext = {
     messages,
     entryIds,
-    ...(shortened ? { brief: true as const } : {}),
     thinkingLevel: ompCtx.thinkingLevel ?? "off",
     configuredThinkingLevel: ompCtx.configuredThinkingLevel ?? ompCtx.thinkingLevel ?? "off",
     thinkingCeiling: latestThinkingCeiling(path),
     model: parseDefaultModel(ompCtx.models),
     compactedWork: collectCompactedWork(hidden, workItems, options.cwd),
   };
+  return options.brief ? briefSessionContext(context) : context;
 }
 
 type HistoricalAssistantMessage = Extract<OmpAgentMessage, { role: "assistant" }>;
@@ -756,6 +746,7 @@ function estimateHistoricalUsage(
       assistant.stopReason === "aborted"
       || assistant.stopReason === "error"
       || !assistant.usage
+      || (assistant.usage.tokensMissing && assistant.usage.contextTokens === undefined && typeof snapshot?.promptTokens !== "number")
       || (!snapshot && !hasContextTokenUsage(assistant.usage))
     ) {
       continue;
@@ -856,10 +847,13 @@ function omitToolResultBase64Images(message: AgentMessage): AgentMessage {
 // so the UI projection drops it. The session file and the live agent keep it.
 export function omitOpaqueReplayData(message: AgentMessage): AgentMessage {
   if (message.role !== "assistant") return message;
-  const { providerPayload: _payload, inputTransformations: _transformations, ...rest } = message as AgentMessage & {
-    providerPayload?: unknown;
-    inputTransformations?: unknown;
-  };
+  // Object rest and spread invoke even the getters on fields we discard.
+  // Keep insertion order (the response tag covers the exact JSON bytes).
+  const fields: Record<string, unknown> = Object.create(null);
+  for (const key of Object.keys(message)) {
+    if (key === "providerPayload" || key === "inputTransformations") continue;
+    fields[key] = key === "content" ? undefined : message[key as keyof typeof message];
+  }
   const content = message.content.map((block) => {
     if (!block || typeof block !== "object") return block;
     if (!("thinkingSignature" in block) && !("textSignature" in block)) return block;
@@ -869,7 +863,7 @@ export function omitOpaqueReplayData(message: AgentMessage): AgentMessage {
     };
     return kept as typeof block;
   });
-  return { ...rest, content } as AgentMessage;
+  return { ...fields, content } as AgentMessage;
 }
 
 // A live session's entries are the in-memory originals; omp caps oversized
@@ -886,9 +880,10 @@ const DISPLAY_TRUNCATION_NOTICE = "\n\n[Session persistence truncated large cont
 const BRIEF_FULL_MESSAGES = 40;
 const BRIEF_STRING_CHARS = 200;
 
-/** Shortens in place; whether anything was cut. */
-function shortenOlderToolOutput(messages: AgentMessage[]): boolean {
-  let shortened = false;
+/** A shortened first view shares the original rows except for tools whose text changed. */
+export function briefSessionContext(context: SessionContext): SessionContext {
+  const { messages, entryIds, ...rest } = context;
+  let shortened: AgentMessage[] | undefined;
   for (let i = 0; i < messages.length - BRIEF_FULL_MESSAGES; i++) {
     const message = messages[i];
     let brief: unknown = message;
@@ -899,10 +894,10 @@ function shortenOlderToolOutput(messages: AgentMessage[]): boolean {
       if (content.some((block, index) => block !== message.content[index])) brief = { ...message, content };
     }
     if (brief === message) continue;
-    messages[i] = brief as AgentMessage;
-    shortened = true;
+    shortened ??= messages.slice();
+    shortened[i] = brief as AgentMessage;
   }
-  return shortened;
+  return shortened ? { messages: shortened, entryIds, brief: true, ...rest } : context;
 }
 
 function capDisplayStrings(value: unknown, max = MAX_DISPLAY_STRING_CHARS, notice = DISPLAY_TRUNCATION_NOTICE): unknown {
@@ -952,7 +947,7 @@ function entryToUiMessage(
         (Object.getOwnPropertyDescriptor(source, "content")?.get ||
           (source.role === "toolResult" && Object.getOwnPropertyDescriptor(source, "details")?.get));
       const snapshot = stowed ? { ...source } : source;
-      const normalized = omitOpaqueReplayData(normalizeToolCalls(snapshot));
+      const normalized = normalizeToolCalls(omitOpaqueReplayData(snapshot));
       const message = options.deferToolResultImages
         ? omitToolResultBase64Images(normalized)
         : normalized;

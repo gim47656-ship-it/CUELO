@@ -33,6 +33,7 @@ import {
   parseChangedLines,
   parseReviewerOutput,
   ReviewerCallError,
+  resolveRepoTargets,
   runGate,
   runResolve,
   acceptedChecks,
@@ -1992,6 +1993,25 @@ describe("게이트 보강", () => {
     writeFileSync(join(notRepo, "a.ts"), PLAIN_BASE);
     await expect(runGate({ cwd: notRepo, files: ["a.ts"], ledgerPath: env.ledger })).rejects.toThrow("could not be read");
     expect(await runGate(options(env, { files: ["/etc/hosts"] }))).toEqual({ checked: false });
+  });
+
+  test("a newly nested repository must not inherit a previous parent lookup", async () => {
+    const { work } = repo();
+    const nested = join(work, "nested");
+    mkdirSync(nested);
+    const files = ["a.ts", "nested/first.ts", "nested/deleted/second.ts"];
+    const git = spawnExec();
+    expect(await resolveRepoTargets(work, files, git)).toEqual({
+      root: work, targets: files.map(input => ({ path: input, input })),
+    });
+    sh(nested, "init", "-q");
+    expect(await resolveRepoTargets(work, files, git)).toMatchObject({ failure: "invalid" });
+    expect(await resolveRepoTargets(work, files.slice(1), git)).toEqual({
+      root: nested, targets: [
+        { input: files[1], path: "first.ts" },
+        { input: files[2], path: "deleted/second.ts" },
+      ],
+    });
   });
 
   test("2회차는 1회차와 다른 저장소의 파일을 같은 이름으로 비교하지 않는다", async () => {

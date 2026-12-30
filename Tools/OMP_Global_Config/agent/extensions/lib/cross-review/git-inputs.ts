@@ -31,6 +31,8 @@ export interface RepoTargetFailure { failure: "invalid" | "git"; detail: string 
  */
 export async function resolveRepoTargets(cwd: string, files: string[], exec: Exec): Promise<RepoTargets | RepoTargetFailure> {
   const found: { root: string; path: string; input: string }[] = [];
+  // 한 번의 수집 안에서만 공유한다. 하위 폴더는 별도 저장소일 수 있어 상위 폴더의 결과를 물려주지 않는다.
+  const roots = new Map<string, string>();
   for (const input of files) {
     if (isAbsolute(input) || /[\0\r\n]/.test(input)) return { failure: "invalid", detail: `unsupported path ${JSON.stringify(input)}` };
     const absolute = resolve(cwd, input);
@@ -43,10 +45,14 @@ export async function resolveRepoTargets(cwd: string, files: string[], exec: Exe
       if (parent === directory) return { failure: "invalid", detail: `no existing parent directory for ${input}` };
       directory = parent;
     }
-    const result = await exec("git", ["-C", directory, "rev-parse", "--show-prefix"], { cwd });
-    if (result.code !== 0) return { failure: "git", detail: `git rev-parse failed for ${input}: ${(result.stderr || result.stdout).trim()}` };
-    const prefix = result.stdout.trim().split("/").filter(Boolean);
-    const root = resolve(directory, ...prefix.map(() => ".."));
+    let root = roots.get(directory);
+    if (root === undefined) {
+      const result = await exec("git", ["-C", directory, "rev-parse", "--show-prefix"], { cwd });
+      if (result.code !== 0) return { failure: "git", detail: `git rev-parse failed for ${input}: ${(result.stderr || result.stdout).trim()}` };
+      const prefix = result.stdout.trim().split("/").filter(Boolean);
+      root = resolve(directory, ...prefix.map(() => ".."));
+      roots.set(directory, root);
+    }
     const path = relative(root, absolute).split(sep).join("/");
     if (!path || path === ".." || path.startsWith("../")) return { failure: "invalid", detail: `${input} is outside its repository` };
     found.push({ root, path, input });

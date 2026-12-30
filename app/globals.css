@@ -75,6 +75,40 @@
 }
 .studio-stage { position: relative; }
 .studio-island, .studio-host { inline-size: 100%; block-size: 100%; }
+.studio-copy {
+  inline-size: min(92vw, 34rem);
+  margin: auto;
+  padding: var(--seed-dimension-x5);
+  border: 0;
+  border-radius: var(--radius-surface);
+  color: var(--text);
+  background: var(--bg-panel);
+  box-shadow: var(--shadow-float);
+}
+.studio-copy::backdrop { background: rgb(0 0 0 / 32%); }
+.studio-copy h2 { font-size: 1rem; font-weight: 600; }
+.studio-copy p { margin-block: .4rem 1rem; color: var(--text-muted); font-size: .875rem; }
+.studio-copy textarea {
+  display: block;
+  inline-size: 100%;
+  block-size: min(15rem, 36dvh);
+  padding: .75rem;
+  border-radius: var(--radius-control);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font: .875rem/1.5 var(--font-mono);
+  resize: none;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.studio-copy textarea:focus-visible { outline: 2px solid var(--accent-ring); }
+.studio-copy > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--seed-dimension-x2);
+  margin-block-start: var(--seed-dimension-x4);
+}
 .studio-top-anchor {
   position: absolute;
   inset-block-start: 12px;

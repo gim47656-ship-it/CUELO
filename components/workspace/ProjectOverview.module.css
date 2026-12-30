@@ -35,6 +35,23 @@
   font-size: var(--seed-font-size-t2-static);
 }
 
+.filter {
+  inline-size: 100%;
+  min-inline-size: 0;
+  block-size: 34px;
+  padding-inline: var(--seed-dimension-x3);
+  border: 0;
+  border-radius: var(--radius-control);
+  color: inherit;
+  background: var(--bg-hover);
+  font: inherit;
+}
+
+.filter:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: -2px;
+}
+
 .group {
   display: flex;
   flex-direction: column;
@@ -44,6 +61,7 @@
 
 .heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: var(--seed-dimension-x1_5);
   margin: 0;
@@ -58,12 +76,30 @@
   font-variant-numeric: tabular-nums;
 }
 
+.lineStats {
+  display: inline-flex;
+  gap: var(--seed-dimension-x2);
+  align-items: baseline;
+  font-variant-numeric: tabular-nums;
+  font-size: var(--seed-font-size-t2-static);
+  margin-inline-start: auto;
+}
+
 .note {
   margin: 0;
   padding-inline: var(--seed-dimension-x1);
   color: var(--seed-color-fg-neutral-muted);
   word-break: keep-all;
   overflow-wrap: break-word;
+}
+
+.failure {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--seed-dimension-x2);
+  color: var(--seed-color-fg-neutral-muted);
+  overflow-wrap: anywhere;
 }
 
 .list {
@@ -73,6 +109,13 @@
   padding: 0;
   list-style: none;
   min-inline-size: 0;
+}
+
+/* The last mounted row reserves the full scroll height, including gaps. */
+.windowed {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-auto-rows: max(28px, 1lh);
 }
 
 .row {
@@ -156,6 +199,12 @@
 
 .pathText {
   text-align: left;
+}
+
+.previousPath {
+  flex: 0 1 auto;
+  max-inline-size: 42%;
+  color: var(--seed-color-fg-neutral-muted);
 }
 
 .entryName {

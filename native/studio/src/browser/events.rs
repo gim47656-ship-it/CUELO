@@ -237,7 +237,7 @@ impl Mounted {
                         .closest("[data-ru=completion],[data-ru=composer]")?
                         .is_none()
                 {
-                    self.state.picker = None;
+                    self.state.dismiss_picker();
                     if target.closest("button[data-ru],a[data-link]")?.is_none() {
                         return self.render(tx);
                     }

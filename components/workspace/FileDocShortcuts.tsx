@@ -1,13 +1,19 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useMemo, useRef } from "react";
 import { useI18n } from "@/hooks/useI18n";
+import { useWorkspaceRead } from "@/hooks/useWorkspaceRead";
 import type { ProjectDocEntry, ProjectDocShortcuts } from "@/lib/project-docs";
+import { ProjectReadError } from "./ProjectReadError";
 
-type LoadState =
-  | { kind: "ready"; cwd: string; docs: ProjectDocShortcuts }
-  | { kind: "denied"; cwd: string }
-  | { kind: "error"; cwd: string; message: string };
+async function readDocs(cwd: string, signal: AbortSignal): Promise<ProjectDocShortcuts | "denied"> {
+  const response = await fetch(`/api/project-docs?cwd=${encodeURIComponent(cwd)}`, { signal });
+  if (response.status === 403) return "denied";
+  const data = await response.json() as ProjectDocShortcuts & { error?: string };
+  if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+  if (!data?.handoff || !data.docMap || !Array.isArray(data.history?.records)) throw new Error("Invalid project documents");
+  return data;
+}
 
 interface FileDocShortcutsProps {
   /** Work folder of the selected session or project; null when nothing is selected. */
@@ -21,29 +27,9 @@ interface FileDocShortcutsProps {
  */
 export function FileDocShortcuts({ cwd, onOpenFile }: FileDocShortcutsProps) {
   const { t } = useI18n();
-  const [load, setLoad] = useState<LoadState | null>(null);
-
-  useEffect(() => {
-    if (!cwd) return;
-    const controller = new AbortController();
-    // No reset here: a result for another cwd is ignored below and reads as loading.
-    fetch(`/api/project-docs?cwd=${encodeURIComponent(cwd)}`, { signal: controller.signal })
-      .then(async (response) => {
-        const data = await response.json() as ProjectDocShortcuts & { error?: string };
-        if (controller.signal.aborted) return;
-        if (response.status === 403) setLoad({ kind: "denied", cwd });
-        else if (!response.ok) setLoad({ kind: "error", cwd, message: data.error ?? `HTTP ${response.status}` });
-        else setLoad({ kind: "ready", cwd, docs: data });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        setLoad({ kind: "error", cwd, message: error instanceof Error ? error.message : String(error) });
-      });
-    return () => controller.abort();
-  }, [cwd]);
-
-  // A response for a previous project never renders under the current one.
-  const current = cwd && load?.cwd === cwd ? load : null;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const read = useMemo(() => cwd ? (signal: AbortSignal) => readDocs(cwd, signal) : null, [cwd]);
+  const { data: docs, error, retry } = useWorkspaceRead(read, true, cwd);
 
   const renderEntry = (label: string, fileName: string, entry: ProjectDocEntry) => (
     <li className="file-doc-shortcuts-item">
@@ -72,14 +58,13 @@ export function FileDocShortcuts({ cwd, onOpenFile }: FileDocShortcutsProps) {
   let body: React.ReactNode;
   if (!cwd) {
     body = <p className="file-doc-shortcuts-status">{t("files.docs.noProject")}</p>;
-  } else if (!current) {
+  } else if (error) {
+    body = <ProjectReadError message={t("files.docs.loadFailed", { error: error.message })} retry={retry} heading={heading} />;
+  } else if (!docs) {
     body = <p className="file-doc-shortcuts-status" role="status">{t("files.docs.loading")}</p>;
-  } else if (current.kind === "denied") {
+  } else if (docs === "denied") {
     body = <p className="file-doc-shortcuts-status">{t("files.docs.projectDenied")}</p>;
-  } else if (current.kind === "error") {
-    body = <p className="file-doc-shortcuts-status" role="alert">{t("files.docs.loadFailed", { error: current.message })}</p>;
   } else {
-    const { docs } = current;
     const nothingFound = docs.handoff.state === "missing"
       && docs.docMap.state === "missing"
       && docs.history.state === "missing";
@@ -131,7 +116,9 @@ export function FileDocShortcuts({ cwd, onOpenFile }: FileDocShortcutsProps) {
 
   return (
     <section className="file-doc-shortcuts" aria-labelledby="file-doc-shortcuts-title">
-      <h2 className="file-doc-shortcuts-title" id="file-doc-shortcuts-title">{t("files.noneOpen")}</h2>
+      <h2 className="file-doc-shortcuts-title" id="file-doc-shortcuts-title" ref={heading} tabIndex={-1}>
+        {t(cwd ? "files.docs.title" : "files.noneOpen")}
+      </h2>
       {body}
     </section>
   );

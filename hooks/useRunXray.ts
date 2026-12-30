@@ -11,49 +11,9 @@ import {
   type RunSummary,
 } from "@/lib/run-xray-types";
 import type { WorkspaceEfficiencyTab } from "@/lib/workspace-layout";
+import { readError, useWorkspaceRead } from "./useWorkspaceRead";
 
 type Filters = ExperimentView & { folder: string | null; scope: ExperimentScope };
-type Read<T, R> = (signal: AbortSignal, refresh: R) => Promise<T>;
-
-function readError(reason: unknown): Error {
-  return reason instanceof Error ? reason : new Error(String(reason));
-}
-
-// Keep a successful response on a refresh, but never use it for a different session, selection or filter.
-export function useRunRead<T, R>(read: Read<T, R> | null, active: boolean, refresh: R) {
-  const [attempt, setAttempt] = useState(0);
-  const request = useMemo(() => active && read ? { read, refresh, attempt } : null, [active, read, refresh, attempt]);
-  const [result, setResult] = useState<{
-    request: NonNullable<typeof request>;
-    data: T | null;
-    error: Error | null;
-  }>();
-
-  useEffect(() => {
-    if (!request) return;
-    const controller = new AbortController();
-    const { signal } = controller;
-    void request.read(signal, request.refresh).then(data => {
-      if (!signal.aborted) setResult({ request, data, error: null });
-    }, reason => {
-      if (signal.aborted) return;
-      setResult(previous => ({
-        request,
-        data: previous?.request.read === request.read ? previous.data : null,
-        error: readError(reason),
-      }));
-    });
-    return () => controller.abort();
-  }, [request]);
-
-  return {
-    loading: request !== null && result?.request !== request,
-    error: result?.request === request ? result.error : null,
-    data: result?.request.read === read ? result.data : null,
-    previous: result?.data,
-    retry: () => setAttempt(value => value + 1),
-  };
-}
 
 interface RunPages {
   first: RunListResponse | null;
@@ -112,7 +72,7 @@ export function useRunXray({ sessionId, visible, activeTab, client: override }: 
   const showRuns = visible && activeTab === "governor";
   const loadList = useMemo(() => sessionId ? (signal: AbortSignal) =>
     client.listRuns(sessionId, RUN_LIST_DEFAULT_LIMIT, signal) : null, [client, sessionId]);
-  const list = useRunRead(loadList, showRuns, refresh);
+  const list = useWorkspaceRead(loadList, showRuns, refresh);
   const older = useRunPages(client, list.data, showRuns && !list.loading);
   const runs = older.runs;
   // A different session or a run that fell out of the latest page must also lose its detail.
@@ -120,12 +80,12 @@ export function useRunXray({ sessionId, visible, activeTab, client: override }: 
   const loadDetail = useMemo(() => selectedRunId ? (signal: AbortSignal) =>
     client.getRun(selectedRunId, signal) : null, [client, selectedRunId]);
   // Only the list endpoint syncs stats.db. A concurrent detail read can return the previous totals.
-  const detail = useRunRead(loadDetail, showRuns && !list.loading, refresh);
+  const detail = useWorkspaceRead(loadDetail, showRuns && !list.loading, refresh);
 
   const loadExperiments = useMemo(() => (signal: AbortSignal) =>
     client.listExperiments(filters.folder, EXPERIMENT_DEFAULT_SESSIONS, filters.scope, signal, filters),
     [client, filters]);
-  const experiments = useRunRead(loadExperiments, visible && activeTab === "lab", refresh);
+  const experiments = useWorkspaceRead(loadExperiments, visible && activeTab === "lab", refresh);
 
   return {
     list, runs, older, detail, selectedRunId, selectRun, experiments, filters,

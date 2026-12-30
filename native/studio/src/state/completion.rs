@@ -84,14 +84,25 @@ pub struct Picker {
 }
 
 impl Workspace {
+    pub(crate) fn dismiss_picker(&mut self) {
+        if let Some(picker) = self.picker.take()
+            && picker.kind == Kind::File
+        {
+            self.emit(|key| Action::DismissFiles {
+                key,
+                ticket: &picker.ticket,
+            });
+        }
+    }
+
     pub(super) fn suggest(&mut self, history: bool) {
-        self.picker = None;
         if !self.data.can_complete
             || self.data.active.is_none()
             || self.panel != Panel::Session
             || self.editor.is_composing()
             || self.editor.anchor != self.editor.focus
         {
+            self.dismiss_picker();
             return;
         }
         let text = &self.editor.text;
@@ -105,8 +116,12 @@ impl Workspace {
         } else if let Some(token) = trigger(text, self.editor.focus) {
             token
         } else {
+            self.dismiss_picker();
             return;
         };
+        // A replacement request already supersedes the old query. Keep
+        // the shared directory read alive across consecutive keystrokes.
+        self.picker = None;
         self.next_ticket += 1;
         let ticket = format!("suggest-{}", self.next_ticket);
         let start = text[..token.span.start].encode_utf16().count();
@@ -191,6 +206,15 @@ impl Workspace {
         picker.response = Some(reply);
     }
 
+    pub fn retry_suggestions(&mut self, tx: &mut Tx) {
+        if let Some(picker) = &self.picker
+            && picker.response.as_ref().is_some_and(|r| r.retry)
+        {
+            tx.focus("composer", false);
+            self.suggest(picker.kind == Kind::History);
+        }
+    }
+
     pub fn pick_suggestion(&mut self, index: usize, tx: &mut Tx) {
         if self.editor.is_composing() || self.panel != Panel::Session || !self.data.can_complete {
             return;
@@ -238,7 +262,7 @@ impl Workspace {
         }
         if let Some(picker) = &mut self.picker {
             if event.key == Key::Escape {
-                self.picker = None;
+                self.dismiss_picker();
                 return true;
             }
             let items = picker.response.as_ref().map(|r| r.items.as_slice());
@@ -272,6 +296,10 @@ impl Workspace {
                     if item.command.is_none() || picker.navigated {
                         self.pick_suggestion(n, tx);
                     }
+                    return true;
+                }
+                if picker.response.as_ref().is_some_and(|r| r.retry) {
+                    self.retry_suggestions(tx);
                     return true;
                 }
             }

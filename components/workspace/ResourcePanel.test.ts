@@ -238,6 +238,30 @@ function renderAccount(report: UsageReport, props: Partial<ComponentProps<typeof
     ...props,
   }));
 }
+
+test("Codex omits the empty zero-second meter but keeps a real unused hour and the weekly meter", () => {
+  const blank = {
+    id: "openai-codex:secondary", label: "1 hour", scope: { windowId: "1h", shared: true },
+    window: { durationMs: 0 }, amount: { usedFraction: 0 },
+  };
+  const weekly = { id: "openai-codex:primary", label: "7 days", window: { durationMs: 604800000 }, amount: { usedFraction: 0.3 } };
+  const html = renderAccount({ provider: "openai-codex", limits: [weekly, blank] });
+  assert.match(html, /aria-label="7 days 사용량"[^>]*aria-valuenow="30"/);
+  assert.doesNotMatch(html, /1 hour/);
+  const actual = renderAccount({ provider: "openai-codex", limits: [{ ...blank, window: { durationMs: 3600000 } }] });
+  assert.match(actual, /aria-label="1 hour 사용량"[^>]*aria-valuenow="0"/);
+});
+
+test("a missing reading is not zero and a status-only exhausted meter keeps its warning", () => {
+  const html = renderAccount({ provider: "anthropic", limits: [
+    { id: "day", status: "unknown" },
+    { id: "week", status: "exhausted" },
+  ] });
+  assert.doesNotMatch(html, /role="progressbar"|0%/);
+  assert.match(html, /사용량 미확인/);
+  assert.match(html, /한도 도달/);
+});
+
 test("separates unmatched quota data from local login controls without implying an identity match", () => {
   const html = renderUsage([
     {

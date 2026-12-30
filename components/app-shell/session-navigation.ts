@@ -8,7 +8,7 @@ import { forgetSession, preloadSession, primeSession } from "@/hooks/agent-sessi
 import { createSessionListClient, initialSessionList } from "@/lib/session-list-client";
 import type { InitialNavigation } from "@/lib/initial-navigation";
 import type { SessionInfo, SessionTreeNode } from "@/lib/types";
-import { clearLastOpen, getLastOpenSession, setLastOpenSession } from "@/lib/workspace-memory";
+import { clearLastOpen, getLastOpenSession, setLastOpenSession, workspaceKeyOf } from "@/lib/workspace-memory";
 import type { SetState, WorkspaceLayoutDispatch } from "./types";
 import type { FileTabState } from "./file-tabs";
 
@@ -62,8 +62,7 @@ export function useSessionNavigation({
   requestComposerFocus,
   setActiveTopPanel,
   dispatchWorkspaceLayout,
-  setFileTabs,
-  setActiveFileTabId,
+  selectFileProject,
 }: {
   initialNavigation: InitialNavigation;
   refreshKey: number;
@@ -73,8 +72,7 @@ export function useSessionNavigation({
   requestComposerFocus: () => void;
   setActiveTopPanel: SetState<"branches" | "system" | "session" | null>;
   dispatchWorkspaceLayout: WorkspaceLayoutDispatch;
-  setFileTabs: FileTabState["setFileTabs"];
-  setActiveFileTabId: FileTabState["setActiveFileTabId"];
+  selectFileProject: FileTabState["selectFileProject"];
 }) {
   const [selectedSession, setSelectedSession] = useState<SessionInfo | null>(null);
   // The shown session's id for callbacks that run after a switch. Updated in the layout phase, so a chat's passive
@@ -294,6 +292,7 @@ export function useSessionNavigation({
       ?? (selectedSession ? (selectedSession.projectRoot ?? selectedSession.cwd) : null);
     activeProjectRootRef.current = newProject;
     const action = navigation.project(suppressCwdBumpRef.current, currentProject === newProject);
+    if (action === "leave" || suppressCwdBumpRef.current) selectFileProject(newProject);
     suppressCwdBumpRef.current = false;
     if (action !== "leave") return;
     abortPreload();
@@ -312,18 +311,12 @@ export function useSessionNavigation({
     setBranchState({ sessionId: null, tree: [], leafId: null, navigation: 0 });
     setSystemPrompt(null);
     setActiveTopPanel(null);
-    // File tabs are keyed by absolute path, so tabs opened in the previous
-    // project would otherwise linger after switching to a different project.
-    // Reached only past the same-project early return above, so worktrees of
-    // one repo keep their open tabs.
-    setFileTabs([]);
-    setActiveFileTabId(null);
     dispatchWorkspaceLayout({ type: "select-view", view: "chat" });
     // A deliberate New action (including a fresh scratch folder) takes
     // precedence over the project's automatic last-session restoration.
     if (newSessionCwd !== cwd) restoreWorkspaceContext(newProject, currentProject === null);
     replaceSessionUrl(null);
-  }, [selectedSession, newSessionCwd, abortPreload, navigation, restoreWorkspaceContext, dispatchWorkspaceLayout, setActiveFileTabId, setActiveTopPanel, setFileTabs]);
+  }, [selectedSession, newSessionCwd, abortPreload, navigation, restoreWorkspaceContext, dispatchWorkspaceLayout, selectFileProject, setActiveTopPanel]);
 
   // 옆 창 → the pane being typed in. Its chat stays mounted (same key, same side); only the roles
   // trade, so the shell (header, 이번 턴, URL) follows the pane in use.
@@ -334,7 +327,8 @@ export function useSessionNavigation({
     if (!promotion || !next) return;
     promotedKeyRef.current = besideKey;
     const previous = selectedSession;
-    activeProjectRootRef.current = next.projectRoot ?? next.cwd;
+    activeProjectRootRef.current = workspaceKeyOf(next);
+    selectFileProject(activeProjectRootRef.current);
     navigation.cancel();
     abortPreload();
     setNewSessionCwd(null);
@@ -353,7 +347,7 @@ export function useSessionNavigation({
       setBesideSession(null);
     }
     replaceSessionUrl(next.id);
-  }, [besideKey, besideSession, abortPreload, navigation, selectedSession, sessionKey]);
+  }, [besideKey, besideSession, abortPreload, navigation, selectedSession, selectFileProject, sessionKey]);
 
   const openBeside = useCallback((session: SessionInfo) => {
     if (session.id === selectedSession?.id || session.id === besideSession?.id) return;
@@ -372,6 +366,7 @@ export function useSessionNavigation({
   }, [promoteBesidePane]);
 
   const commitSessionSelection = useCallback((session: SessionInfo, isRestore: boolean, initialData: SessionData | null) => {
+    selectFileProject(workspaceKeyOf(session));
     setNewSessionCwd(null);
     setNewSessionAutoWorktree(undefined);
     setPreloadedSessionData(initialData);
@@ -397,13 +392,13 @@ export function useSessionNavigation({
       suppressCwdBumpRef.current = true;
     }
     if (!isRestore) replaceSessionUrl(session.id);
-  }, [dispatchWorkspaceLayout, isCompactWorkspace, setCompactDrawerOpen]);
+  }, [dispatchWorkspaceLayout, isCompactWorkspace, selectFileProject, setCompactDrawerOpen]);
 
   const handleSelectSession = useCallback((session: SessionInfo, isRestore = false) => {
     // Mark the target project before the cwd synchronization effect runs.
     // Otherwise selecting a session in another project looks like a manual
     // project switch and the just-selected session is cleared.
-    activeProjectRootRef.current = session.projectRoot ?? session.cwd;
+    activeProjectRootRef.current = workspaceKeyOf(session);
     const action = navigation.select(session, isRestore, selectedSession, pendingSession?.id, besideSession?.id, splitShownRef.current);
     if (action === "ignore") return;
     if (action === "promote") { promoteBesidePane(); return; }

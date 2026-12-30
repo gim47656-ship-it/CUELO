@@ -103,6 +103,10 @@ export function handleGlobalKeyboardShortcut(
   if (event.key !== "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey) return false;
   const target = event.target;
   const targetElement = typeof Element !== "undefined" && target instanceof Element ? target : null;
+  // Tab can leave focus on the document while a native dialog still owns
+  // the page. Escape must not abort the run behind it, nor Alt+G open files.
+  if (targetElement && targetElement === targetElement.ownerDocument.body
+    && targetElement.querySelector(`dialog[open]${KEY_CAPTURE_SELECTOR}`)) return false;
   const editable = () => Boolean(targetElement?.closest("input, textarea, select, [contenteditable='true']"));
 
   if (event.key === "Escape") {
@@ -133,13 +137,17 @@ export function handleGlobalKeyboardShortcut(
   let dock: (() => void) | undefined;
   if (options.dockActions && modifiers === 8 && !event.getModifierState?.("AltGraph")
     && !targetElement?.closest(`${DIALOG_SELECTOR}, ${ESCAPE_LAYER_SELECTOR}`)
-    && (!editable() || targetElement?.closest("[data-chat-composer]"))) {
+    && (!editable() || targetElement?.closest("[data-chat-composer], textarea[data-ru=composer]"))) {
     // Option may produce a symbol or a dead key. Only use physical codes for
     // uncomposed Korean keys; otherwise respect the character being typed.
     const korean = /^[ㄱ-ㅎㅏ-ㅣ]$/.test(key);
     const shortcut = DOCK_SHORTCUTS.find((entry) => korean
       ? event.code === `Key${entry.key}` : key === entry.key.toLowerCase());
     dock = shortcut && options.dockActions[shortcut.action];
+    // The Rune palette and inline prompts can stay mounted over the focused composer.
+    if (dock && targetElement?.ownerDocument.querySelector(
+      ".studio-application :is([data-ru=actions], [data-ru=completion], [data-ru=question], [aria-modal=true])",
+    )) return false;
   }
   const action = workspace_shortcut(code, modifiers, cycle, Number(!!dock), +enabled, +captured)
     ?? fallbackShortcut(event, key, cycle, !!dock, enabled, captured);

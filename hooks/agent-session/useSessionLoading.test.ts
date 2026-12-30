@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { rejects } from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentMessage } from "@/lib/types";
@@ -108,6 +109,34 @@ const result = (text: string): AgentMessage => ({
   role: "toolResult", toolCallId: "c1", toolName: "read", content: [{ type: "text", text }], isError: false, timestamp: 2,
 });
 const history = [user("go", 1), reply("done", 3)];
+
+test("command discovery shares a pending read but not a failed read, a replaced session or a reload", async () => {
+  const chat = openView("a");
+  const requests: PromiseWithResolvers<Response>[] = [];
+  globalThis.fetch = Object.assign(async () => {
+    const request = Promise.withResolvers<Response>();
+    requests.push(request);
+    return request.promise;
+  }, { preconnect: originalFetch.preconnect });
+  const success = (name: string) => Response.json({ data: { commands: [{ name, source: "skill" }] } });
+  const first = chat.api.loadSlashCommands();
+  const same = chat.api.loadSlashCommands();
+  expect(requests.length).toBe(1);
+  const both = Promise.all([rejects(first, /Invalid command list/), rejects(same, /Invalid command list/)]);
+  requests[0].resolve(Response.json({ data: { commands: [null] } }));
+  await both;
+  const old = chat.api.loadSlashCommands();
+  chat.leaveFor("b");
+  chat.leaveFor("a");
+  const next = chat.api.loadSlashCommands();
+  requests[1].resolve(success("old"));
+  await rejects(old, /superseded/);
+  const reloaded = chat.api.loadSlashCommands("reload");
+  requests[3].resolve(success("new"));
+  expect(await reloaded).toEqual([{ name: "new", source: "skill" }]);
+  requests[2].resolve(success("late"));
+  await rejects(next, /superseded/);
+});
 
 test("a slow refresh keeps the prompt and answers that arrived while it was downloading", async () => {
   const chat = openView("a", history);

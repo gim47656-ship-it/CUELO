@@ -3,6 +3,7 @@ import { reconcileQueuedUploads, type SubmissionOutcome } from "@/lib/draft-stor
 import { useState, useCallback, useRef, useEffect, useMemo, useReducer } from "react";
 import type { AgentMessage, CompactedWork, ExtensionStatusItem, ExtensionWidgetItem, SubagentSnapshot } from "@/lib/types";
 import type { GoalStatusInfo, SessionStatsInfo, SlashCommandInfo } from "@/lib/omp-types";
+import { messageStatistics } from "@/lib/session-statistics";
 import type { ModelRoleAssignment } from "@/lib/api-types";
 import type { TodoPhase } from "@/lib/todo-state";
 import type { ThinkingCeiling } from "@/lib/thinking-ceiling";
@@ -78,7 +79,6 @@ export function useSessionState(opts: UseAgentSessionOptions) {
   const [runStateKnown, setRunStateKnown] = useState(false);
   const [agentPhase, setAgentPhase] = useState<AgentPhase>(null);
   const [slashCommands, setSlashCommands] = useState<SlashCommandInfo[]>([]);
-  const [slashCommandsLoading, setSlashCommandsLoading] = useState(false);
   const [noticeState, dispatchNotice] = useReducer(noticeReducer, { visible: [], pending: [] });
   const [sessionStatsOverride, setSessionStatsOverride] = useState<SessionStatsInfo | null>(null);
   const [extensionDialog, setExtensionDialog] = useState<ExtensionUiDialogRequest | null>(null);
@@ -213,47 +213,21 @@ export function useSessionState(opts: UseAgentSessionOptions) {
   const currentModel = currentModelOverride ?? data?.context.model ?? pendingModel ?? null;
   const displayModel = isNew ? (newSessionModel ?? newSessionDefaultModel) : currentModel;
 
-  const sessionStats = useMemo(() => {
+  const messageStats = useMemo(() => messages.length ? messageStatistics(messages) : null, [messages]);
+  const sessionStats = useMemo<SessionStatsInfo | null>(() => {
     if (sessionStatsOverride) {
       return { ...sessionStatsOverride, totalActiveMs: data?.totalActiveMs };
     }
-    const tokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
-    let cost = 0;
-    let userMessages = 0;
-    let assistantMessages = 0;
-    let toolResults = 0;
-    let toolCalls = 0;
-    for (const msg of messages) {
-      if (msg.role === "user") userMessages += 1;
-      if (msg.role === "toolResult") toolResults += 1;
-      if (msg.role !== "assistant") continue;
-      assistantMessages += 1;
-      const u = (msg as import("@/lib/types").AssistantMessage).usage;
-      toolCalls += (msg as import("@/lib/types").AssistantMessage).content.filter((c) => c.type === "toolCall").length;
-      if (!u) continue;
-      tokens.input += u.input ?? 0;
-      tokens.output += u.output ?? 0;
-      tokens.cacheRead += u.cacheRead ?? 0;
-      tokens.cacheWrite += u.cacheWrite ?? 0;
-      cost += u.cost?.total ?? 0;
-    }
-    tokens.total = tokens.input + tokens.output + tokens.cacheRead + tokens.cacheWrite;
-    if (tokens.total === 0 && messages.length === 0) return null;
+    if (!messageStats) return null;
     return {
       sessionFile: data?.filePath || undefined,
       sessionId: sessionIdRef.current ?? session?.id ?? "",
       sessionName: session?.name,
-      userMessages,
-      assistantMessages,
-      toolCalls,
-      toolResults,
-      totalMessages: messages.length,
-      tokens,
-      cost,
+      ...messageStats,
       totalActiveMs: data?.totalActiveMs,
       ...(contextUsage ? { contextUsage } : {}),
-    } satisfies SessionStatsInfo;
-  }, [messages, sessionStatsOverride, contextUsage, data?.filePath, data?.totalActiveMs, session?.id, session?.name]);
+    };
+  }, [messageStats, sessionStatsOverride, contextUsage, data?.filePath, data?.totalActiveMs, session?.id, session?.name]);
 
   // The tracker's own list for the open session. Two sources feed it: the `todo_changed` event the
   // harness emits on every tracker change (the live path - it is the only carrier for a change no
@@ -317,7 +291,7 @@ export function useSessionState(opts: UseAgentSessionOptions) {
     setPendingModel, modelSwitching, setModelSwitching, isCompacting, setIsCompacting, compactError,
     setCompactError, compactResult, setCompactResult, compaction, setCompaction, compactionReasonRef,
     runStateKnown, setRunStateKnown, agentPhase, setAgentPhase, slashCommands, setSlashCommands,
-    slashCommandsLoading, setSlashCommandsLoading, noticeState, dispatchNotice, setSessionStatsOverride,
+    noticeState, dispatchNotice, setSessionStatsOverride,
     extensionDialog, setExtensionDialog, inboxQuestions, setInboxQuestions, extensionDialogIdRef,
     deferredExtensionDialogRef, questionSeqRef, extensionResponse, setExtensionResponse, extensionResponseRef,
     extensionCustomUi, setExtensionCustomUi, extensionStatuses, statusEventSeqRef, setExtensionStatuses, extensionWidgets,

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "fs";
 import path from "path";
+import { compressedJson } from "@/lib/compressed-json";
 import {
   getAllowedFileRoots,
   isFilePathAllowed,
@@ -211,7 +212,7 @@ export async function handleFileRead(
       }
       entries.sort((a, b) => a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1);
 
-      return NextResponse.json({ entries, path: filePath });
+      return compressedJson(request, { entries, path: filePath });
     } finally {
       if (!streaming) fs.closeSync(fd);
     }

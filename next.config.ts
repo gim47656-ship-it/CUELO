@@ -1,5 +1,6 @@
 import type { NextConfig } from "next";
 import { readFileSync } from "fs";
+import { availableParallelism } from "node:os";
 import { join } from "path";
 
 const { version } = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf8")) as { version: string };
@@ -27,6 +28,10 @@ const UNPDF_REQUEST = /^unpdf(?:\/.*)?$/;
  * it alone or the server build fails to resolve the module.
  */
 const BUN_BUILTIN_REQUEST = /^bun:/;
+
+// Trace the finished server routes while webpack builds the client. The two
+// workers share a memory budget, so keep the serial path on smaller hosts.
+const overlapTraces = availableParallelism() >= 4 && process.availableMemory() >= 8 * 1024 ** 3;
 
 const nextConfig: NextConfig = {
   // Isolated web verification builds can redirect output away from the dev
@@ -70,6 +75,8 @@ const nextConfig: NextConfig = {
   // browser tab connects to http://127.0.0.1:30141) and from LAN devices.
   allowedDevOrigins: ["127.0.0.1", "192.168.*.*"],
   experimental: {
+    webpackBuildWorker: overlapTraces,
+    parallelServerBuildTraces: overlapTraces,
     // `proxy.ts` matches every `/api/*` request, and Next hands a route only the
     // first `proxyClientMaxBodySize` bytes of a body that passed through the proxy
     // (default 10MB). `/api/files` accepts 100MB per upload and `/api/attachments`

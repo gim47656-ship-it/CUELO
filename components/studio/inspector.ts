@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { getContextIndicator, formatTokenCount } from "@/lib/context-usage";
+import { getContextIndicator } from "@/lib/context-usage";
 import { accountWindows, cacheHitPercent, latestAnswerCredential, sessionUsageReport } from "@/lib/composer-usage";
 import type { UsageReport } from "@/lib/hanse-resource-client";
 import { extractTurnWrittenFiles } from "@/lib/turn-written-files";
 import { safeChange } from "./changes";
-import { toolRow } from "./projection";
+import { sessionUsageRows, toolRow } from "./projection";
 import type { AgentMessage, ToolResultMessage } from "@/lib/types";
 import type { StudioFrame } from "@/native/studio/bridge";
 import type { Agent } from "./session";
@@ -98,7 +98,7 @@ export function useStudioInspector(state: Agent | null, catalog: ReturnType<type
   inspector.push({ title: ko ? "대화 설정" : "Conversation", rows: settings });
   const usageRows: Row[] = [];
   if (usage) usageRows.push({ label: ko ? "문맥" : "Context", value: usage.label, tool: "sessionInfo" });
-  if (stats?.tokens) usageRows.push({ label: ko ? "입력 / 출력" : "Input / output", value: `${formatTokenCount(stats.tokens.input)} / ${formatTokenCount(stats.tokens.output)}`, tool: "sessionInfo" });
+  if (stats) usageRows.push(...sessionUsageRows(stats, ko, false));
   if (cache !== null) usageRows.push({ label: ko ? "캐시 적중률" : "Cache hit", value: `${cache.toFixed(1)}%`, tool: "sessionInfo" });
   if (!state.isNew && windows.fiveHour) usageRows.push({ label: ko ? "5시간 잔여량" : "5h remaining", value: `${windows.fiveHour.percent}%`, tool: "resource" });
   if (!state.isNew && windows.weekly) usageRows.push({ label: ko ? "주간 잔여량" : "Week remaining", value: `${windows.weekly.percent}%`, tool: "resource" });

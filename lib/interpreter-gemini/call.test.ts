@@ -922,15 +922,18 @@ test("keepalive never splices silence into live speech with normal worklet jitte
 
 test("a throwing consumer on the idle finalization timer ends the call", async () => {
   const t = install();
-  await t.connect();
-  t.worklet.feed();
-  t.sockets[1].receive(translated);
-  t.options.onTurn = () => { throw new Error("final"); };
-  t.advance(5000);
-  await Bun.sleep(3200);
-  expect(t.reasons).toEqual(["upstream"]);
-  expect(t.stopped).toBe(1);
-}, 8000);
+  try {
+    await t.connect();
+    t.worklet.feed();
+    t.sockets[1].receive(translated);
+    t.options.onTurn = () => { throw new Error("final"); };
+    t.advance(5000);
+    expect(t.reasons).toEqual([]);
+    t.expireIdle();
+    expect(t.reasons).toEqual(["upstream"]);
+    expect(t.stopped).toBe(1);
+  } finally { t.call.close(); }
+});
 
 test("a crashed capture processor ends the call", async () => {
   const t = install();

@@ -38,7 +38,8 @@ async function recommend(cwd: string): Promise<QuotaGuardResult> {
       }),
     ]);
     if (snapshot.status !== 200) throw new Error(`usage status ${snapshot.status}`);
-    const { reports } = JSON.parse(snapshot.body);
+    const { reports, stale } = JSON.parse(snapshot.body);
+    if (stale) return { applied: false, reason: "usage_unavailable" };
     if (!Array.isArray(reports)) throw new Error("missing usage reports");
     const choice = evaluateNewSessionQuotaGuard(reports, Date.now(), primary.provider, primary.modelId);
     if (!choice) return { applied: false, reason: "no_recommendation" };

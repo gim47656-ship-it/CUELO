@@ -5,7 +5,7 @@ import { homedir } from "os";
 import path from "path";
 import { getAgentDir } from "@oh-my-pi/pi-coding-agent";
 import { parseFrontmatter } from "@oh-my-pi/pi-utils";
-import { loadSkillsWithInstallInfo } from "@/lib/skills-service";
+import { dormantSkillNames, loadSkillsWithInstallInfo } from "@/lib/skills-service";
 import { getAllowedFileRoots, isExistingFilePathAllowed } from "@/lib/file-access";
 import { hasJsonContentType, isApiRequestAllowed } from "@/lib/request-security";
 
@@ -28,6 +28,9 @@ export async function GET(req: Request) {
     const allowedRoots = await getAllowedFileRoots();
     if (!isExistingFilePathAllowed(cwd, allowedRoots)) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
+    }
+    if (searchParams.get("view") === "dormant") {
+      return NextResponse.json({ dormant: await dormantSkillNames(cwd) });
     }
     return NextResponse.json(await loadSkillsWithInstallInfo(cwd));
   } catch {

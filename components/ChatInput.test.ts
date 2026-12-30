@@ -308,6 +308,20 @@ test("does not queue unknown, rejected, or attached builtin commands", async () 
   }
 });
 
+test("a local builtin does not wait for discovery and still refuses attachments", async () => {
+  const calls: string[] = [];
+  const submit = (attached: boolean) => dispatchSlashSubmission("/session", [], async text => {
+    calls.push(text);
+    return { handled: true };
+  }, () => assert.fail("must not send a prompt"), error => calls.push(error), attached, async () => {
+    throw new Error("Command list unavailable");
+  });
+  assert.equal(await submit(false), true);
+  assert.equal(await submit(true), false);
+  assert.equal(calls[0], "/session");
+  assert.match(calls[1], /attachments/);
+});
+
 test("only sends a builtin's residual prompt and retains input when discovery fails", async () => {
   const calls: string[] = [];
   assert.equal(await dispatchSlashSubmission(

@@ -1,6 +1,8 @@
 import React from "react";
+import { ActionButton } from "@seed-design/react";
 import { useI18n } from "@/hooks/useI18n";
 import { POPUP_GAP_PX, type PopupSide } from "@/lib/popup-placement";
+import { requestWithModeLabels } from "@/lib/request-preview";
 import { FolderIcon, getFileIcon } from "../FileIcons";
 import { SavedPromptMenu } from "../SavedPromptMenu";
 import { SLASH_SOURCE_GROUP_LABEL_KEYS, getSlashDescription, isDormantSkillCommand } from "./slash-commands";
@@ -13,22 +15,47 @@ function popupOffset(side: PopupSide): React.CSSProperties {
     : { top: `calc(100% + ${POPUP_GAP_PX}px)` };
 }
 
+// Keep the caret on pointer down, but only select on a completed activation.
+// Keyboard and assistive clicks have no preceding mouse event.
+function keepCaret(event: React.MouseEvent<HTMLButtonElement>) {
+  event.preventDefault();
+}
+
+function LookupHeader({ label, retry, hasItems }: { label: string; retry?: () => void; hasItems: boolean }) {
+  const { t } = useI18n();
+  return (
+    <div style={{
+      padding: "8px 10px", background: "var(--bg-subtle)", color: "var(--text-dim)", fontSize: 11,
+      display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexShrink: 0,
+    }}>
+      <span role="status">{label}</span>
+      {retry ? (
+        <ActionButton type="button" variant="neutralWeak" size="small"
+          onMouseDown={keepCaret} onClick={retry}>
+          {t("files.retry")}
+        </ActionButton>
+      ) : hasItems && (
+        <span style={{ fontFamily: "var(--font-mono)" }}>{t("chat.tabEnter")}</span>
+      )}
+    </div>
+  );
+}
+
 /** The popups above the composer field: input history, saved prompts, slash commands and @ files. */
-export function CompletionMenus({ completion, inputHistory, value, cwd, sessionTitle, slashCommandsLoading }: {
+export function CompletionMenus({ completion, inputHistory, value, cwd, sessionTitle }: {
   completion: Completion;
   inputHistory: string[];
   value: string;
   cwd?: string | null;
   sessionTitle?: string | null;
-  slashCommandsLoading?: boolean;
 }) {
   const { t } = useI18n();
   const {
     historyMenuOpen, historyMenuRef, historyPlacement, historyActiveIndex, setHistoryActiveIndex, historyItemRefs, applyHistoryInput,
     savedPromptNotice, savedPromptOpen, setSavedPromptOpen, savedPromptToken, savedPromptMenuRef, savedPromptPlacement, replaceSavedPrompt,
     slashMenuOpen, slashQuery, slashPlacement, slashCommandCountLabel, filteredSlashCommands, groupedSlashCommands,
-    slashActiveIndex, setSlashActiveIndex, skillDormancy, slashItemRefs, applySlashCommand,
-    atMenuOpen, atQuery, fileIndexLoading, fileIndex, atMatches, serverResultInUse, needsServerSearch, atPlacement,
+    slashActiveIndex, setSlashActiveIndex, skillDormancy, slashItemRefs, applySlashCommand, commandsLoading, retryCommands,
+    atMenuOpen, atQuery, fileChoices, atMatches, retryFiles, atPlacement,
     atActiveIndex, setAtActiveIndex, atItemRefs, applyAtCompletion,
   } = completion;
   return (
@@ -87,10 +114,8 @@ export function CompletionMenus({ completion, inputHistory, value, cwd, sessionT
                         historyItemRefs.current[index] = node;
                       }}
                       type="button"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        applyHistoryInput(item);
-                      }}
+                      onMouseDown={keepCaret}
+                      onClick={() => applyHistoryInput(item)}
                       onMouseEnter={() => setHistoryActiveIndex(index)}
                       style={{
                         width: "100%",
@@ -112,7 +137,7 @@ export function CompletionMenus({ completion, inputHistory, value, cwd, sessionT
                         {index + 1}
                       </span>
                       <span style={{ minWidth: 0, display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden", overflowWrap: "anywhere" }}>
-                        {item}
+                        {requestWithModeLabels(item)}
                       </span>
                     </button>
                   );
@@ -140,30 +165,17 @@ export function CompletionMenus({ completion, inputHistory, value, cwd, sessionT
                 boxShadow: "var(--seed-shadow-s3)",
                 overflow: "hidden",
                 maxHeight: slashPlacement.maxHeight,
+                display: "flex", flexDirection: "column",
               }}
             >
-              <div
-                style={{
-                  padding: "8px 10px",
-                  background: "var(--bg-subtle)",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 8,
-                  fontSize: 11,
-                  color: "var(--text-dim)",
-                }}
-              >
-                 <span>{slashCommandsLoading ? t("chat.loadingCommands") : t("chat.slashCommands", { label: slashCommandCountLabel })}</span>
-                 <span style={{ fontFamily: "var(--font-mono)" }}>{t("chat.tabEnter")}</span>
-              </div>
-              <div style={{ maxHeight: Math.max(0, slashPlacement.maxHeight - 34), overflowY: "auto", padding: 10 }}>
-                {!slashCommandsLoading && filteredSlashCommands.length === 0 ? (
-                  <div style={{ padding: "2px 2px 4px", fontSize: 12, color: "var(--text-dim)" }}>
-                     {t("chat.noCommands")}
-                  </div>
-                ) : (
-                  groupedSlashCommands.map((group) => (
+              <LookupHeader
+                label={retryCommands ? t("chat.commandsFailed") : commandsLoading
+                  ? t("chat.loadingCommands") : !filteredSlashCommands.length ? t("chat.noCommands")
+                    : t("chat.slashCommands", { label: slashCommandCountLabel })}
+                retry={retryCommands} hasItems={filteredSlashCommands.length > 0} />
+              {groupedSlashCommands.length > 0 && (
+                <div style={{ minHeight: 0, overflowY: "auto", padding: 10 }}>
+                  {groupedSlashCommands.map((group) => (
                     <section key={group.source} style={{ marginBottom: 12 }}>
                       <div
                         style={{
@@ -202,10 +214,8 @@ export function CompletionMenus({ completion, inputHistory, value, cwd, sessionT
                                 slashItemRefs.current[index] = node;
                               }}
                               type="button"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                applySlashCommand(command);
-                              }}
+                              onMouseDown={keepCaret}
+                              onClick={() => applySlashCommand(command)}
                               onMouseEnter={() => setSlashActiveIndex(index)}
                               style={{
                                 width: "100%",
@@ -264,19 +274,19 @@ export function CompletionMenus({ completion, inputHistory, value, cwd, sessionT
                         })}
                       </div>
                     </section>
-                  ))
-                )}
-              </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {atMenuOpen && atQuery !== null && (() => {
-            const indexLoading = fileIndexLoading && (!fileIndex || fileIndex.cwd !== cwd);
-             const matchCountLabel = atMatches.length === 1 ? t("chat.match") : t("chat.matches", { count: atMatches.length });
-            // With a truncated index, local results are provisional — the
-            // debounced server search over the full listing replaces them.
-            const truncatedHint = fileIndex?.truncated && !serverResultInUse
-               ? (atQuery.query ? t("chat.searchingAll") : t("chat.indexTruncated"))
-              : "";
+            const matchCountLabel = atMatches.length === 1 ? t("chat.match") : t("chat.matches", { count: atMatches.length });
+            const hint = fileChoices?.hint === "searching" ? t("chat.searchingAll")
+              : fileChoices?.hint === "truncated" ? t("chat.indexTruncated") : "";
+            const label = !fileChoices ? t("chat.loadingFiles")
+              : fileChoices.error ? t(fileChoices.error)
+              : !atMatches.length ? t(fileChoices.hint === "searching" ? "chat.searching" : "chat.noMatchingFiles")
+              : t("chat.files", { label: matchCountLabel, hint });
             return (
               <div
                 style={{
@@ -291,34 +301,13 @@ export function CompletionMenus({ completion, inputHistory, value, cwd, sessionT
                   boxShadow: "var(--seed-shadow-s3)",
                   overflow: "hidden",
                   maxHeight: atPlacement.maxHeight,
+                  display: "flex", flexDirection: "column",
                 }}
               >
-                <div
-                  style={{
-                    padding: "8px 10px",
-                    background: "var(--bg-subtle)",
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    fontSize: 11,
-                    color: "var(--text-dim)",
-                  }}
-                >
-                  <span>
-                    {indexLoading
-                       ? t("chat.loadingFiles")
-                       : t("chat.files", { label: matchCountLabel, hint: truncatedHint })}
-                  </span>
-                   <span style={{ fontFamily: "var(--font-mono)" }}>{t("chat.tabEnter")}</span>
-                </div>
-                <div style={{ maxHeight: Math.max(0, atPlacement.maxHeight - 34), overflowY: "auto", padding: 4 }}>
-                  {!indexLoading && atMatches.length === 0 ? (
-                    <div style={{ padding: "6px 8px", fontSize: 12, color: "var(--text-dim)" }}>
-                       {needsServerSearch && !serverResultInUse ? t("chat.searching") : t("chat.noMatchingFiles")}
-                    </div>
-                  ) : (
-                    atMatches.map((entry, index) => {
+                <LookupHeader label={label} retry={retryFiles} hasItems={atMatches.length > 0} />
+                {atMatches.length > 0 && (
+                  <div style={{ minHeight: 0, overflowY: "auto", padding: 4 }}>
+                    {atMatches.map((entry, index) => {
                       const active = index === atActiveIndex;
                       const name = entry.path.split("/").pop() ?? entry.path;
                       const dirPrefix = entry.path.slice(0, entry.path.length - name.length);
@@ -329,10 +318,8 @@ export function CompletionMenus({ completion, inputHistory, value, cwd, sessionT
                             atItemRefs.current[index] = node;
                           }}
                           type="button"
-                          onMouseDown={(e) => {
-                            e.preventDefault();
-                            applyAtCompletion(entry);
-                          }}
+                          onMouseDown={keepCaret}
+                          onClick={() => applyAtCompletion(entry)}
                           onMouseEnter={() => setAtActiveIndex(index)}
                           style={{
                             width: "100%",
@@ -360,9 +347,9 @@ export function CompletionMenus({ completion, inputHistory, value, cwd, sessionT
                           </span>
                         </button>
                       );
-                    })
-                  )}
-                </div>
+                    })}
+                  </div>
+                )}
               </div>
             );
           })()}

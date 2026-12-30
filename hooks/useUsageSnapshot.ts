@@ -23,6 +23,11 @@ export interface UsageSnapshotController {
   setPaused: (paused: boolean) => void;
 }
 
+/** History views can label cached values; live balances and recommendations cannot use them. */
+export function freshUsageReports(usage?: Pick<UsageSnapshotController, "state">) {
+  return usage?.state.status === "fresh" ? usage.state.data.reports : undefined;
+}
+
 /**
  * The single usage poller of this app. The sidebar readout and the resource panel are two views of
  * this one subscription: mounting the panel does not start a second loop, and closing it does not
@@ -37,7 +42,7 @@ export function useUsageSnapshot(): UsageSnapshotController {
   useEffect(() => {
     const poller = createUsagePoller({
       onResult(result) {
-        setReceivedAt(Date.now());
+        if (result.status === "fresh") setReceivedAt(Date.now());
         setState(result);
         setLoading(false);
       },
@@ -60,9 +65,8 @@ export function useUsageSnapshot(): UsageSnapshotController {
       } satisfies ResourceLoadState<UsageSnapshot>;
     }
     setLoading(true);
-    const result = await poller.refresh();
-    setLoading(false);
-    return result;
+    // Only onResult for the current request may clear loading.
+    return poller.refresh();
   }, []);
 
   const setPaused = useCallback((paused: boolean) => {

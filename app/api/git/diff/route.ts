@@ -4,6 +4,7 @@ import { getGitFileDiff } from "@/lib/git-changes";
 
 export async function GET(request: NextRequest) {
   try {
+    request.signal.throwIfAborted();
     const cwd = request.nextUrl.searchParams.get("cwd")?.trim() ?? "";
     const filePath = request.nextUrl.searchParams.get("path")?.trim() ?? "";
     if (!cwd || (!cwd.startsWith("/") && !isWindowsAbsolutePath(cwd))) {
@@ -24,8 +25,10 @@ export async function GET(request: NextRequest) {
       return NextResponse.json({ error: "Access denied" }, { status: 403 });
     }
 
-    return NextResponse.json(await getGitFileDiff(cwd, filePath));
+    const view = request.nextUrl.searchParams.get("view") === "worktree" ? "worktree" : "status";
+    return NextResponse.json(await getGitFileDiff(cwd, filePath, request.signal, view));
   } catch (error) {
+    if (request.signal.aborted) return new Response(null, { status: 499 });
     return NextResponse.json({ error: error instanceof Error ? error.message : String(error) }, { status: 500 });
   }
 }

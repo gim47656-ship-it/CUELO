@@ -7,7 +7,7 @@ import { isTerminalTextAssistantAnswer } from "@oh-my-pi/pi-coding-agent/session
 import { isRecord } from "@oh-my-pi/pi-utils";
 import { readCheckRun } from "../answer-status/work-flow";
 import { stripSuperModeHeader, SUPER_MODE_MARKER, superModeTask } from "../harness-contracts/super-mode";
-import { isHarnessResumeNotice, UPDATE_FAILURE_LAST_LINE, UPDATE_WAKE_HEADLINE, UPDATE_WAKE_LAST_LINE } from "../harness-notices";
+import { isHarnessResumeNotice } from "../harness-notices";
 import { maskSecrets } from "../session-recall";
 import { getLatestTodoPhasesFromEntries, nextActionableTask, unmetTodoDependencies } from "@oh-my-pi/pi-coding-agent/tools/todo";
 import { goalFromModeData } from "@oh-my-pi/pi-coding-agent/goals/state";
@@ -55,16 +55,6 @@ function userText(content: UserContent) {
   return typeof content === "string" ? content : content.map(b => b.type === "text" ? b.text : "").join(" ");
 }
 
-// The server stores its resume and update notices as plain user messages of one text block.
-// An attachment, or words after the notice's own last line, came from a person.
-function isNotice(content: UserContent) {
-  if (typeof content !== "string" && (content.length !== 1 || content[0].type !== "text")) return false;
-  const text = userText(content);
-  if (!isHarnessResumeNotice(text)) return false;
-  const end = text.indexOf("\n");
-  return end < 0 || text.endsWith(`\n${text.slice(0, end) === UPDATE_WAKE_HEADLINE ? UPDATE_WAKE_LAST_LINE : UPDATE_FAILURE_LAST_LINE}`);
-}
-
 function inputMessage(entry: SessionEntry) {
   if (entry.type !== "message") return;
   const m = entry.message;
@@ -73,7 +63,7 @@ function inputMessage(entry: SessionEntry) {
 
 function human(entry: SessionEntry) {
   const m = inputMessage(entry);
-  if (m && !isNotice(m.content)) return m;
+  if (m && !isHarnessResumeNotice(m.content)) return m;
 }
 
 /** The request without the mode preambles the composer adds; edited or quoted ones stay. */
@@ -256,7 +246,7 @@ export function workContext(manager: SessionManager) {
         return m && newTask.test(requestText(m.content));
       })) return;
       // A notice resumes the request before it, so that request decides; without one it resumes the work before the boundary.
-      const resuming = input?.role === "user" && isNotice(input.content);
+      const resuming = input?.role === "user" && isHarnessResumeNotice(input.content);
       const until = answered < 0 ? branch.length : answered;
       const requestAt = resuming ? branch.findLastIndex((e, i) => i > at && i < until && requestOf(e)) : until;
       const request = resuming ? requestAt < 0 ? undefined : requestOf(branch[requestAt]) : input;

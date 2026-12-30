@@ -19,11 +19,16 @@ function step(stage: "ci" | "deploy", toolCallId: string, command: string, live:
   return { stage, toolCallId, command, attempt: 0, labels: [], exitCode: null, outcome: live ? "running" : "unobserved" };
 }
 
-function watchExit(check: CommandStep, code: number | null) {
+interface Watch { check: CommandStep; previous: boolean }
+
+function watchExit({ check, previous }: Watch, code: number | null) {
   check.exitCode = code;
   // The watcher can also fail because GitHub was unreachable or there was no mirror push.
   check.outcome = code === 0 ? "passed" : "unverified";
-  if (code === 0) check.evidence = `watch-ci · ${check.command.slice(-40, -28)} · exit 0`;
+  if (code === 0) {
+    check.evidence = `watch-ci · ${check.command.slice(-40, -28)} · exit 0`;
+    if (previous) check.stale = true;
+  }
 }
 
 // Only read the individual object printed by the update client. Do not combine
@@ -69,41 +74,51 @@ function readCloudLog(request: CloudRequest, text: string) {
  * attempt/staleness rules. Only instantiated in turns that use a release tool. */
 export class ReleaseEvidence {
   readonly entries: FlowEntry[] = [];
-  private readonly waiting = new Map<string, CommandStep>();
+  private readonly waiting = new Map<string, Watch>();
   private cloud?: CloudRequest;
 
   constructor(private readonly live: boolean) {}
 
-  wait(result: ToolResultMessage) {
-    if (!this.waiting.size || toolNonSuccess(result)) return;
-    for (const job of jobs(result, "jobs")) {
-      if (typeof job.id !== "string" || job.type !== "bash" || (job.status !== "completed" && job.status !== "failed")) continue;
-      const check = this.waiting.get(job.id);
-      this.waiting.delete(job.id);
-      if (!check || job.label !== check.command) continue;
-      const match = typeof job.resultText === "string" && /^exit (-?\d+)$/.exec(job.resultText);
-      watchExit(check, match && (job.status === "completed" || match[1] !== "0") ? Number(match[1]) : null);
-    }
+  private finish(id: unknown, job: object, receipt: unknown) {
+    if (typeof id !== "string" || !("type" in job) || job.type !== "bash" || !("status" in job)
+      || (job.status !== "completed" && job.status !== "failed")) return;
+    const watch = this.waiting.get(id);
+    this.waiting.delete(id);
+    if (!watch || !("label" in job) || job.label !== watch.check.command) return;
+    const match = typeof receipt === "string" && /^exit (0|-?[1-9]\d*)$/.exec(receipt);
+    const code = match ? Number(match[1]) : null;
+    watchExit(watch, code === 0 && job.status !== "completed" ? null : code);
   }
 
-  observe(command: string, result: ToolResultMessage, order: number, commit: string | null, exit: number | null, output: () => string) {
+  wait(result: ToolResultMessage) {
+    if (!this.waiting.size || toolNonSuccess(result)) return;
+    for (const job of jobs(result, "jobs")) this.finish(job.id, job, job.resultText);
+  }
+
+  notice(job: object, text: string) {
+    // Only an observed child has an exit receipt before its output. Never use a line inside a command's log.
+    if (!this.waiting.size || !("holdsRun" in job) || job.holdsRun !== false || !("jobId" in job)) return;
+    this.finish(job.jobId, job, text.split("\n", 1)[0]);
+  }
+
+  observe(command: string, result: ToolResultMessage, order: number, commit: string | null, previous: boolean, exit: number | null, output: () => string) {
     if (toolNonSuccess(result)) return;
     if (commit && command.includes("watch-ci.mjs")) {
       const foreground = watcher.exec(command);
       if (foreground?.[1] === commit) {
         const check = step("ci", result.toolCallId, command, this.live);
-        watchExit(check, exit);
+        watchExit({ check, previous }, exit);
         this.entries.push({ step: check, order, watch: true });
       }
       for (const job of jobs(result, "backgroundJobs")) {
         if (job.observeOnly !== true || typeof job.id !== "string" || typeof job.label !== "string"
           || watcher.exec(job.label)?.[1] !== commit || !command.includes(job.label)) continue;
         const check = step("ci", result.toolCallId, job.label, this.live);
-        this.waiting.set(job.id, check);
+        this.waiting.set(job.id, { check, previous });
         this.entries.push({ step: check, order, watch: true });
       }
     }
-    if (exit !== 0) return;
+    if (previous || exit !== 0) return;
     const client = command.includes("updates/apply") && /(?:^|[;\n])\s*bun -e\s/.test(command) && command.includes("fetch(");
     if (client && apply.test(command)) {
       this.cloud = undefined;

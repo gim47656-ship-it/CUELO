@@ -4,14 +4,17 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { SidebarUsage, createReloginCheck, mergeStripOrder, orderStripAccounts, reloginOutcome } from "./SidebarUsage";
 import { I18nProvider } from "../hooks/useI18n";
-import { accountIdentities, type ResourceLoadState, type UsageLimit, type UsageReport, type UsageSnapshot, type UsageStatus } from "../lib/hanse-resource-client";
+import { accountIdentities, ResourceClientError, type ResourceLoadState, type UsageLimit, type UsageReport, type UsageSnapshot, type UsageStatus } from "../lib/hanse-resource-client";
 import type { OAuthReloginOutcome, OAuthReloginTarget } from "./ModelsConfig";
 
 
 const HOUR_MS = 3_600_000;
 
 function renderStrip(reports: UsageReport[], onRelogin: (target: OAuthReloginTarget) => void = () => {}) {
-  const state: ResourceLoadState<UsageSnapshot> = { status: "fresh", data: { reports }, error: null };
+  return renderState({ status: "fresh", data: { reports }, error: null }, onRelogin);
+}
+
+function renderState(state: ResourceLoadState<UsageSnapshot>, onRelogin?: (target: OAuthReloginTarget) => void) {
   return renderToStaticMarkup(createElement(I18nProvider, null, createElement(SidebarUsage, {
     usage: {
       state,
@@ -54,6 +57,30 @@ function anthropicAccount(email: string, limits: UsageLimit[], extra: Partial<Us
 function sharedLimit(id: string, label: string, windowId: string, status: UsageStatus, usedFraction: number): UsageLimit {
   return { id, label, status, scope: { provider: "anthropic", windowId, shared: true }, amount: { usedFraction } };
 }
+
+test("the usage button distinguishes a failed first read from a cached percentage and an empty account list", () => {
+  const error = new ResourceClientError("offline", "network");
+  const strip = (reports: UsageReport[]) => renderState({ status: "stale", data: { reports }, error });
+  const failed = strip([{ provider: "anthropic", credentialId: 1, accountRole: "control-only", limits: [] }]);
+  assert.match(failed, /aria-label="[^"]*Usage unavailable/);
+  assert.deepEqual(drawnRows(failed), []);
+  assert.doesNotMatch(renderStrip([]), /Usage unavailable/);
+
+  const reports = [{ provider: "anthropic", limits: [{ id: "7d", amount: { usedFraction: 0.33 } }] }];
+  const previous = strip(reports);
+  const fresh = renderStrip(reports);
+  assert.match(previous, /aria-label="[^"]*Last known usage[^"]*33%/);
+  assert.deepEqual(drawnRows(previous), drawnRows(fresh));
+  assert.doesNotMatch(fresh, /Last known usage/);
+});
+
+test("an empty Codex window cannot make an account look usable, but a warning remains visible", () => {
+  const limit: UsageLimit = { id: "openai-codex:secondary", label: "1 hour", window: { durationMs: 0 }, amount: { usedFraction: 0 } };
+  const rows = (meter: UsageLimit) => drawnRows(renderStrip([{ provider: "openai-codex", limits: [meter] }]));
+  assert.deepEqual(rows(limit), []);
+  assert.equal(rows({ ...limit, window: { durationMs: HOUR_MS } })[0].percent, "0%");
+  assert.equal(rows({ ...limit, status: "warning" })[0].label, limit.label);
+});
 
 test("가용 계정의 주간 한도가 차단 계정보다 먼저 그려지고, 여유 있는 5시간 창은 접힌다", () => {
   const now = Date.now();

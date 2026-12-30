@@ -15,7 +15,8 @@ const recorded = recordHarnessInstall(agentDir, copyHarness(harnessDir, agentDir
 if (recorded.skipped) console.warn(`Warning: the harness install record was left unchanged (${recorded.skipped}).`);
 createProfileConfig(agentDir, {});
 const child = spawn(process.execPath, [path.join(root, "install.mjs"), "start", "--hostname", "0.0.0.0", ...process.argv.slice(2)], {
-  cwd: root, env: process.env, stdio: "inherit",
+  // The service supplies PORT and NODE_ENV for CUELO, not for projects opened inside it.
+  cwd: root, env: { ...process.env, CUELO_SHELL_ENV_BASELINE: "{}" }, stdio: "inherit",
 });
 for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(signal));
 child.on("error", (error) => { console.error(error.message); process.exitCode = 1; });

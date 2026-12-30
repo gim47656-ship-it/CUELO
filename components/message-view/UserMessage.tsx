@@ -1,7 +1,7 @@
 import { required, surface, dom, widget } from "@/components/workbench";
 import { useState, useId } from "react";
 import type { OpenFileHandler } from "@/lib/file-links";
-import { copyText } from "@/lib/clipboard";
+import { useTextCopy } from "../useTextCopy";
 import { useI18n } from "@/hooks/useI18n";
 import { attachedDocumentKind, formatAttachmentSize, getDocumentPromptDisplayText, parseDocumentPrompt, type AttachedDocumentKind } from "@/lib/document-attachments";
 import { getFileIcon } from "../FileIcons";
@@ -33,8 +33,6 @@ export function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, for
   inputTranslation?: string;
 }) {
   const { t } = useI18n();
-  const [hovered, setHovered] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   const rawContent =
     typeof message.content === "string"
@@ -56,15 +54,10 @@ export function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, for
   const canFork = !!entryId && !!onFork;
   const canNavigate = !!prevAssistantEntryId && !!onNavigate;
 
-  const copyContent = () => {
-    copyText(getDocumentPromptDisplayText(rawContent)).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
+  const { copy, copied, selection } = useTextCopy(rawContent);
 
   return (
-    surface("user", [
+    <>{surface("user", [
         imageBlocks.length > 0,
         attachedDocuments.length > 0,
         content,
@@ -77,8 +70,6 @@ export function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, for
     ], {
       messageUser: () => dom<"div">({
         style: { marginBottom: 16, display: "flex", flexDirection: "column", alignItems: "flex-end" },
-        onMouseEnter: () => setHovered(true),
-        onMouseLeave: () => setHovered(false),
       }),
       bubbleRow: () => dom<"div">({ style: { display: "flex", alignItems: "flex-end", gap: 6, maxWidth: "85%" } }),
       messageUserBubble: () => dom<"div">({
@@ -150,36 +141,12 @@ export function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, for
       safeMarkdownBody: () => widget(SafeMarkdownBody, { className: "markdown-user-message", cwd, onOpenFile }),
       content: () => content,
       inputTranslationToggle: () => widget(InputTranslationToggle, { text: required(inputTranslation), cwd, onOpenFile }),
-      meta: () => dom<"div">({
-        style: {
-          display: "flex", alignItems: "center", justifyContent: "flex-end",
-          gap: 6, marginTop: 3,
-        },
-      }),
-      copyGroup: () => dom<"div">({
-        style: {
-          display: "flex", gap: 3,
-          opacity: hovered ? 1 : 0,
-          pointerEvents: hovered ? "auto" : "none",
-          transition: "opacity 0.12s",
-        },
-      }),
+      meta: () => dom<"div">({ className: "message-meta", "aria-busy": forking }),
+      copyGroup: () => dom<"div">({}),
       messageMetaAction: () => dom<"button">({
-        onClick: copyContent,
+        onClick: () => copy(getDocumentPromptDisplayText(rawContent)),
         title: t("i18n.copyMessage"),
-        style: {
-          display: "flex", alignItems: "center", gap: 4,
-          padding: "3px 8px", height: 22,
-          background: "none", border: "none",
-          borderRadius: "var(--radius-control)",
-          color: copied ? "var(--accent)" : "var(--text-muted)",
-          cursor: "pointer",
-          fontSize: 11, fontWeight: 400,
-          whiteSpace: "nowrap",
-          transition: "color 0.12s",
-        },
-        onMouseEnter: (e) => { if (!copied) e.currentTarget.style.color = "var(--accent)"; },
-        onMouseLeave: (e) => { if (!copied) e.currentTarget.style.color = "var(--text-muted)"; },
+        style: { color: copied ? "var(--accent)" : "var(--text-muted)" },
       }),
       copiedIcon: () => (
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -192,30 +159,10 @@ export function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, for
           <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
         </svg>
       ),
-      actions: () => dom<"div">({
-        style: {
-          display: "flex", gap: 3,
-          opacity: (hovered || forking) ? 1 : 0,
-          pointerEvents: (hovered || forking) ? "auto" : "none",
-          transition: "opacity 0.12s",
-        },
-      }),
+      actions: () => dom<"div">({}),
       edit: () => dom<"button">({
         onClick: () => { onNavigate!(prevAssistantEntryId!); onEditContent?.(message); },
         title: t("i18n.editFromHereTitle"),
-        style: {
-          display: "flex", alignItems: "center", gap: 4,
-          padding: "3px 8px", height: 22,
-          background: "none", border: "none",
-          borderRadius: "var(--radius-control)",
-          color: "var(--text-dim)",
-          cursor: "pointer",
-          fontSize: 11, fontWeight: 400,
-          whiteSpace: "nowrap",
-          transition: "color 0.12s",
-        },
-        onMouseEnter: (e) => { e.currentTarget.style.color = "var(--accent)"; },
-        onMouseLeave: (e) => { e.currentTarget.style.color = "var(--text-dim)"; },
       }),
       editIcon: () => (
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -227,19 +174,6 @@ export function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, for
         onClick: () => { onFork!(entryId!); },
         disabled: forking,
         title: forking ? t("i18n.creatingSession") : t("i18n.newSessionTitle"),
-        style: {
-          display: "flex", alignItems: "center", gap: 4,
-          padding: "3px 8px", height: 22,
-          background: "none", border: "none",
-          borderRadius: "var(--radius-control)",
-          color: forking ? "var(--accent)" : "var(--text-dim)",
-          cursor: forking ? "not-allowed" : "pointer",
-          fontSize: 11, fontWeight: 400,
-          whiteSpace: "nowrap",
-          transition: "color 0.12s",
-        },
-        onMouseEnter: (e) => { if (!forking) e.currentTarget.style.color = "var(--accent)"; },
-        onMouseLeave: (e) => { if (!forking) e.currentTarget.style.color = "var(--text-dim)"; },
       }),
       forkIcon: () => (
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -251,7 +185,7 @@ export function UserMessageView({ message, cwd, onOpenFile, entryId, onFork, for
       ),
       timestamp: () => dom<"span">({ style: { fontSize: 10, color: "var(--text-muted)" } }),
       time: () => time,
-    }, t)
+    }, t)}{selection}</>
   );
 }
 

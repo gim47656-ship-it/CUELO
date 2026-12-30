@@ -13,10 +13,25 @@ import { getSettingsForCwd } from "@/lib/omp-runtime";
  * lists `.omp/skills`, `~/.omp/agent/skills`, `.claude/skills`, plugin skills
  * and `.agents/skills` with omp's own precedence and collision warnings.
  */
+async function discoverSkills(cwd: string) {
+  const settings = await getSettingsForCwd(cwd);
+  return loadSkills({ cwd, ...cfgSkills.get(settings) });
+}
+
+// `skill.hide` also includes other settings. Only the file's explicit toggle
+// moves a command to the dormant rows, just as in the full configuration panel.
+export async function dormantSkillNames(cwd: string): Promise<string[]> {
+  const { skills } = await discoverSkills(cwd);
+  const names: string[] = [];
+  for (const skill of skills) {
+    if (readDisableModelInvocation(skill.filePath)) names.push(skill.name);
+  }
+  return names;
+}
+
 export async function loadSkillsWithInstallInfo(cwd: string): Promise<SkillsResponse> {
   const agentDir = getAgentDir();
-  const settings = await getSettingsForCwd(cwd);
-  const { skills, warnings } = await loadSkills({ cwd, ...cfgSkills.get(settings) });
+  const { skills, warnings } = await discoverSkills(cwd);
 
   const infos: SkillInfo[] = skills.map((skill) => ({
     name: skill.name,

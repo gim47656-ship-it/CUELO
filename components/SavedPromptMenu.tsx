@@ -1,7 +1,9 @@
 "use client";
 
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { ActionButton } from "@seed-design/react";
 import { useI18n } from "@/hooks/useI18n";
+import { useWorkspaceRead } from "@/hooks/useWorkspaceRead";
 import type { SavedPrompt, SavedPromptToken } from "@/lib/saved-prompts";
 import { deletePrompt, loadPrompts, matchingPrompts, promptBody, promptVariables, savePrompt } from "./chat-input/completion-data";
 
@@ -24,30 +26,18 @@ export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function
   value, token, cwd, sessionTitle, style, maxHeight, onReplace, onClose,
 }, ref) {
   const { t } = useI18n();
-  const [prompts, setPrompts] = useState<SavedPrompt[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data: prompts, loading, error: loadError, retry } = useWorkspaceRead(loadPrompts, true, null);
+  const ready = !loading && !loadError && prompts !== null;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [activeIndex, setActiveIndex] = useState(-1);
   const rowRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const query = token.query.toLowerCase();
-  const matches = matchingPrompts(prompts, query);
+  const matches = ready ? matchingPrompts(prompts, query) : [];
   const outside = value.slice(0, token.start) + value.slice(token.end);
-  const canSave = Boolean(outside.trim());
+  const canSave = ready && Boolean(outside.trim());
   const rowCount = matches.length + (canSave ? 1 : 0);
-  const load = useCallback(async () => {
-    setPrompts(await loadPrompts());
-  }, []);
-
-  useEffect(() => {
-    let disposed = false;
-    loadPrompts()
-      .then((rows) => { if (!disposed) setPrompts(rows); })
-      .catch((reason) => { if (!disposed) setError(String(reason.message ?? reason)); })
-      .finally(() => { if (!disposed) setLoading(false); });
-    return () => { disposed = true; };
-  }, []);
 
   useEffect(() => {
     // Saving must always be an explicit selection, never the fallback for Enter.
@@ -73,7 +63,7 @@ export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function
       // Commit the successful mutation before refreshing the list: a GET error
       // must not leave the token in place and invite a duplicate POST.
       onReplace(value, outside, token.start, true);
-      await load();
+      retry();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally { setBusy(false); }
@@ -86,9 +76,8 @@ export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function
     setError(null);
     try {
       await deletePrompt(id);
-      setPrompts((current) => current.filter((prompt) => prompt.id !== id));
       setConfirmId(null);
-      await load();
+      retry();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
     } finally { setBusy(false); }
@@ -104,12 +93,15 @@ export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function
         return true;
       }
       if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+        if (!ready || busy) {
+          event.preventDefault();
+          if (loadError) retry();
+          return true;
+        }
         if (activeIndex >= 0 && activeIndex < rowCount) {
           event.preventDefault();
-          if (!busy) {
-            if (matches[activeIndex]) insert(matches[activeIndex]);
-            else void save();
-          }
+          if (matches[activeIndex]) insert(matches[activeIndex]);
+          else void save();
           return true;
         }
         // No match: preserve ordinary send/follow-up, including pasted //code.
@@ -136,7 +128,15 @@ export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function
         {loading ? t("savedPrompts.loading") : t("savedPrompts.title")}
       </div>
       <div style={{ overflowY: "auto", minHeight: 0, padding: 4 }}>
-        {!loading && matches.length === 0 && <div style={{ padding: 8, fontSize: 12, color: "var(--text-dim)" }}>{t("savedPrompts.empty")}</div>}
+        {loadError && (
+          <div role="alert" style={{ padding: "4px 8px", display: "flex", alignItems: "center", gap: 8, justifyContent: "space-between", fontSize: 12 }}>
+            <span>{t("savedPrompts.loadFailed")}</span>
+            <ActionButton type="button" size="small" variant="neutralWeak" onClick={retry}>{t("files.retry")}</ActionButton>
+          </div>
+        )}
+        {ready && matches.length === 0 && (
+          <div style={{ padding: 8, fontSize: 12, color: "var(--text-dim)" }}>{t(prompts.length ? "chat.searchNoResults" : "savedPrompts.empty")}</div>
+        )}
         {matches.map((prompt, index) => (
           <div key={prompt.id} style={{ display: "flex", gap: 4, alignItems: "center" }}>
             <button type="button" ref={(node) => { rowRefs.current[index] = node; }} disabled={busy}
@@ -154,16 +154,16 @@ export const SavedPromptMenu = forwardRef<SavedPromptMenuHandle, Props>(function
             {confirmId === prompt.id && <button type="button" onClick={() => setConfirmId(null)} style={{ ...rowStyle(false), width: "auto", flexShrink: 0 }}>{t("savedPrompts.cancel")}</button>}
           </div>
         ))}
-        {canSave && <button type="button" data-save-current-prompt="" disabled={busy || loading}
+        {canSave && <button type="button" data-save-current-prompt="" disabled={busy}
           ref={(node) => { rowRefs.current[matches.length] = node; }} onClick={() => void save()}
           onMouseEnter={() => setActiveIndex(matches.length)} style={rowStyle(activeIndex === matches.length)}>
           {t("savedPrompts.save")}
         </button>}
       </div>
       {error && <div role="alert" style={{ padding: "6px 10px", fontSize: 12, color: "var(--danger, var(--text))", overflowWrap: "anywhere" }}>{t("savedPrompts.error", { error })}</div>}
-      <div style={{ padding: "6px 10px", fontSize: 10, color: "var(--text-dim)", overflowWrap: "anywhere", overflowY: "auto", flexShrink: 0, maxHeight: "40%" }}>
+      {ready && <div style={{ padding: "6px 10px", fontSize: 10, color: "var(--text-dim)", overflowWrap: "anywhere", overflowY: "auto", flexShrink: 0, maxHeight: "40%" }}>
         {t("savedPrompts.hint")}
-      </div>
+      </div>}
     </div>
   );
 });

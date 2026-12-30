@@ -72,7 +72,7 @@ export function ModelsView({ state, loading }: { state: PanelState<ModelStatsSna
   const hasReferenceCosts = data?.models.some(model => model.referenceCost);
   return (
     <>
-      <StateNotice state={state} loading={loading} subject="모델 집계" />
+      <StateNotice state={state} loading={loading} subject="모델 통계" />
       {data ? (
         <>
           {hasReferenceCosts && (

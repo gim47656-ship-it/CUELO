@@ -110,8 +110,8 @@ jobs:
 
   verify-linux:
     name: Verify ${{ matrix.task }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }} (Linux)
-    # The app tests ran after typecheck and lint in one serial bun process: 4.3 minutes, against 3 for the
-    # build (2026-12-26). Shard 2 also typechecks and shard 3 lints. Names and shard sets: finalize-selection.test.ts.
+    # Shard 2 typechecks. The build runner lints before it builds, keeping
+    # the longer third test shard independent. All four jobs are required.
     strategy:
       fail-fast: false
       matrix:
@@ -131,8 +131,8 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v7
         with:
-          # Compare committed ESLint suppressions to the push or PR base.
-          fetch-depth: ${{ matrix.task == 'app' && '0' || '1' }}
+          # Lint compares committed suppressions to the push or PR base.
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -144,7 +144,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
 
-      # bin/ci-local.mjs records typecheck, lint and the app tests one by one in CUELO_CI_CHECKS.
+      # bin/ci-local.mjs records the typecheck and app tests in CUELO_CI_CHECKS.
       - name: Prepare source SDK and check app
         if: matrix.task == 'app'
         env:
@@ -159,6 +159,11 @@ jobs:
           bun install --frozen-lockfile --backend=copyfile
           bun run prepare:source
 
+      - name: Lint app
+        id: gate-lint
+        if: matrix.task == 'build'
+        run: bun run lint
+
       - name: Build package
         id: test-build
         if: matrix.task == 'build'
@@ -172,7 +177,7 @@ jobs:
           STEPS: ${{ toJSON(steps) }}
           CI_SUMMARY_TITLE: Verify ${{ matrix.task }}${{ matrix.shard && format(' {0}', matrix.shard) || '' }} (Linux)
           # The build-task steps are skipped by their `if` in the app task, not as checks.
-          CI_SUMMARY_EXCLUDE: ${{ matrix.task == 'app' && 'setup-install,test-build' || '' }}
+          CI_SUMMARY_EXCLUDE: ${{ matrix.task == 'app' && 'setup-install,gate-lint,test-build' || '' }}
           CUELO_CI_CHECKS: ${{ runner.temp }}/ci-checks.jsonl
         run: node .github/scripts/ci-summary.mjs
 

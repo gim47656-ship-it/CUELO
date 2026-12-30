@@ -165,7 +165,7 @@ test("Anthropic names follow the core account seat, so an auth-failed account or
   assert.deepEqual(mixed.map((account) => account.alias), ["Claude 2", "Claude 1"]);
 });
 
-test("usage polling starts immediately, repeats every 60 seconds, and reserves refresh=1 for manual refresh", async () => {
+test("usage polling starts immediately, pauses for credential work and reserves refresh=1 for manual refresh", async () => {
   const urls: string[] = [];
   let scheduled = null as (() => void) | null;
   let scheduledDelay = null as number | null;
@@ -215,6 +215,41 @@ test("usage polling starts immediately, repeats every 60 seconds, and reserves r
   assert.equal(cleared, true);
 });
 
+test("a slow usage read survives timer ticks, but manual refresh replaces it and stop cancels the next read", async () => {
+  const pending = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+  const signals: AbortSignal[] = [];
+  const received: number[] = [];
+  let tick = null as (() => void) | null;
+  const poller = createUsagePoller({
+    fetchImpl: (_url, init) => {
+      signals.push(must(init?.signal));
+      return must(pending[signals.length - 1]).promise;
+    },
+    onResult: result => received.push(must(result.data?.generatedAt)),
+    setIntervalImpl(callback) { tick = callback; return 1; },
+    clearIntervalImpl() {},
+  });
+  poller.start();
+  must(tick)();
+  assert.equal(signals.length, 1);
+  const manual = poller.refresh();
+  assert.equal(signals[0].aborted, true);
+  pending[0].resolve(jsonResponse({ generatedAt: 1, reports: [] }));
+  await settle();
+  must(tick)();
+  assert.equal(signals.length, 2);
+  assert.equal(signals[1].aborted, false);
+  pending[1].resolve(jsonResponse({ generatedAt: 2, reports: [] }));
+  assert.equal((await manual).status, "fresh");
+  must(tick)();
+  assert.equal(signals.length, 3);
+  poller.stop();
+  assert.equal(signals[2].aborted, true);
+  pending[2].resolve(jsonResponse({ generatedAt: 3, reports: [] }));
+  await settle();
+  assert.deepEqual(received, [2]);
+});
+
 test("model aggregation performs only requested loads and manual refresh uses refresh=1", async () => {
   const urls: string[] = [];
   const body: ModelStatsSnapshot = {
@@ -241,6 +276,27 @@ test("model aggregation performs only requested loads and manual refresh uses re
   ]);
 });
 
+test("model stats preserve the last successful count and distinguish a failed refresh from zero requests", async () => {
+  const last = {
+    generatedAt: 123, range: {}, overall: { requests: 3, failedRequests: 0, cost: 0.39, tokens: 10_050 },
+    models: [], agents: [], daily: [],
+  };
+  const cached = await loadModelStats({ fetchImpl: async () => jsonResponse({ ...last, stale: true }) });
+  assert.equal(cached.status, "stale");
+  assert.equal(cached.data.generatedAt, 123);
+  assert.equal(cached.data.overall.requests, 3);
+
+  for (const invalid of [{ overall: null }, { models: [null] }, { agents: [null] }, { daily: [{ timestamp: 1 }] }]) {
+    const fetchImpl = async () => jsonResponse({ ...last, ...invalid });
+    const first = await loadModelStats({ fetchImpl });
+    assert.equal(first.status, "error");
+    assert.equal(first.error.kind, "invalid-response");
+    const retry = await loadModelStats({ fetchImpl, previous: last, refresh: true });
+    assert.equal(retry.status, "stale");
+    assert.equal(retry.data, last);
+  }
+});
+
 test("failed refresh returns tagged stale data while a first-load failure is a hard error", async () => {
   const previous: UsageSnapshot = { generatedAt: 10, reports: [] };
   const fetchImpl = async () => { throw new TypeError("sidecar unavailable"); };
@@ -254,6 +310,13 @@ test("failed refresh returns tagged stale data while a first-load failure is a h
   assert.equal(hardFailure.status, "error");
   assert.equal(hardFailure.data, null);
   assert.equal(hardFailure.error.kind, "network");
+});
+
+test("a server fallback stays readable but a successful HTTP response does not make the numbers current", async () => {
+  const data: UsageSnapshot = { stale: true, reports: [{ provider: "anthropic", limits: [{ id: "7d", amount: { usedFraction: 0.8 } }] }] };
+  const result = await loadUsage({ fetchImpl: async () => jsonResponse(data) });
+  assert.equal(result.status, "stale");
+  assert.deepEqual(result.data, data);
 });
 
 test("credential actions use the exact enable and disable POST contracts", async () => {
@@ -313,11 +376,17 @@ test("live account polling clears on session change and suppresses the stale res
   const cleared: (string | null)[] = [];
   const results: (string | null)[] = [];
   let scheduledDelay = null as number | null;
+  let tick = null as (() => void) | null;
+  const signals: AbortSignal[] = [];
   const poller = createSessionAccountPoller({
-    fetchImpl: (url: RequestInfo | URL) => new Promise<Response>((resolve) => pending.set(String(url), resolve)),
+    fetchImpl: (url, init) => new Promise<Response>((resolve) => {
+      signals.push(must(init?.signal));
+      pending.set(String(url), resolve);
+    }),
     onClear: (sessionId: string | null) => cleared.push(sessionId),
     onResult: (result) => results.push(result.data?.sessionId ?? null),
-    setIntervalImpl(_callback: () => void, delay: number) {
+    setIntervalImpl(callback, delay) {
+      tick = callback;
       scheduledDelay = delay;
       return 71;
     },
@@ -326,6 +395,10 @@ test("live account polling clears on session change and suppresses the stale res
 
   poller.setSessionId("old/session");
   poller.setSessionId("new-session");
+  must(tick)();
+  assert.equal(signals.length, 2, "a slow current account read is not restarted on each tick");
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals[1].aborted, false);
   assert.deepEqual(cleared, ["old/session", "new-session"]);
   assert.equal(scheduledDelay, ACCOUNT_STATE_POLL_INTERVAL_MS);
 

@@ -41,6 +41,23 @@ test("the meter follows recorded replies across compaction and branch switches, 
     });
     expect(await (await get("?after=")).json()).toMatchObject({ counted: 3, total: 314 });
     expect((await get("?after=removed")).status).toBe(409);
+
+    // The latest matching reply wins even across block boundaries. Do not
+    // split the next reply's UTF-8 content or drop an unterminated final line.
+    answer("first", "user", usage);
+    append({
+      type: "message", id: "long", parentId: "first",
+      message: { role: "assistant", content: [{ type: "text", text: "길게".repeat(40_000) }], usage },
+    });
+    appendFileSync(path, JSON.stringify({
+      type: "message", id: "latest", parentId: "long", timestamp,
+      message: { role: "assistant", content: [], usage: { input: 9, output: 2 } },
+    }));
+    expect(await (await get()).json()).toMatchObject({ after: "latest", total: 0 });
+    expect(await (await get("?after=first")).json()).toMatchObject({
+      after: "first", counted: 2, missing: 0, input: 20, output: 5, cacheRead: 87, cacheWrite: 1, total: 113,
+    });
+    expect(await (await get("?after=")).json()).toMatchObject({ counted: 6, missing: 3, total: 529 });
   } finally {
     invalidateSessionPathCache(id);
     rmSync(dir, { recursive: true, force: true });

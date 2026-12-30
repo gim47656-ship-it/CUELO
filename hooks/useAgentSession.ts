@@ -39,7 +39,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     newSessionModel, newSessionAccount, toolPreset, thinkingLevel, effectiveThinkingLevel, thinkingCeiling,
     fastModeBusy, retryInfo, contextUsage, systemPrompt, forkingEntryId, setForkingEntryId, modelSwitching,
     isCompacting, compactError, compactResult, compaction, runStateKnown, agentPhase, slashCommands,
-    slashCommandsLoading, noticeState, extensionDialog, inboxQuestions, extensionResponse, extensionCustomUi,
+    noticeState, extensionDialog, inboxQuestions, extensionResponse, extensionCustomUi,
     extensionStatuses, extensionWidgets, queuedMessages, subagents, deliveryRows, todoSnapshot, createdSessionId,
     eventSourceRef, sessionIdRef, handleAgentEventRef, autoFollowPaused, goalStatus, messagesEndRef,
     scrollContainerRef, currentModel, displayModel, sessionStats, refreshLiveTranscript, loadTools,
@@ -62,7 +62,7 @@ export function useAgentSession(opts: UseAgentSessionOptions) {
     retryInfo, contextUsage, systemPrompt, forkingEntryId,
     isCompacting, compaction, compactError, compactResult, currentModel, displayModel, modelSwitching, sessionStats,
     runStateKnown,
-    slashCommands, slashCommandsLoading, queuedMessages, deliveryRows, subagents,
+    slashCommands, queuedMessages, deliveryRows, subagents,
     // The tracker's own list for the open session, when a state refresh has reported one. It can
     // carry changes no tool record does; the transcript remains the fallback and the newer answer
     // whenever a todo record is what changed last.

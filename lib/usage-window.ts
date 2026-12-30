@@ -1,4 +1,4 @@
-import { limitExhausted, type UsageLimit } from "@/lib/hanse-resource-client";
+import { limitExhausted, type UsageLimit, type UsageReport } from "@/lib/hanse-resource-client";
 
 /**
  * 사용량 창의 길이 분류와 짧은 창 경고 기준. 사이드바 사용량 줄이 5시간처럼 짧은 창을 평소 접고,
@@ -12,6 +12,19 @@ const SHORT_MAX_MS = 12 * 3_600_000;
 const USAGE_WARN_PERCENT = 90;
 
 export type UsageWindowKind = "weekly" | "short" | "other";
+
+/** Codex can send an empty second window. The SDK rounds even zero seconds up to “1 hour”. */
+export function visibleUsageLimits(report: UsageReport): readonly UsageLimit[] {
+  const limits = report.limits ?? [];
+  if (report.provider !== "openai-codex") return limits;
+  return limits.filter(limit => limit.window?.durationMs !== 0 || limit.window.resetsAt != null
+    || limit.amount?.usedFraction !== 0 || shortWindowAlert(limit));
+}
+
+export function usedFraction(limit: UsageLimit): number | null {
+  const value = limit.amount?.usedFraction;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
+}
 
 /** 창의 길이. 보고서의 `durationMs`를 먼저 믿고, 없을 때만 창 id·라벨의 표기로 가른다. */
 export function usageWindowKind(limit: UsageLimit): UsageWindowKind {
@@ -33,7 +46,7 @@ export function usageWindowKind(limit: UsageLimit): UsageWindowKind {
  * 매겼거나, 90% 이상일 때. 계정 단위 차단은 늘 보이는 주간 막대가 이미 말하므로 여기 넣지 않는다.
  */
 export function shortWindowAlert(limit: UsageLimit): boolean {
-  const fraction = limit.amount?.usedFraction;
-  const percent = typeof fraction === "number" && Number.isFinite(fraction) ? Math.round(fraction * 100) : null;
+  const fraction = usedFraction(limit);
+  const percent = fraction === null ? null : Math.round(fraction * 100);
   return limitExhausted(limit) || limit.status === "warning" || (percent !== null && percent >= USAGE_WARN_PERCENT);
 }

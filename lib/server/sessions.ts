@@ -1,5 +1,8 @@
 import { SessionManager } from "@oh-my-pi/pi-coding-agent";
 import { readColdTransiently } from "@oh-my-pi/pi-coding-agent/session/cold-store";
+import { CURRENT_SESSION_VERSION, type FileEntry } from "@oh-my-pi/pi-coding-agent/session/session-entries";
+import { normalizeAssistantMessage } from "@oh-my-pi/pi-coding-agent/session/session-loader";
+import { parseJsonlLenient } from "@oh-my-pi/pi-utils";
 import { acquireFileLock } from "@oh-my-pi/pi-utils/file-lock";
 import { unlinkSync } from "node:fs";
 import { access, open, readdir, readFile, stat } from "node:fs/promises";
@@ -11,11 +14,12 @@ import {
   getRpcSessionInfos, getRunningRpcSessionIds, type AgentSessionWrapper,
 } from "../rpc-manager";
 import {
-  attachSessionProjectInfo, buildSessionContextWithUsage, invalidateSessionListCache,
+  attachSessionProjectInfo, briefSessionContext, buildSessionContextWithUsage, invalidateSessionListCache,
   invalidateSessionPathCache, isCurrentSessionPath, listAllSessions, mergeSessionLists, readSessionHeader,
   resolveSessionIdByPath, resolveSessionPath,
 } from "../session-reader";
-import { fileVersion, LARGE_SESSION_FILE_BYTES, sessionResponseCache, taggedJson } from "../session-response-cache";
+import { fileVersion } from "../file-version";
+import { LARGE_SESSION_FILE_BYTES, sessionResponseCache, taggedJson } from "../session-response-cache";
 import { sessionPathKey } from "../session-path";
 import { publishSessionRewrite } from "../session-rewrite";
 import { readArchivedIds, setSessionArchived } from "../session-archive";
@@ -24,6 +28,7 @@ import { projectTreeForResponse } from "../project-tree";
 import { computeSessionTotalActiveMs } from "../session-timing";
 import { requestPreview } from "../request-preview";
 import { hasRecordedTokens } from "../recorded-tokens";
+import { readTranscriptTail } from "../transcript-scan/lines";
 import type { SessionEntry, SessionInfo } from "../types";
 import type { SessionTokenReading } from "../api-types";
 
@@ -32,6 +37,7 @@ import type { SessionTokenReading } from "../api-types";
 export class HistoryIO {
   private live?: AgentSessionWrapper;
   private opened?: SessionManager;
+  private fullTranscript?: { key: string; serialize: () => string };
   private rewrite?: { path: string; target: string; parent?: string; buffer: Buffer };
 
   constructor(private readonly req: Request, private readonly id: string) {}
@@ -60,8 +66,8 @@ export class HistoryIO {
   }
   locate() { return resolveSessionPath(this.id); }
   path() { return this.live?.sessionFile || this.live?.inner.sessionManager.getSessionFile(); }
-  private requireOwner(path: string) {
-    const header = readSessionHeader(path);
+  private requireOwner(path: string, fd?: number) {
+    const header = readSessionHeader(fd ?? path);
     const id = this.live ? this.live.inner.sessionManager.getHeader()?.id : this.id;
     if (!header || header.id !== id || (!this.live && !isCurrentSessionPath(this.id, path))) {
       throw new Error("Session file ownership changed");
@@ -92,35 +98,36 @@ export class HistoryIO {
     return sm;
   }
 
-  // Use the append order of this session, not the visible branch or the client's clock.
-  // A compaction can hide old answers, and switching branches can expose them again.
-  tokenReading(after: string | null): SessionTokenReading | null {
-    const entries = this.manager().getEntriesView();
-    const reading = {
-      after: after ?? "", at: Date.now(), counted: 0, missing: 0,
-      input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0,
-    };
-    for (let i = entries.length - 1; i >= 0; i--) {
-      const entry = entries[i];
-      if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-      if (after === null || entry.id === after) {
-        reading.after = entry.id;
-        return reading;
-      }
-      const usage = entry.message.usage;
-      if (!hasRecordedTokens(usage)) {
-        reading.missing++;
-        continue;
-      }
-      reading.counted++;
-      reading.input += usage.input;
-      reading.output += usage.output;
-      reading.cacheRead += usage.cacheRead;
-      reading.cacheWrite += usage.cacheWrite;
-      reading.total += usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+  async tokenReading(after: string | null, path?: string): Promise<SessionTokenReading | null> {
+    if (path) {
+      const reading = await this.recordedInterval(path, after);
+      if (reading !== undefined) return reading;
+      // Let the SDK migrate legacy, unindexed or malformed logs as it does on open.
+      await this.open(path);
     }
-    // A rewritten log without the marker cannot be treated as a fresh session.
-    return after ? null : reading;
+    const interval = new TokenInterval(after);
+    interval.scan(this.manager().getEntriesView(), false);
+    return interval.result();
+  }
+
+  private async recordedInterval(path: string, after: string | null) {
+    const file = await open(path, "r");
+    try {
+      const snapshot = await file.stat();
+      if (this.requireOwner(path, file.fd).version !== CURRENT_SESSION_VERSION) return;
+      const interval = new TokenInterval(after);
+      for await (const block of readTranscriptTail(file, snapshot.size, this.req.signal)) {
+        let damaged = false;
+        const entries = parseJsonlLenient<FileEntry>(block.toString("utf8"), { onMalformedRecord: () => { damaged = true; } });
+        if (damaged || entries.some(entry => entry?.type === "message" && !entry.id)) return;
+        if (interval.scan(entries, true)) break;
+      }
+      if (fileVersion(snapshot) !== fileVersion(await stat(path))) throw new Error("Session changed during token measurement");
+      this.requireOwner(path);
+      return interval.result();
+    } finally {
+      await file.close();
+    }
   }
 
   async version(path: string) {
@@ -131,12 +138,18 @@ export class HistoryIO {
     return { path, cacheKey: sessionResponseCache.key(this.id, path, flags) };
   }
   async cached(key: ReturnType<HistoryIO["key"]>, version: string) {
+    const ready = sessionResponseCache.preparation(key.cacheKey, version);
+    if (ready) {
+      await ready;
+      if (await this.version(key.path) !== version) return null;
+    }
     const response = await sessionResponseCache.lookup(this.req, key.cacheKey, version);
     if (response) this.requireOwner(key.path);
     return response;
   }
   store(key: ReturnType<HistoryIO["key"]>, filePath: string, version: string, json: string) {
-    return sessionResponseCache.store(this.req, key.cacheKey, { sessionId: this.id, filePath, version }, json);
+    const target = { sessionId: this.id, filePath, version };
+    return sessionResponseCache.store(this.req, key.cacheKey, target, json, this.fullTranscript);
   }
   reply(json: string) { return taggedJson(this.req, json); }
 
@@ -154,7 +167,7 @@ export class HistoryIO {
     const entries = sm.getEntries() as unknown as SessionEntry[];
     const leafId = sm.getLeafId();
     const tree = projectTreeForResponse(entries, id => sm.getLabel(id));
-    const { context, contextUsage, catalogFailed } = await buildSessionContextWithUsage(entries, leafId, { ...flags, cwd: sm.getCwd() });
+    const { context, contextUsage, catalogFailed } = await buildSessionContextWithUsage(entries, leafId, { ...flags, brief: false, cwd: sm.getCwd() });
     const totalActiveMs = computeSessionTotalActiveMs(entries);
     const header = sm.getHeader();
     const parentSessionId = header?.parentSession ? await resolveSessionIdByPath(header.parentSession) : undefined;
@@ -169,7 +182,16 @@ export class HistoryIO {
         modified, messageCount: context.messages.length, firstMessage: requestPreview(firstText) || "(no messages)",
         parentSessionId, transient: !after,
       } : null;
-      return JSON.stringify({ sessionId: this.id, filePath, info, leafId, tree, context, totalActiveMs, ...(contextUsage ? { contextUsage } : {}) });
+      const body = { sessionId: this.id, filePath, info, leafId, tree, context, totalActiveMs, ...(contextUsage ? { contextUsage } : {}) };
+      const shown = flags.brief ? briefSessionContext(context) : context;
+      if (shown === context) return JSON.stringify(body);
+      // Only the engine's stable, complete, stopped-file path calls store.
+      // Keep the full projection in this request until that decision is made.
+      if (!this.live) this.fullTranscript = {
+        key: sessionResponseCache.key(this.id, path, { ...flags, brief: false }),
+        serialize: () => readColdTransiently(() => JSON.stringify(body)),
+      };
+      return JSON.stringify({ ...body, context: shown });
     });
     return { json, complete: !!after && !catalogFailed };
   }
@@ -251,6 +273,48 @@ export class HistoryIO {
       // Closing a session that only ever held a draft already removes its file.
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
+  }
+}
+
+// Append order survives compaction and branch switches. Stop at the most recent
+// occurrence of the marker, without walking the older part of a stopped session.
+class TokenInterval {
+  private readonly reading = {
+    after: "", at: Date.now(), counted: 0, missing: 0,
+    input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0,
+  };
+
+  constructor(private readonly after: string | null) {}
+
+  scan(entries: readonly FileEntry[], fromDisk: boolean) {
+    const reading = this.reading;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const entry = entries[i];
+      if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+      if (this.after === null || entry.id === this.after) {
+        reading.after = entry.id;
+        return true;
+      }
+      if (fromDisk) normalizeAssistantMessage(entry.message);
+      const usage = entry.message.usage;
+      if (!hasRecordedTokens(usage)) {
+        reading.missing++;
+        continue;
+      }
+      reading.counted++;
+      reading.input += usage.input;
+      reading.output += usage.output;
+      reading.cacheRead += usage.cacheRead;
+      reading.cacheWrite += usage.cacheWrite;
+    }
+    return false;
+  }
+
+  result(): SessionTokenReading | null {
+    const reading = this.reading;
+    if (this.after && reading.after !== this.after) return null;
+    reading.total = reading.input + reading.output + reading.cacheRead + reading.cacheWrite;
+    return reading;
   }
 }
 

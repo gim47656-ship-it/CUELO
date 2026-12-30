@@ -132,6 +132,17 @@ describe("accountWindows", () => {
     expect(accountWindows(report).weekly).toBeNull();
   });
 
+  test("unknown consumption is not full capacity and exhaustion takes priority over a delayed meter", () => {
+    const weekly = (used: number, extra: Partial<UsageLimit> = {}) => accountWindows({
+      provider: "openai-codex", limits: [limit("week", used, { scope: { windowId: "7d" }, ...extra })],
+    }).weekly;
+    expect(weekly(-0.1)).toBeNull();
+    expect(weekly(0)?.percent).toBe(100);
+    expect(weekly(0, { status: "exhausted" })?.percent).toBe(0);
+    expect(weekly(0.5, { amount: { usedFraction: 0.5, remaining: 0 } })?.percent).toBe(0);
+    expect(weekly(0.125)?.percent).toBe(87);
+  });
+
   test("over-limit clamps to 0% left; no report means no windows", () => {
     const report: UsageReport = { provider: "x", limits: [limit("a", 1.2, { window: { durationMs: 5 * HOUR } })] };
     expect(accountWindows(report).fiveHour).toEqual({ percent: 0, limit: report.limits![0] });

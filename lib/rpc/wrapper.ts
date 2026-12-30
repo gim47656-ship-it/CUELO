@@ -23,6 +23,7 @@ import { requestsCodexPersistent, superModeTask, SUPER_MODE_MARKER } from "../ha
 import { validateAgentImages } from "../image-attachments";
 import { invalidateModelsCache } from "../models-cache";
 import { cacheSessionPath, invalidateSessionListCache } from "../session-reader";
+import { recordedSessionStats } from "../session-statistics";
 import { labExtensionEntries, type LabExtensionEntry } from "../plugin-lab";
 import { readConfiguredModelRoleRefs } from "../model-roles";
 import { findModelWithRecovery, recoverMissingModelRefs } from "../omp-runtime";
@@ -1284,7 +1285,7 @@ export class AgentSessionWrapper {
 
       case "get_session_stats": {
         return {
-          ...this.inner.getSessionStats(),
+          ...recordedSessionStats(this.inner.getSessionStats(), this.inner.messages),
           sessionName: this.inner.sessionManager.getSessionName(),
         };
       }

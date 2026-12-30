@@ -1,12 +1,13 @@
 import { required, surface, dom, widget } from "@/components/workbench";
 import { useState, useRef, useEffect, useMemo, useLayoutEffect } from "react";
 import type { OpenFileHandler } from "@/lib/file-links";
-import { copyText } from "@/lib/clipboard";
+import { useTextCopy } from "../useTextCopy";
 import { useI18n } from "@/hooks/useI18n";
 import { estimateUpdatedTokens, getAssistantErrorMessage, getTokenEstimateText, isHiddenAssistantBlock, toolCallDurations as measureToolCallDurations, type TokenEstimateCacheEntry } from "@/lib/message-display";
 import { useDisplaySettings } from "@/hooks/useDisplaySettings";
 import { useAccountLabel } from "@/hooks/useAccountLabel";
 import { MAIN_PRESETS, providerDisplayName } from "@/lib/hanse-resource-client";
+import { hasRecordedTokens } from "@/lib/recorded-tokens";
 import { useAnswerStatusText } from "../answer-status/i18n";
 import { ProviderIcon } from "../models-config/LazyProviderIcon";
 import { TurnWrittenFiles } from "../TurnWrittenFiles";
@@ -63,8 +64,6 @@ export function AssistantMessageView({
     .filter(({ block }) => !isHiddenAssistantBlock(block, { isStreaming, hideThinking: hideThinkingBlock })), [message.content, isStreaming, hideThinkingBlock]);
   const blocks = useMemo(() => blockItems.map(({ block }) => block), [blockItems]);
   const providerError = getAssistantErrorMessage(message, { isStreaming }, t);
-  const [hovered, setHovered] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const streamStartRef = useRef<number | null>(null);
   const [tps, setTps] = useState<number | null>(null);
@@ -120,12 +119,7 @@ export function AssistantMessageView({
       .map((b) => b.text)
       .join("\n");
 
-  const copyContent = () => {
-    copyText(textContent).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
+  const { copy, copied, selection } = useTextCopy(textContent);
 
   useEffect(() => {
     if (!isStreaming) {
@@ -181,7 +175,7 @@ export function AssistantMessageView({
   if (blocks.length === 0 && !isStreaming && !providerError) return null;
 
   return (
-    surface("answer", [
+    <>{surface("answer", [
         message.provider,
         account,
         nativeVoice,
@@ -205,8 +199,6 @@ export function AssistantMessageView({
       answer: () => dom<"div">({
         className: `message-assistant${isStreaming ? " is-streaming" : ""}`,
         style: { marginBottom: 16 },
-        onMouseEnter: () => setHovered(true),
-        onMouseLeave: () => setHovered(false),
       }),
       messageAssistantRole: () => dom<"div">({
         style: {
@@ -261,63 +253,24 @@ export function AssistantMessageView({
       }),
       errorText: () => `Error: ${providerError}`,
       turnWrittenFiles: () => widget(TurnWrittenFiles, { files: required(writtenFiles), onOpenFile }),
-      meta: () => dom<"div">({
-        style: {
-          display: "flex", alignItems: "center", gap: 8, marginTop: 4,
-        },
-      }),
+      meta: () => dom<"div">({ className: "message-meta" }),
       usageToggle: () => dom<"button">({
         onClick: () => setUsageOpen((open) => !open),
-        onFocus: () => setHovered(true),
-        onBlur: () => setHovered(false),
         "aria-expanded": usageOpen,
         title: t("i18n.messageUsageTitle"),
-        style: {
-          padding: "3px 8px", height: 22,
-          background: "none", border: "none", borderRadius: "var(--radius-control)",
-          color: usageOpen ? "var(--text-muted)" : "var(--text-dim)",
-          cursor: "pointer",
-          fontSize: 11, fontWeight: 400,
-          whiteSpace: "nowrap",
-          opacity: hovered || usageOpen ? 1 : 0,
-          pointerEvents: hovered || usageOpen ? "auto" : "none",
-          transition: "opacity 0.12s, color 0.12s",
-        },
       }),
-      formatUsage: () => formatUsage(required(message.usage)),
+      formatUsage: () => formatUsage(required(message.usage), t("efficiency.sawUsageMissing")),
       estimateToggle: () => dom<"button">({
         onClick: () => setUsageOpen((open) => !open),
         "aria-expanded": usageOpen,
         title: t("i18n.estimatedTokens"),
-        style: {
-          padding: "3px 8px", height: 22,
-          background: "none", border: "none", borderRadius: "var(--radius-control)",
-          color: usageOpen ? "var(--text-muted)" : "var(--text-dim)",
-          cursor: "pointer",
-          fontSize: 11, fontWeight: 400,
-          whiteSpace: "nowrap",
-          fontVariantNumeric: "tabular-nums",
-        },
+        style: { fontVariantNumeric: "tabular-nums" },
       }),
       estimate: () => `~${Math.round(estimatedTokens)}${tps !== null ? ` · ${tps.toFixed(1)} t/s` : ""}`,
       copy: () => dom<"button">({
-        onClick: copyContent,
+        onClick: () => copy(textContent),
         title: t("i18n.copyMessage"),
-        style: {
-          display: "flex", alignItems: "center", gap: 4,
-          padding: "3px 8px", height: 22,
-          background: "none", border: "none",
-          borderRadius: "var(--radius-control)",
-          color: copied ? "var(--accent)" : "var(--text-muted)",
-          cursor: "pointer",
-          fontSize: 11, fontWeight: 400,
-          whiteSpace: "nowrap",
-          opacity: hovered ? 1 : 0,
-          pointerEvents: hovered ? "auto" : "none",
-          transition: "opacity 0.12s, color 0.12s",
-        },
-        onMouseEnter: (e) => { if (!copied) e.currentTarget.style.color = "var(--accent)"; },
-        onMouseLeave: (e) => { if (!copied) e.currentTarget.style.color = "var(--text-muted)"; },
+        style: { color: copied ? "var(--accent)" : "var(--text-muted)" },
       }),
       copiedIcon: () => (
         <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -332,7 +285,7 @@ export function AssistantMessageView({
       ),
       timestamp: () => dom<"span">({ style: { fontSize: 10, color: "var(--text-muted)", marginLeft: "auto" } }),
       time: () => time,
-    }, t)
+    }, t)}{selection}</>
   );
 }
 
@@ -378,18 +331,16 @@ function assistantProviderLabel(message: AssistantMessage, t: (key: string) => s
   return providerDisplayName(message.provider);
 }
 
-function formatUsage(usage: {
-  input: number;
-  output: number;
-  cacheRead: number;
-  cacheWrite: number;
-  cost: { total: number };
-}): string {
+function formatUsage(usage: NonNullable<AssistantMessage["usage"]>, missing: string): string {
   const parts = [];
-  if (usage.input) parts.push(`${usage.input.toLocaleString()} in`);
-  if (usage.output) parts.push(`${usage.output.toLocaleString()} out`);
-  if (usage.cacheRead) parts.push(`${usage.cacheRead.toLocaleString()} cache R`);
-  if (usage.cacheWrite) parts.push(`${usage.cacheWrite.toLocaleString()} cache W`);
+  if (hasRecordedTokens(usage)) {
+    if (usage.input) parts.push(`${usage.input.toLocaleString()} in`);
+    if (usage.output) parts.push(`${usage.output.toLocaleString()} out`);
+    if (usage.cacheRead) parts.push(`${usage.cacheRead.toLocaleString()} cache R`);
+    if (usage.cacheWrite) parts.push(`${usage.cacheWrite.toLocaleString()} cache W`);
+  } else {
+    parts.push(missing);
+  }
   if (usage.cost?.total) parts.push(`$${usage.cost.total.toFixed(4)}`);
   return parts.join(" · ");
 }

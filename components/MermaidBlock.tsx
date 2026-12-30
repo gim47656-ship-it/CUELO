@@ -6,7 +6,7 @@ import vs from "react-syntax-highlighter/dist/esm/styles/prism/vs";
 import vscDarkPlus from "react-syntax-highlighter/dist/esm/styles/prism/vsc-dark-plus";
 import { useTheme } from "@/hooks/useTheme";
 import { useI18n } from "@/hooks/useI18n";
-import { copyText } from "@/lib/clipboard";
+import { useTextCopy } from "./useTextCopy";
 
 interface MermaidBlockProps {
   code: string;
@@ -261,14 +261,7 @@ interface CodeBlockProps {
 export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isStreaming }: CodeBlockProps) {
   const { isDark } = useTheme();
   const { t } = useI18n();
-  const [copied, setCopied] = useState(false);
-
-  const copy = () => {
-    copyText(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  };
+  const { copy, copied, selection } = useTextCopy(code);
 
   return (
     <div className="markdown-code-block">
@@ -277,7 +270,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
         <div className="markdown-code-actions">
           {headerAction}
           <button
-            onClick={copy}
+            onClick={() => copy(code)}
             className="markdown-code-action"
           >
             {copied ? t("i18n.copied") : t("i18n.copy")}
@@ -316,6 +309,7 @@ export const CodeBlock = memo(function CodeBlock({ code, lang, headerAction, isS
           {code}
         </SyntaxHighlighter>
       )}
+      {selection}
     </div>
   );
 });

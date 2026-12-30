@@ -20,6 +20,8 @@ export interface StudioMessage {
   text: string;
   /** Only the question rail uses this shorter label. Copy and search still read text. */
   questionPreview?: string;
+  /** Shown instead of a long automatic notice until expanded. The body stays searchable and copyable. */
+  foldPreview?: string;
   label?: string;
   time?: string;
   live?: boolean;
@@ -68,6 +70,7 @@ export interface StudioCompletion {
   ticket: string;
   items: { label: string; hint?: string; insert: string; cursor?: number; command?: string }[];
   notice?: string;
+  retry?: boolean;
 }
 
 export interface StudioFrame {
@@ -151,6 +154,7 @@ export type StudioAction =
   | { type: "open"; key: string }
   | { type: "search"; key: string; query: string }
   | { type: "complete"; key: string; ticket: string; kind: "slash" | "file" | "history" | "prompt"; query: string; quoted: boolean; start: number; end: number }
+  | { type: "dismissFiles"; key: string; ticket: string }
   | { type: "pick"; key: string; ticket: string; command: string }
   | { type: "back" | "new" | "reload" | "stop"; key: string }
   | { type: "draft"; key: string; text: string }
@@ -178,7 +182,7 @@ interface Island {
   resize(dark: boolean, refresh: boolean): void;
   actions(): string[];
   copy_text(): string | undefined;
-  copy_failed(): void;
+  copy_failed(manualSelection: boolean): void;
   unmount(): void;
   free(): void;
 }
@@ -206,7 +210,8 @@ export async function warmStudio(): Promise<void> {
 function unchanged(a: StudioMessage | undefined, b: StudioMessage | undefined) {
   if (!a || !b) return false;
   return a === b || a.id === b.id && a.role === b.role && a.text === b.text && a.live === b.live &&
-    a.questionPreview === b.questionPreview && a.label === b.label && a.detail === b.detail && a.time === b.time;
+    a.questionPreview === b.questionPreview && a.foldPreview === b.foldPreview &&
+    a.label === b.label && a.detail === b.detail && a.time === b.time;
 }
 
 /** Rows and tools hold only primitive fields. A session change rebuilds their
@@ -253,6 +258,7 @@ export function studioEncoder() {
  * of that exact draft. Its eventual delivery is separate from that handoff. */
 export async function mountStudio(
   host: HTMLElement, initial: StudioFrame, onAction: (action: StudioAction, takeDraft?: () => void) => void,
+  offerSelection: (text: string) => boolean,
 ): Promise<StudioHandle> {
   const renderer = await rendererReady();
   if (!host.isConnected) throw new Error("Workspace closed before renderer startup");
@@ -264,15 +270,22 @@ export async function mountStudio(
   const { signal } = controller;
   let active = true;
   let repaint = 0;
+  let session = initial.active;
+  let copyRequest = 0;
+  const writeClipboard = async (text: string) => {
+    const request = ++copyRequest;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // Never show an older rejection over a new copy, session or renderer.
+      if (active && request === copyRequest) handle.copy_failed(offerSelection(text));
+    }
+  };
   // A host callback may change the active session or destroy this island.
   // Enter JS only once the Rust transaction has released its mutable borrow.
   const flush = () => {
     const copy = handle.copy_text();
-    if (copy !== undefined) {
-      const failed = () => { if (active) handle.copy_failed(); };
-      if (navigator.clipboard) void navigator.clipboard.writeText(copy).catch(failed);
-      else failed();
-    }
+    if (copy !== undefined) void writeClipboard(copy);
     for (const json of handle.actions()) {
       if (!active) break;
       const action: StudioAction = JSON.parse(json);
@@ -322,6 +335,10 @@ export async function mountStudio(
   return {
     update(frame) {
       if (!active) return;
+      if (frame.active !== session) {
+        session = frame.active;
+        copyRequest++;
+      }
       try {
         handle.update(encode(frame, coarse.matches));
       } catch (error) {

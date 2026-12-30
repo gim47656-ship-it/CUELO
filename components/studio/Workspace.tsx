@@ -10,7 +10,7 @@ import { stripSuperModeHeader } from "@/lib/harness-contracts/super-mode";
 import { useI18n } from "@/hooks/useI18n";
 import { usePhoneComposer } from "@/hooks/useIsMobile";
 import { useSyncedDisplaySettings } from "@/hooks/useDisplaySettings";
-import type { UsageSnapshotController } from "@/hooks/useUsageSnapshot";
+import { freshUsageReports, type UsageSnapshotController } from "@/hooks/useUsageSnapshot";
 import type { ChatInputHandle } from "../ChatInput";
 import { canRestoreUserMessage, getUserMessageDraftDocuments, getUserMessageDraftImages, getUserMessageText } from "../chat-input/attachments";
 import { useNewSessionQuotaGuard } from "../chat-input/NewSessionQuotaGuard";
@@ -226,7 +226,7 @@ export function useStudioController(props: ControllerProps) {
   const activity = useMemo(() => turnActivity(messages ?? [], cwd ?? undefined, ko), [messages, cwd, ko]);
   const catalog = useStudioCommands({ state, session, locale, active: !!active, visible, recovery,
     busy, blocked, queued: !!queued.length, hasProcess: history.hasProcess, superMode: input.superMode });
-  const inspector = useStudioInspector(state, catalog, activity, props.usage?.state.data?.reports, ko, progress);
+  const inspector = useStudioInspector(state, catalog, activity, freshUsageReports(props.usage), ko, progress);
   const reading = useStudioPanels({ source, active, session, state, cwd, transitioning, files: activity.files,
     overview: inspector.inspector, sessions: rows, tools: catalog.all, onTool, ko });
   const notice = state?.notices.findLast(item => !item.exiting && item.type === "error");
@@ -311,6 +311,7 @@ export function useStudioController(props: ControllerProps) {
       case "complete":
         if (canComplete && state) completions.complete(action, state, session?.name);
         return;
+      case "dismissFiles": completions.dismissFiles(action.ticket); return;
       case "pick":
         if (canComplete) completions.pick(action);
         return;
@@ -428,7 +429,7 @@ function StudioQuota({ source, usage, eligible, manualRef }: { source: SessionCh
     return current ? current.handleMainPresetChange(preset, automatic) : Promise.resolve(false);
   }, [source]);
   const { banner, manual } = useNewSessionQuotaGuard({ eligible, provider: state?.displayModel?.provider, modelId: state?.displayModel?.modelId,
-    automaticModel: !!state?.isAutoModelSelection, reports: usage.state.data?.reports, receivedAt: usage.receivedAt, select });
+    automaticModel: !!state?.isAutoModelSelection, usage, select });
   useImperativeHandle(manualRef, () => manual, [manual]);
   return banner ? <div className="studio-quota">{banner}</div> : null;
 }

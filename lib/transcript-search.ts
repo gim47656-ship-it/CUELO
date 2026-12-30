@@ -1,7 +1,7 @@
 import { open } from "node:fs/promises";
 import { collectBranchPath, collectDisplayEntries, type DisplayLink } from "./session-reader";
-import { OPENAI_PERSISTENT_HEADER, stripSuperModeHeader, SUPER_MODE_MARKER, superModeTask } from "./harness-contracts/super-mode";
-import { fileVersion } from "./session-response-cache";
+import { requestWithModeLabels } from "./request-preview";
+import { fileVersion } from "./file-version";
 import { SearchRecords } from "./transcript-scan";
 import {
   assignScopes, beginFile, excerpts, excerptText, literalFilter, newestFirst, projectionLimit,
@@ -81,22 +81,10 @@ export function textOf(content: unknown, role: "user" | "assistant"): string {
   return parts.join("\n");
 }
 
-// The canonical view drops the autonomy preamble whole; keep its mode label.
-function autonomyRequest(text: string): string {
-  if (text.startsWith(SUPER_MODE_MARKER)) return text;
-  const task = superModeTask(text);
-  return task === text ? text : `${text.slice(0, text.indexOf("]") + 1)}\n${task}`;
-}
-
 // Keep the user's mode selection searchable, not the stock instructions that
 // every such request repeats. Callers keep budgeting by the stored file.
 export function searchableText({ role, text }: { role: "user" | "assistant"; text: string }): string {
-  if (role !== "user") return text;
-  if (!text.startsWith(SUPER_MODE_MARKER)) return autonomyRequest(text);
-  const body = stripSuperModeHeader(text);
-  if (!body.superMode) return text;
-  const selection = text.startsWith(OPENAI_PERSISTENT_HEADER) ? "\n+persistent openai" : "";
-  return `${SUPER_MODE_MARKER}${selection}${body.text ? `\n${autonomyRequest(body.text)}` : ""}`;
+  return role === "user" ? requestWithModeLabels(text) : text;
 }
 
 /** A single-line excerpt around the first case-insensitive match. */

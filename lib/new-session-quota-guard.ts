@@ -1,6 +1,7 @@
 import { comparePace, paceSlack, type PaceRank } from "./account-pace";
 import { accountWindows, hasAccountFiveHour, usageWindow } from "./composer-usage";
 import { limitExhausted, MAIN_PRESETS, mainPresetSelection, type UsageLimit, type UsageReport } from "./hanse-resource-client";
+import { usedFraction } from "./usage-window";
 
 function appliesTo(scope: UsageLimit["scope"], model: string): boolean {
   if (typeof scope?.modelId === "string" && scope.modelId) return scope.modelId.toLowerCase() === model;
@@ -21,17 +22,17 @@ function seat(report: UsageReport, now: number, modelId?: string) {
     const window = usageWindow(meter);
     if (!window) continue;
     const exhausted = limitExhausted(meter);
-    const used = exhausted ? 1 : meter.amount?.usedFraction;
+    const used = exhausted ? 1 : usedFraction(meter);
     if (window === "5h") {
       unavailable ||= exhausted;
-      if (used === undefined || !Number.isFinite(used)) shortUnknown = true;
+      if (used === null) shortUnknown = true;
       else {
         hasShortLimit = true;
         rank.fiveHour = Math.max(rank.fiveHour, used);
       }
       continue;
     }
-    if (used === undefined || !Number.isFinite(used)) continue;
+    if (used === null) continue;
     hasWeek = true;
     unavailable ||= exhausted;
     rank.weekly = Math.max(rank.weekly, used);

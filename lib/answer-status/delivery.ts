@@ -238,5 +238,5 @@ export function userMessageDeliveryKind(message: AgentMessage): DeliveryKind {
  */
 export function continuesRequest(message: AgentMessage | undefined): boolean {
   if (message?.role === "custom") return message.customType === "compaction";
-  return message?.role === "user" && (userMessageDeliveryKind(message) === "steer" || isHarnessResumeNotice(userMessageText(message)));
+  return message?.role === "user" && (userMessageDeliveryKind(message) === "steer" || isHarnessResumeNotice(message.content));
 }

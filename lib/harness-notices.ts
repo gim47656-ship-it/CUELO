@@ -1,8 +1,4 @@
-/**
- * 하네스가 세션에 user 메시지로 넣는 재개·통지 문구. 서버(update-interrupt·update-wake)가 보내고, 화면(turn-summary)은
- * 이 문구로 시작한 메시지를 사용자의 새 요청이 아니라 진행 중이던 요청의 이어짐으로 읽는다. 의존성 없는 모듈이라 두 쪽이
- * 같은 문자열을 쓴다.
- */
+/** The server stores recovery instructions as user messages. Keep the same boundary in the UI and handoff. */
 
 /**
  * 끊긴 바깥 행동을 되풀이하지 않게 하는 공통 문장(2026-11-02, DSH 슈퍼에이전트의 복구 노트를 참고). 재시작으로 결과를
@@ -72,12 +68,12 @@ export const UPDATE_FAILURE_HEADLINE = "[하네스 통지] 이 세션이 시작�
 /** 실패 통지의 마지막 줄. */
 export const UPDATE_FAILURE_LAST_LINE = "사용자 발화가 아니라 하네스 통지입니다. 사용자에게 실패를 보고하고, 원인에 맞춰 다음 행동을 정하세요.";
 
-/**
- * 하네스가 넣은 재개·통지 메시지인지. 재개 지시는 문구 전체가 같아야 하고, 업데이트 통지는 첫 줄이 그 줄이고 둘째 줄이
- * `requestId=`로 시작해야 한다. 비슷한 말을 담은 사용자 입력은 아니다.
- */
-export function isHarnessResumeNotice(text: string): boolean {
+/** An attachment, an extra text block or a note after the final line is a user's own input. */
+export function isHarnessResumeNotice(content: string | readonly { type: string; text?: string }[]): boolean {
+  const text = typeof content === "string" ? content
+    : content.length === 1 && content[0].type === "text" ? content[0].text : undefined;
+  if (!text || text[0] !== "[") return false;
   if (text === INTERRUPT_RESUME_MESSAGE || text === ABRUPT_RESUME_MESSAGE || text === UPDATE_FAILED_RESUME_MESSAGE || PREVIOUS_RESUME_MESSAGES.has(text)) return true;
-  const [first, second] = text.split("\n", 2);
-  return (first === UPDATE_WAKE_HEADLINE || first === UPDATE_FAILURE_HEADLINE) && second !== undefined && second.startsWith("requestId=");
+  return (text.startsWith(`${UPDATE_WAKE_HEADLINE}\nrequestId=`) && text.endsWith(`\n${UPDATE_WAKE_LAST_LINE}`))
+    || (text.startsWith(`${UPDATE_FAILURE_HEADLINE}\nrequestId=`) && text.endsWith(`\n${UPDATE_FAILURE_LAST_LINE}`));
 }
