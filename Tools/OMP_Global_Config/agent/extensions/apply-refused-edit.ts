@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
+import { markPrintedLinesFor } from "./lib/printed-lines";
 import { didNotSucceed } from "./lib/tool-outcome";
 
 // The core refuses an edit anchored on lines it never displayed, shows those lines and asks for the same edit again. About one refusal in
@@ -39,7 +40,9 @@ export default function applyRefusedEdit(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_call", (event, ctx) => {
-    if (event.toolName !== "edit" || String(event.input.input).trim() !== RESEND) return;
+    if (event.toolName !== "edit") return;
+    const input = String(event.input.input);
+    if (input.trim() !== RESEND) return markPrintedLinesFor(ctx, input);
     const last = refused.get(owner(ctx));
     if (!last) return { block: true, reason: `${RESEND}로 다시 적용할 거절된 edit가 없다. edit 전체를 보낸다.` };
     refused.delete(owner(ctx));
