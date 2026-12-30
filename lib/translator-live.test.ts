@@ -204,6 +204,69 @@ test("a word said twice survives a turn that is cut off before turn.done (issue 
   ]);
 });
 
+/** The translation of `call` as a client keeps it: each caption is replaced until its final. */
+function captionsOf(events: unknown[]): string[] {
+  return (events as { type: string; role: string; text: string; final: boolean }[])
+    .filter((event) => event.type === "transcript" && event.role === "assistant" && event.final).map((event) => event.text);
+}
+
+// Recorded on 2026-12-30: the provider ends a translation where the next sentence is heard and sends the rest as the next turn.
+test("a translation cut inside a word is completed before the next one begins", async () => {
+  const { call, events } = interpreterCall();
+  let item = 0;
+  const say = (...pieces: string[]) => { for (const text of pieces) handleInterpreterEvent(call, { type: "output_transcript.added", item: { text } }, `item_${item += 1}`); };
+  const done = (transcript: string, id: string) => handleInterpreterEvent(call, { type: "turn.done", turn: { role: "assistant", transcript } }, id);
+  say("아, 길 건너", " 영화관에", " 일");
+  done("아, 길 건너 영화관에 일", "turn_a1");
+  assert.deepEqual(captionsOf(events), [], "the rest of the word can still come");
+  say("곱", " 시 표가");
+  assert.deepEqual(events.at(-1), { type: "transcript", role: "assistant", text: "아, 길 건너 영화관에 일곱 시 표가", final: false });
+  say(" 있어요.", " 우리 아직");
+  assert.deepEqual(events.slice(-2), [
+    { type: "transcript", role: "assistant", text: "아, 길 건너 영화관에 일곱 시 표가 있어요.", final: true },
+    { type: "transcript", role: "assistant", text: "우리 아직", final: false },
+  ]);
+  say(" 한 시간이나 남았네요.");
+  // The final of a turn can be spaced differently from its pieces.
+  done("곱 시 표가 있 어요. 우리 아직 한 시간이나 남았네요.", "turn_a2");
+  assert.deepEqual(captionsOf(events), ["아, 길 건너 영화관에 일곱 시 표가 있어요.", "우리 아직 한 시간이나 남았네요."]);
+
+  // A word of its own keeps its space, whichever side carried it; the rest can come without pieces.
+  say("Không phải bảy giờ ");
+  done("Không phải bảy giờ", "turn_a3");
+  done("nhé. Tám giờ", "turn_a4");
+  assert.equal(captionsOf(events).at(-1), "Không phải bảy giờ nhé.");
+  // A sentence can be cut twice.
+  done(" tối", "turn_a5");
+  say(" nha em.");
+  done(" nha em.", "turn_a6");
+  assert.deepEqual(captionsOf(events).slice(3), ["Tám giờ tối nha em."]);
+
+  // Nothing follows: the caption is closed as it is, and later speech stays separate.
+  done("그 접시가 4만 동밖에", "turn_a7");
+  say(" 안 해요");
+  done(" 안 해요", "turn_a8");
+  await new Promise((resolve) => setTimeout(resolve, 560));
+  assert.equal(captionsOf(events).at(-1), "그 접시가 4만 동밖에 안 해요");
+  done("Xe đến ga", "turn_a9");
+  say(" 2.");
+  done(" 2.", "turn_a10");
+  done("Dạ được.", "turn_a11");
+  assert.deepEqual(captionsOf(events).slice(5), ["Xe đến ga 2.", "Dạ được."]);
+});
+
+test("a decimal number does not end a completed translation early, and a call that ends keeps the last caption", async () => {
+  const { call, events } = interpreterCall();
+  (globalThis.__interpreterCalls ??= new Map()).set(call.callId, call);
+  handleInterpreterEvent(call, { type: "turn.done", turn: { role: "assistant", transcript: "이건 약" } }, "turn_a1");
+  handleInterpreterEvent(call, { type: "output_transcript.added", item: { text: " 2." } }, "item_1");
+  handleInterpreterEvent(call, { type: "output_transcript.added", item: { text: "5킬로" } }, "item_2");
+  assert.deepEqual(events.at(-1), { type: "transcript", role: "assistant", text: "이건 약 2.5킬로", final: false });
+  handleInterpreterEvent(call, { type: "output_transcript.added", item: { text: "예요. 우리" } }, "item_3");
+  await closeInterpreterCall(call.callId);
+  assert.deepEqual(captionsOf(events), ["이건 약 2.5킬로예요.", "우리"]);
+});
+
 test("a turn that ended normally is never split by the next turn.created", () => {
   const { call, events } = interpreterCall();
   handleInterpreterEvent(call, { type: "input_transcript.added", item: { text: "안" } }, "item_1");

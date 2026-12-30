@@ -25,6 +25,7 @@ import {
   type SpeakerGender,
   type TranslatorMood,
 } from "./translator-context";
+import { TranslationCaptions } from "./translation-captions";
 import { guessTranslatorLanguage, type TranslatorLanguage } from "./translator-languages";
 
 /**
@@ -55,6 +56,8 @@ export interface InterpreterCall extends LiveCallCore {
   turnIds: Record<LiveTranscriptRole, string | undefined>;
   /** Set only for the glasses assistant (`lib/glasses-call.ts`); an interpreter runs nothing. */
   hooks?: SessionlessHooks;
+  /** The translations' captions; created with the first one, never for a call with `hooks`. */
+  captions?: TranslationCaptions;
 }
 
 declare global {
@@ -181,7 +184,7 @@ export function interpreterInstructions(
   }
   const pair = theirs.code === "vi" ? vietnameseAddressPair(profile) : undefined;
   if (pair) {
-    setting.push(`Vietnamese address for this call, set by the user: call the other person "${pair.partner}" and have the user refer to themself as "${pair.self}". Keep this pair for the whole call; it overrides the general Vietnamese address rule above.`);
+    setting.push(`Vietnamese address for this call, set by the user: call the other person "${pair.partner}" and have the user refer to themself as "${pair.self}". Keep this pair for the whole call, from the very first sentence, before the other person has said anything; it overrides the general Vietnamese address rule above. Never open a sentence by calling out to the other person ("${pair.partner} ơi") when the speaker did not.`);
   }
   if (setting.length > 0) blocks.push(`<setting>\n${setting.join("\n")}\n</setting>`);
 
@@ -229,6 +232,7 @@ const KOREAN_VIETNAMESE_RULES = `<korean_vietnamese>
   - Korean speaker: "오늘 진짜 많이 걸었다. 아이고, mỏi chân" is "Hôm nay đi bộ nhiều thiệt. Trời ơi, mỏi chân quá".
 - The first sound after a silence is often street noise. When a stray word or two in one language seems to stand right before a sentence in the other and has nothing to do with it, leave it out and interpret only the sentence.
 - In a casual invitation, express "together" once: use inclusive "mình" or invite the listener to join the speaker, not both. For "A 말고 B 어때요?" lead with the suggestion and use "thay vì" for the option being replaced. Choose the verb for the activity: "Hay mình hẹn …?" for a meeting, "Hay mình gọi …?" for ordering. Keep both options and any times. A factual denial or correction is not a suggestion.
+- Korean leaves out who. A statement ending in "-ㄹ래요", "-ㄹ게요" or "-고 싶어요" tells what the speaker alone will do or wants: say it as a statement with the speaker's own pronoun for this call, never with "mình", a final "đi" or a question. For a man speaking to "em", "저녁은 그냥 집에서 먹을래요" is "Tối nay anh ăn ở nhà thôi". Only a question ("…ㄹ래요?", "…ㄹ까요?") or a word such as "같이" or "우리" includes the listener.
 - A duration estimate is not a request for agreement. For "…분쯤 걸릴까요?" ask "Có mất khoảng … phút không?" Keep "… phút được không?" for asking whether that much time is acceptable. Preserve any starting point and whether the speaker is asking or telling.
 - What to leave out and how much must never flip or weaken: "고수 빼고" is "không cho rau mùi", "안 맵게" is "không cay", "덜 맵게" is "ít cay", "얼음 없이" is "không đá", "넣지 마세요" is "đừng cho". Keep each one on the item it was said about. An allergy is "bị dị ứng", and its ban stays absolute.
 - When only one serving should omit an ingredient, single it out once with "Riêng phần …" and say what to leave out. Keep the actual owner or item. Do not stack "chỉ … thôi thì" or apply the exclusion to the whole order.
@@ -314,12 +318,25 @@ function handleTurnCreated(call: InterpreterCall, frame: Record<string, unknown>
   const opening = typeof transcript === "string" ? transcript.trim() : "";
   if (!opening || state.text === opening || !state.text.endsWith(opening)) return;
   const earlier = state.text.slice(0, -opening.length).trim();
-  if (earlier) {
-    call.hooks?.turn(role, earlier);
-    emitLiveEvent(call, { type: "transcript", role, text: earlier, final: true });
+  if (role === "assistant" && !call.hooks) {
+    const captions = translationCaptions(call);
+    if (earlier) captions.done("", earlier, false);
+    captions.flush();
+    captions.added("", opening);
+  } else {
+    if (earlier) {
+      call.hooks?.turn(role, earlier);
+      emitLiveEvent(call, { type: "transcript", role, text: earlier, final: true });
+    }
+    emitLiveEvent(call, { type: "transcript", role, text: opening, final: false });
   }
   call.transcripts[role] = { text: opening, final: false, finalizedTurnIds: state.finalizedTurnIds, raw: (transcript as string).trimStart() };
-  emitLiveEvent(call, { type: "transcript", role, text: opening, final: false });
+}
+
+/** Only for interpretation: an answer of the glasses assistant that was interrupted has no rest. */
+function translationCaptions(call: InterpreterCall): TranslationCaptions {
+  call.captions ??= new TranslationCaptions((text, final) => emitLiveEvent(call, { type: "transcript", role: "assistant", text, final }));
+  return call.captions;
 }
 
 /** One decoded sideband frame. Exported so the event handling can be tested without a socket. */
@@ -338,15 +355,22 @@ export function handleInterpreterEvent(
     case "output_transcript.added": {
       const role = event.type === "input_transcript.added" ? "user" : "assistant";
       const text = updateLiveCallTranscript(call, role, event.item.text, false, wireId);
-      if (text) emitLiveEvent(call, { type: "transcript", role, text, final: false });
+      if (!text) return;
+      if (role === "assistant" && !call.hooks) translationCaptions(call).added(event.item.text, text);
+      else emitLiveEvent(call, { type: "transcript", role, text, final: false });
       return;
     }
     case "turn.done": {
-      const text = updateLiveCallTranscript(call, event.turn.role, event.turn.transcript, true, wireId);
-      if (text) {
-        call.hooks?.turn(event.turn.role, text);
-        emitLiveEvent(call, { type: "transcript", role: event.turn.role, text, final: true });
+      const { role } = event.turn;
+      const spaced = /\s$/.test(call.transcripts[role].raw ?? "");
+      const text = updateLiveCallTranscript(call, role, event.turn.transcript, true, wireId);
+      if (!text) return;
+      if (role === "assistant" && !call.hooks) {
+        translationCaptions(call).done(event.turn.transcript, text, spaced);
+        return;
       }
+      call.hooks?.turn(role, text);
+      emitLiveEvent(call, { type: "transcript", role, text, final: true });
       return;
     }
     case "delegation.created":
@@ -362,13 +386,15 @@ export function handleInterpreterEvent(
         const open = call.transcripts.assistant;
         if (!open.final && open.text) {
           const text = updateLiveCallTranscript(call, "assistant", open.text, true, undefined);
-          if (text) emitLiveEvent(call, { type: "transcript", role: "assistant", text, final: true });
+          if (text && call.hooks) emitLiveEvent(call, { type: "transcript", role: "assistant", text, final: true });
         }
+        call.captions?.flush();
         emitLiveEvent(call, { type: "generation-stopped" });
         return;
       }
       // Anything else has nothing to recover: report it, then end the call so no
       // reader can subscribe to a half-dead call that still holds a peer.
+      call.captions?.flush();
       emitLiveEvent(call, { type: "error", message: event.message });
       setLiveState(call, "error");
       endInterpreterCall(call.callId, true);
@@ -444,6 +470,7 @@ export async function startSessionlessCall(sdp: string, instructions: string, ho
     },
     (reason) => {
       if (call.closed) return;
+      call.captions?.flush();
       emitLiveEvent(call, { type: "error", message: reason });
       endInterpreterCall(callId, true);
     },
@@ -492,6 +519,7 @@ function endInterpreterCall(callId: string, keepReplay: boolean): boolean {
   if (!call) return false;
   interpreterCalls().delete(callId);
   if (call.closed) return true;
+  call.captions?.flush();
   call.closed = true;
   clearTimeout(call.orphanTimer);
   call.hooks?.closed();
