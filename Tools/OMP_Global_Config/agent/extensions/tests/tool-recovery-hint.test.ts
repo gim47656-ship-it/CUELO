@@ -46,6 +46,9 @@ describe("tool-recovery-hint", () => {
       expect(recoveryHint("eval", text, "win32")).toBeUndefined();
       expect(recoveryHint("bash", text, "linux")).toBeUndefined();
     }
+    // 실행 파일 경로와 폴더 경로는 같은 문구로 거절되므로 두 방법이 모두 있어야 한다.
+    expect(LINUX_OPEN_HINT).toContain("computer.apps.list(");
+    expect(LINUX_OPEN_HINT).toContain("setsid xdg-open");
   });
 
   // 2026-12-27~28 집 세션에 돌아온 문구.

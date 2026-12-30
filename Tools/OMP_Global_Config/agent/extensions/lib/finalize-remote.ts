@@ -9,8 +9,9 @@
  * definition runs the candidate's own checks. Evidence is a completed run of that workflow whose blob at the
  * run's head_sha equals the trusted blob, whose title names the candidate tree and job set, and whose every
  * requested job succeeded. Nothing here turns an unreachable service, a refused push or a missing permission
- * into a pass: before anything is dispatched, or when GitHub's billing refused the run before any job started,
- * the caller falls back to running the checks locally; otherwise only a verified successful run passes.
+ * into a pass: before anything is dispatched, when GitHub's billing refused the run before any job started, or when
+ * GitHub assigns no runner to the waiting jobs for RUNNER_WAIT_MS, the caller falls back to running the checks
+ * locally; otherwise only a verified successful run passes.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { availableParallelism } from "node:os";
@@ -20,6 +21,8 @@ export const FINALIZE_REMOTE_CONFIG = ".finalize-remote.json";
 export const CANDIDATE_REF_PREFIX = "refs/cuelo-candidates/";
 const RUN_MAX_AGE_MS = 7 * 24 * 3_600_000;
 const DISPATCH_FIND_MS = 120_000;
+/** A normal run gets its runners within seconds; on 2026-12-30 four runs stayed queued for 31 to 60 minutes each. */
+const RUNNER_WAIT_MS = 10 * 60_000;
 const LOG_TAIL_LINES = 50;
 const ACTIVE = new Set(["queued", "in_progress", "waiting", "requested", "pending"]);
 
@@ -43,7 +46,7 @@ export type RemotePlan = {
 export type RemoteRun = { runId: number; url: string; reused: boolean; seconds: number; jobs: string[] };
 export type RemoteHandle = { reused: boolean; runId?: number; wait: () => Promise<RemoteRun>; cancel: () => Promise<void> };
 
-/** No delegated check ran remotely; the caller may run them locally. */
+/** The delegated checks have no remote verdict; the caller may run all of them locally. */
 export class RemoteUnavailable extends Error {}
 /** A verified run of the trusted workflow failed a required job of this candidate. */
 export class RemoteChecksFailed extends Error {}
@@ -56,6 +59,8 @@ export type RemoteOptions = {
   signal?: AbortSignal;
   pollMs?: number;
   waitMs?: number;
+  /** How long the waiting jobs may go without a runner before the checks move to this machine. */
+  runnerWaitMs?: number;
   onProgress?: (text: string) => void;
   now?: () => number;
 };
@@ -211,7 +216,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 /**
  * Finds a reusable or running verification of this exact tree and job set, or pushes the candidate and dispatches one.
  * Throws RemoteUnavailable only while nothing has been dispatched. The handle's wait throws it only when a trusted run was
- * refused for billing before any job started; every other later failure is an error, never a pass.
+ * refused for billing before any job started, or when its jobs only waited for a runner for `runnerWaitMs`; every other
+ * later failure is an error, never a pass.
  */
 export async function startRemoteVerification(plan: RemotePlan, candidate: { commit: string; tree: string }, options: RemoteOptions): Promise<RemoteHandle> {
   const { exec, root, signal } = options;
@@ -400,6 +406,20 @@ export async function startRemoteVerification(plan: RemotePlan, candidate: { com
     const pollMs = options.pollMs ?? 15_000;
     const deadline = now() + (options.waitMs ?? 60 * 60_000);
     let announced = false;
+    const runnerWaitMs = options.runnerWaitMs ?? RUNNER_WAIT_MS;
+    let waitingSince: number | undefined;
+    let finished = -1;
+    /** Some job waits for a runner, none runs and none failed. An unreadable, partial or empty job list proves nothing. */
+    const onlyWaiting = async () => {
+      const listed = (await gh([`repos/${plan.slug}/actions/runs/${id}/jobs?filter=latest&per_page=100`]).catch(() => undefined)) as { total_count?: number; jobs?: Job[] } | undefined;
+      const jobs = listed?.jobs;
+      if (!Array.isArray(jobs) || listed?.total_count !== jobs.length || !jobs.every(Boolean)) return false;
+      const done = jobs.filter((job) => job.status === "completed");
+      const progressed = done.length !== finished;
+      finished = done.length;
+      return !progressed && done.length < jobs.length
+        && jobs.every((job) => job.status === "completed" ? job.conclusion === "success" || job.conclusion === "skipped" : job.status === "queued" && !job.runner_id);
+    };
     try {
       for (;;) {
         const run = (await gh([`repos/${plan.slug}/actions/runs/${id}`])) as Run;
@@ -427,6 +447,12 @@ export async function startRemoteVerification(plan: RemotePlan, candidate: { com
             return `--- ${job.name} ---\n${lines.slice(-LOG_TAIL_LINES).join("\n").slice(-6_000) || "(log unavailable)"}`;
           }));
           throw new RemoteChecksFailed(`Remote candidate checks failed: ${failures.map((job) => job.name).join(", ")} (${run.html_url}).\n${tails.join("\n")}`);
+        }
+        waitingSince = await onlyWaiting() ? waitingSince ?? now() : undefined;
+        signal?.throwIfAborted();
+        if (waitingSince !== undefined && now() - waitingSince >= runnerWaitMs) {
+          await cancel();
+          throw new RemoteUnavailable(`GitHub assigned no runner to the waiting jobs for ${Math.round(runnerWaitMs / 60_000)} minutes. ${run.html_url}`);
         }
         if (now() > deadline) throw new Error(`Remote candidate run ${run.html_url} did not finish within ${Math.round((options.waitMs ?? 3_600_000) / 60_000)} minutes; nothing passed.`);
         await sleep(pollMs, signal);

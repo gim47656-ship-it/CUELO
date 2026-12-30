@@ -260,6 +260,59 @@ test("the billing fallback refuses a failing local check and files edited after 
   expect(error).toBeInstanceOf(FinalizeChecksRefusal);
 });
 
+// 2026-12-30: GitHub 장애로 네 실행이 31분에서 60분씩 queued에 머물러 게시하지 못했다.
+test("jobs that only wait for a runner move the checks here; running, failed or unreadable jobs do not", async () => {
+  const job = (name: string, status: string, conclusion: string | null = null) => ({ id: 1, name, status, conclusion });
+  const planned = job("Plan candidate jobs", "completed", "success");
+  const waiting = job("candidate suite-a 1/2", "queued");
+  const cases = [
+    { jobs: [job("Plan candidate jobs", "queued")], local: true },
+    { jobs: [], local: false },
+    { jobs: [null], local: false },
+    { jobs: [planned, waiting], local: true },
+    { jobs: [planned, waiting, job("candidate suite-a 2/2", "in_progress")], local: false },
+    { jobs: [planned, waiting, job("candidate suite-a 2/2", "completed", "failure")], local: false },
+    { jobs: [waiting], total: 101, local: false },
+    { jobs: undefined, local: false },
+  ];
+  for (const { jobs, total = jobs?.length, local } of cases) {
+    const f = await fixture();
+    f.state.runStatus = "queued";
+    await writeFile(join(f.root, "src", "main.txt"), "changed\n");
+    const exec: Exec = async (command, args, opts) => {
+      if (!args.some((arg) => arg.includes("/jobs?"))) return f.exec(command, args, opts);
+      return jobs ? { code: 0, stderr: "", stdout: JSON.stringify({ total_count: total, jobs }) } : { code: 1, stdout: "", stderr: "HTTP 503" };
+    };
+    const git = (args: string[]) => f.exec("git", args, { cwd: f.root });
+    const def = { ...check("suite-a"), timeoutSeconds: 600 };
+    const plan = (await planRemoteChecks({ git, remote: "origin", branch: "main", selected: [def], trustedChecks: async () => [def] }))!.plan!;
+    let clock = Date.now();
+    const handle = await startRemoteVerification(plan, { commit: f.base, tree: f.git("rev-parse", "HEAD^{tree}") },
+      { exec, git: "git", root: f.root, pollMs: 1, now: () => (clock += 30_000) });
+    const error = await handle.wait().then(() => undefined, (caught: Error) => caught);
+    expect(error instanceof RemoteUnavailable).toBe(local);
+    expect(error?.message).toContain(local ? "assigned no runner to the waiting jobs for 10 minutes" : "nothing passed");
+    expect(f.calls.some((args) => args.some((arg) => arg.endsWith("/actions/runs/100/cancel")))).toBe(local);
+    expect(f.candidateRefs()).toBe("");
+  }
+});
+
+test("the runner fallback runs the delegated check here and still refuses its failure", async () => {
+  const f = await fixture();
+  f.state.runStatus = "queued";
+  const exec: Exec = async (command, args, opts) => args.some((arg) => arg.includes("/jobs?"))
+    ? { code: 0, stderr: "", stdout: JSON.stringify({ total_count: 1, jobs: [{ id: 7, name: "Plan candidate jobs", status: "queued", conclusion: null }] }) }
+    : f.exec(command, args, opts);
+  await writeFile(join(f.root, "src", "main.txt"), "changed\n");
+  const result = await f.run({ exec, remoteRunnerWaitMs: 20 });
+  expect(result?.checks.map((item) => [item.name, Boolean(item.remote)])).toEqual([["suite-a", false]]);
+  expect(result?.candidateContext).toContain("assigned no runner");
+  expect(await f.localRuns()).toEqual(["suite-a"]);
+  await writeFile(join(f.root, "bin", "ci-local.mjs"), "process.exit(1);\n");
+  const error = await f.run({ exec, remoteRunnerWaitMs: 20, files: ["src/main.txt", "bin/ci-local.mjs"] }).then(() => undefined, (caught: Error) => caught);
+  expect(error).toBeInstanceOf(FinalizeChecksRefusal);
+});
+
 test("a cancelled run or one from a different workflow definition is never a pass", async () => {
   const f = await fixture();
   f.state.conclusion = "cancelled";

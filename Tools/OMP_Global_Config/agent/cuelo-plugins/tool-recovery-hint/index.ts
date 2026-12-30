@@ -11,6 +11,7 @@ import { didNotSucceed } from "../../extensions/lib/tool-outcome";
 //   앱만 열고, 오류문은 폴더를 여는 방법을 말하지 않는다.
 // 2026-12-30 점검(집 최근 14일): 폴더 단위로 격리된 Maker의 bash는 전용 /tmp에 파일을 만들지만 read와 맨 앞의 `cd /tmp/… &&`는
 //   호스트의 /tmp에서 찾는다. 오류문은 이 차이를 말하지 않아 같은 호출을 되풀이했다.
+// 2026-12-31 점검(집 최근 14일): 실행 파일 경로를 넘긴 두 건에도 폴더 여는 법만 붙었다. 앱 id를 찾는 방법을 함께 적는다.
 // 오류 여부·종류는 바꾸지 않고, 원래 문구 뒤에 바로 쓸 수 있는 다음 행동 한 줄만 덧붙인다.
 
 const JOB_MISSING = /Background job or service not found: ([^\s()]+)/;
@@ -27,7 +28,7 @@ export const ENOBUFS_HINT = "[다시 하는 법] 자식 프로세스 출력이 �
 
 export const READ_TEXT_JSON_HINT = "[다시 하는 법] tool.read() 결과 텍스트에는 읽기 머리말과 'Showing lines …' 같은 꼬리말이 붙어 JSON이 아니다. JSON 파일은 Bun.file(path).json() 이나 read 의 ?q=<jq>&raw=true 로 값만 받는다.";
 
-export const LINUX_OPEN_HINT = "[다시 하는 법] Linux에서 computer.apps.open은 설치된 앱만 연다. 폴더나 파일은 bash에서 경로를 변수 없이 적어 `setsid xdg-open \"<절대 경로>\" >/dev/null 2>&1 &`로 연다. 파일이 있는 곳을 보여 달라는 요청이면 그 파일이 든 폴더를 연다. 창이 떴는지는 computer.windows()로 확인한다.";
+export const LINUX_OPEN_HINT = "[다시 하는 법] Linux에서 computer.apps.open은 설치된 앱만 연다. 앱을 켤 때는 실행 파일 경로 대신 computer.apps.list({ query: \"<앱 이름>\" })가 돌려준 id를 넘긴다. 폴더나 파일은 bash에서 경로를 변수 없이 적어 `setsid xdg-open \"<절대 경로>\" >/dev/null 2>&1 &`로 연다. 파일이 있는 곳을 보여 달라는 요청이면 그 파일이 든 폴더를 연다. 창이 떴는지는 computer.windows()로 확인한다.";
 
 export const PRIVATE_TMP_HINT = "[다시 하는 법] 이 세션의 bash는 전용 /tmp에서 돈다. 거기서 만든 파일은 read와 맨 앞의 `cd /tmp/… &&`에서 보이지 않는다. 이 경로를 bash로 만들었다면 이미지는 맡은 폴더로 복사해 read로 열고 다 본 뒤 지운다. 글은 bash에서 cat으로 읽는다. 폴더로 들어갈 때는 `: && cd /tmp/… && …`로 쓴다.";
 

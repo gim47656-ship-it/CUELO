@@ -57,6 +57,8 @@ type Options = {
   onProgress?: (text: string) => void;
   /** Remote run polling interval (tests shorten it). */
   remotePollMs?: number;
+  /** Wait for a GitHub runner before the delegated checks run here (tests shorten it). */
+  remoteRunnerWaitMs?: number;
   /** Override the CPU and memory based local check width. */
   concurrency?: number;
   localResources?: { cores: number; availableBytes: () => number };
@@ -709,7 +711,7 @@ export async function runFinalizeChecks(options: Options): Promise<FinalizeCheck
     }
     const commit = publicationHead ? await candidateCommit(exec, gitCommand, root, tree, publicationHead) : options.configHead!;
     try {
-      const handle = await startRemoteVerification(remote, { commit, tree }, { exec, git: gitCommand, root, signal: options.signal, onProgress: options.onProgress, pollMs: options.remotePollMs });
+      const handle = await startRemoteVerification(remote, { commit, tree }, { exec, git: gitCommand, root, signal: options.signal, onProgress: options.onProgress, pollMs: options.remotePollMs, runnerWaitMs: options.remoteRunnerWaitMs });
       return { commit, tree, handle, checks };
     } catch (error) {
       if (!(error instanceof RemoteUnavailable) || options.signal?.aborted) throw error;
