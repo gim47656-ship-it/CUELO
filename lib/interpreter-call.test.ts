@@ -132,6 +132,19 @@ test("Korean-Vietnamese rules are added for that pair in either direction, and t
   expect(typed).not.toMatch(/<listening>|<korean_vietnamese>|<user_notes>/);
 });
 
+test("a long sentence is interpreted before its end only when asked, and only in a Korean-Vietnamese voice call", () => {
+  const early = parseInterpreterContext({ early: true });
+  for (const prompt of [interpreterCallInstructions(ko, vi, early), interpreterCallInstructions(vi, ko, early)]) {
+    expect(prompt).toMatch(/its last clause only after the speaker has stopped/);
+    expect(prompt).not.toMatch(/interpret the whole sentence once, in one piece|right after the speaker finishes/);
+  }
+  expect(interpreterCallInstructions(ko, ja, early)).toBe(interpreterCallInstructions(ko, ja));
+  expect(interpreterInstructions(ko, vi, early)).toBe(interpreterInstructions(ko, vi));
+  for (const value of [undefined, false, "true", 1]) {
+    expect(interpreterCallInstructions(ko, vi, parseInterpreterContext({ early: value }))).toBe(interpreterCallInstructions(ko, vi));
+  }
+});
+
 test("a reader that reconnects gets only the interpretation it missed; the call survives the gap", async () => {
   const { callId } = await (await open({})).json() as { callId: string };
   const call = interpreterCall(callId)!;

@@ -51,6 +51,8 @@ export interface InterpreterContext {
   scenario?: string;
   /** 개인 사전: `[내 말, 상대 말]`. Codex 라이브 통화만 쓴다. */
   terms?: [string, string][];
+  /** 긴 문장의 앞 구절은 말하는 동안 먼저 통역한다. 한국어와 베트남어 Codex 라이브 통화만 쓴다. */
+  early?: true;
 }
 
 export const SCENARIO_MAX_CHARS = 500;
@@ -197,5 +199,6 @@ export function parseInterpreterContext(value: unknown): InterpreterContext {
     history: history.slice(-HISTORY_MAX_LINES),
     ...(scenario ? { scenario } : {}),
     ...(terms.length > 0 ? { terms } : {}),
+    ...(raw.early === true ? { early: true as const } : {}),
   };
 }

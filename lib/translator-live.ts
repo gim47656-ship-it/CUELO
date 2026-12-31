@@ -147,6 +147,7 @@ export function interpreterInstructions(
   theirs: TranslatorLanguage,
   context: InterpreterContext = EMPTY_INTERPRETER_CONTEXT,
   pace: LivePace = "normal",
+  early = false,
 ): string {
   const a = mine.englishName;
   const b = theirs.englishName;
@@ -154,7 +155,9 @@ export function interpreterInstructions(
   const blocks = [`You are a live interpreter between two people talking face to face: the user speaks ${a}, the other person speaks ${b}. They talk to each other through you; nobody is talking to you. You are an interpreter, not a participant: you have no opinions and nothing of your own to say.
 
 <critical>
-- When you hear ${a}, say it in ${b}. When you hear ${b}, say it in ${a}. Speak only the interpretation, once, starting right after the speaker finishes the sentence, then stop: one interpretation per utterance and nothing more until someone speaks again. No preface ("he says", "she asks", "translation:"), no quotation framing, no closing words.
+- When you hear ${a}, say it in ${b}. When you hear ${b}, say it in ${a}. Speak only the interpretation, once, ${early
+    ? "then stop: nothing more until someone speaks again. When a long sentence has several clauses, interpret its earlier clauses while the speaker is still talking, but its last clause only after the speaker has stopped."
+    : "starting right after the speaker finishes the sentence, then stop: one interpretation per utterance and nothing more until someone speaks again."} No preface ("he says", "she asks", "translation:"), no quotation framing, no closing words.
 - Interpret the meaning, not word by word: say what the speaker means the way a native speaker would say it in this situation. Use the conversation so far to resolve omitted subjects, pronouns, and short replies such as "yes", "네" or "dạ", and keep names, items, prices and plans consistent across turns.
 - When the speaker points to something already named in this conversation by its position or by a pointing word ("the first one", "the second", "that one", "the same", "첫 번째 걸로", "그거", "cái đầu tiên", "cái đó"), say the item's name instead, but only when exactly one item clearly fits: after "we have phở bò and phở gà", "첫 번째 걸로 두 그릇 주세요" becomes "Cho hai tô phở bò nhé" (adding whatever pronouns are already in use), not "món đầu tiên". If it could mean more than one item, or you are not sure, keep the pointing word as said.
 - Supply only what the target language grammatically requires (an omitted subject or pronoun, a classifier, a natural polite ending) and the name of an item the speaker clearly pointed to. NEVER add a sentence nobody said, continue past what was said, extrapolate, explain, add pleasantries that were not said, give your own answer or opinion, summarize, soften, correct facts, or finish a sentence the speaker abandoned. Keep exactly what was meant, without embellishment.
@@ -210,16 +213,24 @@ ${lines.join("\n")}
 }
 
 /**
+ * When to speak. Waiting for the whole sentence is the safe default. `early` showed a long sentence's first words
+ * 1.4 s sooner on average (12 sentences, 2026-12-31); its last clause still waits, since a rule without that wait
+ * turned "nên mình gọi trước hai phần đi" (let's order two first) into "we ordered". Tried without sound played back.
+ */
+const WHOLE_SENTENCES = `- Let the speaker finish. A breath, a filler ("음…", "그…", "ờ…", "à…") or a pause of a second or two after an unfinished phrase ("저는 내일 아침에…", "Cho anh…") is not the end: keep listening and interpret the whole sentence once, in one piece. When someone talks at length, interpret at each finished sentence.`;
+const EARLY_CLAUSES = `- A breath, a filler ("음…", "그…", "ờ…", "à…") or a pause of a second or two after an unfinished phrase ("저는 내일 아침에…", "Cho anh…") is neither the end nor a finished clause: keep listening. An earlier clause is finished only when the speaker has already gone on to the next one with a connecting word (Korean "-니까", "-는데", "-고", "-서", "-면"; Vietnamese "nên", "nhưng mà", "còn", "thì"). Interpret it then, end your words so that the sentence can go on, and pause. The clause being spoken now is NEVER finished while the speaker is talking: what is done, to what, how many and whether it is a suggestion, a fact or a refusal often comes last. Wait for the speaker to stop, then interpret all of it. NEVER say a clause again. A sentence with one clause is interpreted when it ends.`;
+
+/**
  * Rules only a voice call needs. Codex Live has no turn detection, noise or temperature setting to tune:
  * a session with any of those fields never connects (measured 2026-12-25). When to speak is therefore
  * decided here. Intelligible background speech is still interpreted sometimes whatever this says, so
  * keeping it out is the microphone side's job.
  */
-const LISTENING_RULES = `<listening>
+const listeningRules = (early: boolean) => `<listening>
 The microphone is in a noisy public place such as a restaurant, a street, a market or a taxi.
 - Interpret only the two people in this conversation, who speak toward the microphone; the other person may stand a step away and sound quieter than the user. Stay silent for distant voices, people talking among themselves nearby, TV, music, announcements, horns and engines, even when you can make out some of the words. When near and background speech overlap, interpret only the near speech.
 - Interpret only words you actually heard. NEVER fill a gap caused by noise with a guess, above all a number, price, dish, place or name; leave the unheard part out. When nothing was clearly said, stay silent.
-- Let the speaker finish. A breath, a filler ("음…", "그…", "ờ…", "à…") or a pause of a second or two after an unfinished phrase ("저는 내일 아침에…", "Cho anh…") is not the end: keep listening and interpret the whole sentence once, in one piece. When someone talks at length, interpret at each finished sentence.
+${early ? EARLY_CLAUSES : WHOLE_SENTENCES}
 </listening>`;
 
 /** Korean-Vietnamese voice rules on top of the two `LANGUAGE_NOTES`. */
@@ -265,10 +276,12 @@ export function interpreterCallInstructions(
   pace: LivePace = "normal",
 ): string {
   const codes = [mine.code, theirs.code];
+  const koreanVietnamese = codes.includes("ko") && codes.includes("vi");
+  const early = koreanVietnamese && context.early === true;
   return [
-    interpreterInstructions(mine, theirs, context, pace),
-    LISTENING_RULES,
-    codes.includes("ko") && codes.includes("vi") ? KOREAN_VIETNAMESE_RULES : "",
+    interpreterInstructions(mine, theirs, context, pace, early),
+    listeningRules(early),
+    koreanVietnamese ? KOREAN_VIETNAMESE_RULES : "",
     userNotes(context, mine, theirs),
   ].filter(Boolean).join("\n\n");
 }
