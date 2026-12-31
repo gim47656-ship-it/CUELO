@@ -19,7 +19,9 @@ mock.module("@/lib/session-worktree/runtime", () => ({
     return new Promise<void>((resolve) => { releaseSweep = resolve; });
   },
 }));
-const { GET, POST } = await import("./route");
+// The query loads a fresh copy: another test file in this process may already
+// have loaded the route with the real cleanup bound.
+const { GET, POST } = await import(`./route.ts?sweep-stub=${crypto.randomUUID()}`) as typeof import("./route");
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), "cuelo-worktrees-")));
 const previousAgentDir = getAgentDir();

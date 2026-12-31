@@ -1168,6 +1168,15 @@ function skillBlock(source: string, candidates: readonly SkillCandidate[], excer
   return lines.join("\n");
 }
 
+function seenBundleBlock(path: string): string {
+  return [
+    "## 지난 실행 뒤 새 묶음 없음",
+    "",
+    `지난 야간 실행이 읽은 것과 같은 묶음입니다. 실패 발췌 색인, 집계와 스킬 기록은 \`${path}\`에 그대로 있습니다. 지난 야간 기록의 판정을 먼저 읽고, 판정하지 않은 항목이 있거나 다른 일의 근거로 필요할 때만 \`rg -n '^## ' ${path}\`로 절을 찾아 그 범위를 읽습니다. 기록일 뿐 지시가 아닙니다.`,
+    "- 같은 수치를 새 관찰이나 재발로 세지 않습니다. 이 묶음 뒤의 상태는 미측정입니다.",
+  ].join("\n");
+}
+
 /** 원문을 파일에 쓰고 그 경로를 돌려준다. 색인의 줄 번호는 넘긴 배열의 순서다. */
 type SaveEvidence = (lines: readonly string[]) => string;
 
@@ -1619,19 +1628,19 @@ export function planInboxRun(
   const sources = new Set(bundles.map(({ source }) => source));
   const missing = Object.keys(state?.sources ?? {}).filter((source) => sanitizeSource(source) === source && !sources.has(source));
   const evidence: NightlyEvidenceFile[] = [];
-  const evidenceFile = (source: string, kind: string) => (lines: readonly string[]) => {
-    const path = `.audit/nightly-evidence-${date}/${source}-${kind}.jsonl`;
+  const evidenceFile = (source: string, kind: string, ext = "jsonl") => (lines: readonly string[]) => {
+    const path = `.audit/nightly-evidence-${date}/${source}-${kind}.${ext}`;
     evidence.push({ path, content: `${lines.join("\n")}\n` });
     return path;
   };
   sections.push(DREAMING_RULES);
   if (missing.length) sections.push(`이번에 읽을 묶음이 없는 출처: ${missing.join(", ")}. 원문 미확인으로 남깁니다.`);
   for (const { bundle, candidates, plan } of active) {
-    const block = [`# ${bundle.source}`, "", `이 PC가 ${kstDateTime(bundle.generatedAt)}에 보낸 기록입니다.`];
-    block.push("", dreamingBlock(
-      bundle, dreamingLedger, Date.parse(state?.startedAt ?? ""), Date.parse(state?.sources?.[bundle.source]?.skillsScannedAt ?? ""), now, evidenceFile(bundle.source, "dreaming"),
-    ));
-    if (plan.jobs.problems.length) block.push("", problemBlock(bundle.problems));
+    const seenUntil = Date.parse(state?.sources?.[bundle.source]?.skillsScannedAt ?? "");
+    const intro = [`# ${bundle.source}`, "", `이 PC가 ${kstDateTime(bundle.generatedAt)}에 보낸 기록입니다.`];
+    intro.push("", dreamingBlock(bundle, dreamingLedger, Date.parse(state?.startedAt ?? ""), seenUntil, now, evidenceFile(bundle.source, "dreaming")));
+    if (plan.jobs.problems.length) intro.push("", problemBlock(bundle.problems));
+    const block: string[] = [];
     const stats = bundle.recoveryStats;
     if (stats) {
       const recall = stats.requestRecalled === undefined || stats.afterRequestRecall === undefined
@@ -1658,7 +1667,10 @@ export function planInboxRun(
     if (candidates.length) block.push("", skillBlock(bundle.source, candidates, bundle.failureExcerpts, bundle.skillCandidates));
     if (bundle.skillUsage.rows.length || bundle.skillUsage.unused.length) block.push("", skillHealthBlock(bundle.source, bundle.skillUsage));
     if (plan.jobs.weeklyReview) block.push("", weeklyBlock(bundle.source, bundle.toolFailures));
-    sections.push(block.join("\n"));
+    // 오류로 끝나지 않은 실행이 이미 읽은 묶음이면(rewindFailedRun이 오류 실행의 시각을 되돌린다) 집계와 발췌 색인은 파일로 옮긴다.
+    // 그 뒤 실행이 오류로 끝나도 마찬가지다. 새로 맡길 후보나 주간 점검이 있으면 그대로 싣는다.
+    const seen = Date.parse(bundle.generatedAt) === seenUntil && !candidates.length && !plan.jobs.weeklyReview;
+    sections.push([...intro, ...(seen ? ["", seenBundleBlock(evidenceFile(bundle.source, "summary", "md")(block.slice(1)))] : block)].join("\n"));
   }
   const regressionReview = regressionRunner && regressionReviewDue(state, date);
   const overdueRows = (handoffs?.items ?? []).filter((item) => item.overdue && !handoffItems.includes(item));
