@@ -190,6 +190,14 @@ test("a delta that says the last word again after a space is kept, not taken for
   assert.equal(updateLiveTranscript(updateLiveTranscript(undefined, "very", false, "i"), "very", false, "i")?.text, "very");
 });
 
+test("a piece with its own id that repeats the last letters is kept", () => {
+  const said = (pieces: string[]) => pieces.reduce<ReturnType<typeof updateLiveTranscript>>(
+    (state, text, index) => updateLiveTranscript(state, text, false, `item-${index}`), undefined)?.text;
+  assert.equal(said([" 그럼 바", "나", "나 ", "케이크"]), "그럼 바나나 케이크");
+  assert.equal(said(["10", "0", "0원"]), "1000원");
+  assert.equal(said(["하", "하하"]), "하하하");
+});
+
 test("frames without wire ids keep the previous text heuristic", () => {
   const first = updateLiveTranscript(undefined, "네", true, undefined);
   assert.equal(first?.text, "네");
